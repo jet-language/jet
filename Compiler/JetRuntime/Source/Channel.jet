@@ -1,10 +1,12 @@
-// Native homogeneous payload channels. State184: mutex0, refs8, queue
+// Native homogeneous payload channels. State232: mutex0, refs8, queue
 // len16/cap24/data32/head40, bound48, owned meta56, recvwait64/sendwait72,
 // reservations80, closed88/canceled96, kind104 (0 channel,1 timer,2 interval),
 // delay112, senders120/receivers128, observe136,
 // recvwaitcount144/sendwaitcount152, replay id160 (RecordReplay.jet: each
 // send, receive, close and endpoint drop is a sync event, logged under the
-// mutex, and a select's chosen arm), sender ledger168, receiver ledger176.
+// mutex, and a select's chosen arm), sender ledger168, receiver ledger176,
+// active transfers184, sequences192, enqueue200, dequeue208, cycle216,
+// borrowed observation node224.
 // Endpoint handles are the opaque state pointer, each retaining one ref and
 // one logical endpoint.
 // WaitNode24: next0, park8, flags16 (linked1, ever-woken2), under lock.
@@ -35,6 +37,12 @@ ChannelStateLayout: struct {
     replay_id: I64,
     ledger: I64,
     receiver_ledger: I64,
+    active_transfers: I64,
+    sequences: I64,
+    enqueue_pos: I64,
+    dequeue_pos: I64,
+    cycle: I64,
+    observation_node: I64,
 }
 
 #Layout(c)
@@ -76,6 +84,10 @@ channel_new: fn(bound: I64, kind: I64, delay_ms: I64) -> I64 {
     receiver_ledger: jet_rt_alloc(I64{32}, I64{8})
     thread_zero(receiver_ledger, I64{32})
     observe_id: jet_rt_observe_channel_new(if (bound >= I64{0}) { I64{1} } else { I64{0} }, bound)
+    // This channel alone removes the observation node, at final release.
+    sync_mutex_lock(observe_root)
+    observation: observe_channel_find(observe_id)
+    sync_mutex_unlock(observe_root)
     replay_id: replay_object_new()
     #Raw("channel_value is freshly allocated and unpublished") {
         ch: rt_ptr<ChannelStateLayout>(channel_value)
@@ -87,6 +99,7 @@ channel_new: fn(bound: I64, kind: I64, delay_ms: I64) -> I64 {
         ch.delay = delay_ms
         ch.receivers = I64{1}
         ch.observe = observe_id
+        ch.observation_node = observation
         ch.replay_id = replay_id
     }
     channel_update(channel_value)
@@ -113,7 +126,7 @@ channel_release: fn(channel_value: I64) {
         if (meta != I64{0}) {
             jet_rt_session_shield_enter()
             length: ch.len
-            head: ch.head
+            head: if (ch.sequences == I64{0}) { ch.head } else { ch.dequeue_pos % capacity }
             ^at: I64{0}
             loop at < length {
                 coll_slot_drop(data_value + ((head + at) % capacity) * coll_size(meta), meta)
@@ -122,6 +135,7 @@ channel_release: fn(channel_value: I64) {
             coll_meta_drop(meta)
             scheduler_shield_leave_finished()
         }
+        if (ch.sequences != I64{0}) { jet_rt_free(ch.sequences, capacity * I64{8}, I64{8}) }
         jet_rt_observe_channel_drop(ch.observe)
         ledger = ch.ledger
         receiver_ledger = ch.receiver_ledger
@@ -132,7 +146,7 @@ channel_release: fn(channel_value: I64) {
     jet_rt_free(channel_value, CHANNEL_BYTES, I64{8})
 }
 
-CHANNEL_BYTES: I64{184}
+CHANNEL_BYTES: I64{232}
 
 // The endpoint ledgers: the tasks holding a channel's Senders (state168) or
 // Receivers (state176), so a receive's, full-channel send's, or timerless
@@ -174,7 +188,7 @@ channel_ledger_drop: fn(ledger: I64) {
 
 // The row index of `control` in `ledger`, or -1.
 channel_ledger_row_index: fn(ledger: I64, control: I64) -> I64 {
-    #Raw("caller holds the channel mutex") {
+    #Raw("channel mutex or active transfer pins the ledger and its rows against mutation") {
         l: rt_ptr<ChannelLedgerLayout>(ledger)
         count: l.count
         if (count == I64{0}) { return I64{-1} }
@@ -278,7 +292,7 @@ channel_ledger_move: fn(channel_value: I64, delta: I64, is_receiver: Bool) {
     if (channel_value == I64{0}) {
         return
     }
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     dropped: channel_ledger_add(channel_value, scheduler_control_current(), delta, is_receiver)
     sync_mutex_unlock(channel_value)
     scheduler_control_drop(dropped)
@@ -323,7 +337,7 @@ channel_holder_named: fn(control: I64) -> Bool {
 // none) and named on `text` (0 for none). 0 when any of that does not hold.
 // Under the wait lock, which keeps each armed holder alive.
 channel_senders: fn(channel_value: I64, walk: I64, text: I64) -> I64 {
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     ^result: I64{0}
     tracked: sync_load(channel_senders_escaped()) == I64{0}
     #Raw("channel mutex is held for channel_senders") {
@@ -371,7 +385,7 @@ channel_senders: fn(channel_value: I64, walk: I64, text: I64) -> I64 {
 // named on `text` (0 for none). 0 when any of that does not hold. Under the
 // wait lock, which keeps each armed holder alive.
 channel_receivers: fn(channel_value: I64, walk: I64, text: I64) -> I64 {
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     ^result: I64{0}
     tracked: sync_load(channel_senders_escaped()) == I64{0}
     #Raw("channel mutex is held for channel_receivers") {
@@ -413,6 +427,97 @@ channel_receivers: fn(channel_value: I64, walk: I64, text: I64) -> I64 {
     result
 }
 
+// A locked RMW on each side orders admission against the mutex CAS.
+// Either the slow operation sees this transfer and drains it, or the
+// transfer sees the mutex and leaves without touching any mutable state.
+// No transfer parks, allocates, calls user code or takes a lock while active.
+channel_lock: fn(channel_value: I64) {
+    sync_mutex_lock(channel_value)
+    if (sync_load(wrapping(channel_value + I64{192})) != I64{0}) {
+        loop sync_load(wrapping(channel_value + I64{184})) != (I64{0}) {}
+    }
+}
+
+// Install after each lazy growth of an endpoint channel. Growth has linearized
+// the old FIFO into slots 0..length. A multiple of capacity makes rollover
+// work for non-power-of-two bounds too. Even turns mean free, odd full,
+// so publishing slot zero at capacity one cannot grant the next producer.
+channel_ring_init: fn(ch: I64, capacity: I64, length: I64) {
+    turns: jet_rt_alloc(capacity * I64{8}, I64{8})
+    ^at: I64{0}
+    loop at < capacity {
+        sync_store(wrapping(turns + at * I64{8}), at * I64{2} + (if (at < length) { I64{1} } else { I64{0} }))
+        at += I64{1}
+    }
+    sync_store(wrapping(ch + I64{216}), (I64{4611686018427387903} /% capacity) * capacity)
+    sync_store(wrapping(ch + I64{208}), I64{0})
+    sync_store(wrapping(ch + I64{200}), length)
+    sync_store(wrapping(ch + I64{192}), turns)
+}
+
+// Caller holds an active transfer or the channel mutex. Losing a claim
+// never touches the payload. A stalled earlier claimant forces a slow
+// retry, where all prior publications finish before testing full/empty.
+channel_ring_transfer: fn(ch: I64, slot: I64, sending: Bool) -> Bool {
+    cursor: wrapping(ch + (if sending { I64{200} } else { I64{208} }))
+    cap: sync_load(wrapping(ch + I64{24}))
+    cycle: sync_load(wrapping(ch + I64{216}))
+    turns: sync_load(wrapping(ch + I64{192}))
+    // Retry one lost producer claim only when the cursor advanced.
+    // Never wait on a slot or keep a lock holder waiting for another try.
+    ^pos: sync_load(cursor)
+    ^index: I64{0}
+    ^turn: I64{0}
+    ^retry: sending
+    loop {
+        index = pos % cap
+        turn = wrapping(turns + index * I64{8})
+        expected: pos * I64{2} + (if sending { I64{0} } else { I64{1} })
+        ^observed: pos
+        if (sync_load(turn) == expected) {
+            next_pos: if (pos + I64{1} == cycle) { I64{0} } else { pos + I64{1} }
+            observed = sync_cas(cursor, pos, next_pos)
+            if (observed == pos) { break }
+        } else {
+            if !retry { return false }
+            observed = sync_load(cursor)
+            if (observed == pos) { return false }
+        }
+        if (!retry || sync_load(ch) != I64{0}) { return false }
+        retry = false
+        pos = observed
+    }
+    meta: sync_load(wrapping(ch + I64{56}))
+    payload: wrapping(sync_load(wrapping(ch + I64{32})) + index * coll_size(meta))
+    delta: if sending { I64{1} } else { I64{-1} }
+    if sending { coll_copy(slot, payload, coll_payload(meta)) } else { coll_copy(payload, slot, coll_payload(meta)) }
+    ^_: sync_add(wrapping(ch + I64{16}), delta)
+    observation: sync_load(wrapping(ch + I64{224}))
+    if (observation != I64{0}) { ^_: sync_add(wrapping(observation + I64{16}), delta) }
+    reuse: if (pos + cap >= cycle) { pos + cap - cycle } else { pos + cap }
+    sync_store(turn, if sending { pos * I64{2} + I64{1} } else { reuse * I64{2} })
+    true
+}
+
+channel_fast_transfer: fn(ch: I64, slot: I64, fill: I64, sending: Bool) -> Bool {
+    if (replay_mode != REPLAY_OFF || sentry_watching() || sync_load(wrapping(ch + I64{192})) == I64{0}) { return false }
+    control: scheduler_control_current()
+    active: wrapping(ch + I64{184})
+    ^_: sync_add(active, I64{1})
+    ^moved: false
+    if (sync_load(ch) == I64{0} && sync_load(wrapping(ch + I64{88})) == I64{0} &&
+        sync_load(wrapping(ch + I64{80})) == I64{0} && sync_load(wrapping(ch + I64{64})) == I64{0} &&
+        sync_load(wrapping(ch + I64{72})) == I64{0} && sync_load(wrapping(ch + I64{128})) != I64{0}) {
+        ledger: sync_load(wrapping(ch + (if sending { I64{168} } else { I64{176} })))
+        if (sync_load(wrapping(ledger + I64{16})) != I64{0} || (control != I64{0} && channel_ledger_row_index(ledger, control) >= I64{0})) {
+            moved = channel_ring_transfer(ch, slot, sending)
+            if (moved && fill != I64{0}) { sync_store(fill, if sending { I64{0} } else { I64{1} }) }
+        }
+    }
+    ^_: sync_add(active, I64{-1})
+    moved
+}
+
 channel_grow: fn(channel_value: I64, needed: I64) {
     capacity: sync_load(wrapping(channel_value + I64{24}))
     if (needed <= capacity) {
@@ -427,7 +532,8 @@ channel_grow: fn(channel_value: I64, needed: I64) {
     buffer: jet_rt_alloc(grown * stride, I64{8})
     data_value: sync_load(wrapping(channel_value + I64{32}))
     length: sync_load(wrapping(channel_value + I64{16}))
-    head: sync_load(wrapping(channel_value + I64{40}))
+    old_turns: sync_load(wrapping(channel_value + I64{192}))
+    head: if (old_turns == I64{0}) { sync_load(wrapping(channel_value + I64{40})) } else { sync_load(wrapping(channel_value + I64{208})) % capacity }
     ^at: I64{0}
     loop at < length {
         coll_copy(wrapping(data_value + ((head + at) % capacity) * stride), wrapping(buffer + at * stride), coll_payload(meta))
@@ -437,6 +543,8 @@ channel_grow: fn(channel_value: I64, needed: I64) {
     sync_store(wrapping(channel_value + I64{24}), grown)
     sync_store(wrapping(channel_value + I64{32}), buffer)
     sync_store(wrapping(channel_value + I64{40}), I64{0})
+    if (sync_load(wrapping(channel_value + I64{216})) != I64{0}) { channel_ring_init(channel_value, grown, length) }
+    if (old_turns != I64{0}) { jet_rt_free(old_turns, capacity * I64{8}, I64{8}) }
 }
 
 channel_wait_add: fn(channel_value: I64, node: I64, sending: Bool) {
@@ -535,7 +643,7 @@ channel_wake_all: fn(channel_value: I64, sending: Bool) {
 // Return a consumed selector wake to a remaining receiver if another arm won.
 // Wake history survives re-registration; waiter layout remains 24 bytes.
 channel_select_remove: fn(channel_value: I64, node: I64) {
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     #Raw("channel mutex is held for channel_select_remove") {
         woken: (rt_ptr<ChannelWaitNodeLayout>(node).flags & I64{2}) != I64{0}
         channel_wait_remove(channel_value, node, false)
@@ -550,7 +658,7 @@ channel_select_remove: fn(channel_value: I64, node: I64) {
 channel_close: fn(channel_value: I64, canceled: Bool) {
     object: sync_load(wrapping(channel_value + I64{160}))
     ticket: replay_take(REPLAY_CLOSE, object)
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     sync_store(wrapping(channel_value + I64{88}), I64{1})
     if canceled { sync_store(wrapping(channel_value + I64{96}), I64{1}) }
     channel_wake_all(channel_value, false)
@@ -565,6 +673,11 @@ channel_pop_locked: fn(channel_value: I64, out: I64) -> Bool {
     sentry_sync()
     length: sync_load(wrapping(channel_value + I64{16}))
     if (length == I64{0}) { return false }
+    if (sync_load(wrapping(channel_value + I64{192})) != I64{0}) {
+        if !channel_ring_transfer(channel_value, out, false) { jet_rt_unreachable(I64{0}, I64{0}) }
+        channel_wake_one(channel_value, true)
+        return true
+    }
     head: sync_load(wrapping(channel_value + I64{40}))
     meta: sync_load(wrapping(channel_value + I64{56}))
     coll_copy(wrapping(sync_load(wrapping(channel_value + I64{32})) + head * coll_size(meta)), out, coll_payload(meta))
@@ -588,6 +701,11 @@ channel_wait_new: fn(slot: I64) -> I64 {
 // Appends the payload at `slot` into the ring buffer under the channel mutex
 // and wakes one waiting receiver. Caller must ensure meta & capacity first.
 channel_push_locked: fn(channel_value: I64, slot: I64, meta: I64) {
+    if (sync_load(wrapping(channel_value + I64{192})) != I64{0}) {
+        if !channel_ring_transfer(channel_value, slot, true) { jet_rt_unreachable(I64{0}, I64{0}) }
+        channel_wake_one(channel_value, false)
+        return
+    }
     length: sync_load(wrapping(channel_value + I64{16}))
     target: wrapping(sync_load(wrapping(channel_value + I64{32})) + ((sync_load(wrapping(channel_value + I64{40})) + length) % sync_load(wrapping(channel_value + I64{24}))) * coll_size(meta))
     coll_copy(slot, target, coll_payload(meta))
@@ -609,7 +727,7 @@ channel_park_step: fn(channel_value: I64, sending: Bool, reason_kind: I64, repla
     if (replay_mode == REPLAY_SCHEDULE && object != I64{0}) {
         sync_mutex_unlock(channel_value)
         if schedule_block(replay_family, object) { return I64{0} }
-        sync_mutex_lock(channel_value)
+        channel_lock(channel_value)
     }
     if (park == I64{0}) {
         park = sync_park_new()
@@ -620,7 +738,7 @@ channel_park_step: fn(channel_value: I64, sending: Bool, reason_kind: I64, repla
     channel_update(channel_value)
     sync_mutex_unlock(channel_value)
     status: scheduler_yield_policy(reason, park, I64{-1}, true, channel_wait_object(channel_value))
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     channel_wait_remove(channel_value, node, sending)
     channel_update(channel_value)
     sync_mutex_unlock(channel_value)
@@ -649,7 +767,11 @@ channel_receive_into: fn(channel_value: I64, out: I64, fill: I64) -> Bool {
         if (scheduler_wait_point_cancel_check() != I64{0} || scheduler_root_cancel_observed()) {
             break
         }
-        sync_mutex_lock(channel_value)
+        if channel_fast_transfer(channel_value, out, fill, false) {
+            received = true
+            break
+        }
+        channel_lock(channel_value)
         channel_ledger_use(channel_value, true)
         if channel_pop_locked(channel_value, out) {
             if (fill != I64{0}) { sync_store(fill, I64{1}) }
@@ -684,6 +806,10 @@ channel_open_handle: fn(bounded: I64, capacity: I64) -> I64 {
         }
     }
     channel_value: channel_new(bound, I64{0}, I64{0})
+    // Mark endpoint queues before publication. First growth replaces this
+    // sentinel with the ring cycle. Timer and signal producers write directly
+    // through head40 and leave cycle zero, even with the same unbounded limit.
+    sync_store(wrapping(channel_value + I64{216}), I64{-1})
     sync_store(wrapping(channel_value + I64{120}), I64{1})
     control: scheduler_control_current()
     ^_: channel_ledger_add(channel_value, control, I64{1}, false)
@@ -698,7 +824,7 @@ channel_open_handle: fn(bounded: I64, capacity: I64) -> I64 {
     jet_int_owned_from_i64(channel_value)
 }
 
-// Both send paths commit ownership at the same point under the mutex.
+// Slow sends commit under the mutex after concurrent transfers have drained.
 // 2 (closed) wins over 0 (full); only 1 (enqueued) clears the caller's slot.
 channel_offer_locked: fn(channel_value: I64, slot: I64, fill: I64, meta: I64) -> I64 {
     if (sync_load(wrapping(channel_value + I64{88})) != I64{0} || sync_load(wrapping(channel_value + I64{128})) == I64{0}) {
@@ -733,7 +859,11 @@ channel_sender_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta: I64
         if (scheduler_wait_point_cancel_check() != I64{0} || scheduler_root_cancel_observed()) {
             break
         }
-        sync_mutex_lock(channel_value)
+        if channel_fast_transfer(channel_value, slot, fill, true) {
+            accepted = I64{1}
+            break
+        }
+        channel_lock(channel_value)
         verdict: channel_offer_locked(channel_value, slot, fill, meta)
         if (verdict != I64{0}) {
             channel_update(channel_value)
@@ -759,12 +889,13 @@ channel_sender_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta: I64
     jet_int_owned_from_i64(channel_sender_send_core(channel_value, slot, fill, meta))
 }
 
-// A non-blocking send returns the locked offer's verdict without parking.
+// A non-blocking send tries the ring before the locked offer, without parking.
 channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta: I64) -> I64 {
     sentry_sync()
     object: sync_load(wrapping(channel_value + I64{160}))
     ticket: replay_take(REPLAY_SEND, object)
-    sync_mutex_lock(channel_value)
+    if channel_fast_transfer(channel_value, slot, fill, true) { return I64{1} }
+    channel_lock(channel_value)
     verdict: channel_offer_locked(channel_value, slot, fill, meta)
     channel_update(channel_value)
     replay_log(if (verdict == I64{1}) { REPLAY_SEND } else { REPLAY_SEND + REPLAY_FAILED }, object)
@@ -798,7 +929,7 @@ channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta:
 
 #Export(c) jet_rt_native_sender_clone: fn(channel_value: I64) -> I64 {
     channel_retain(channel_value)
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     ^_: sync_add(wrapping(channel_value + I64{120}), I64{1})
     ^_: channel_ledger_add(channel_value, scheduler_control_current(), I64{1}, false)
     channel_update(channel_value)
@@ -808,7 +939,7 @@ channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta:
 
 #Export(c) jet_rt_native_receiver_clone: fn(channel_value: I64) -> I64 {
     channel_retain(channel_value)
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     ^_: sync_add(wrapping(channel_value + I64{128}), I64{1})
     ^_: channel_ledger_add(channel_value, scheduler_control_current(), I64{1}, true)
     channel_update(channel_value)
@@ -822,7 +953,7 @@ channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta:
     }
     object: sync_load(wrapping(channel_value + I64{160}))
     ticket: replay_take(REPLAY_SENDER_DROP, object)
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     dropped: channel_ledger_add(channel_value, scheduler_control_current(), I64{-1}, false)
     if (sync_add(wrapping(channel_value + I64{120}), I64{-1}) == I64{1}) {
         sync_store(wrapping(channel_value + I64{88}), I64{1})
@@ -849,7 +980,7 @@ channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta:
     }
     object: sync_load(wrapping(channel_value + I64{160}))
     ticket: replay_take(REPLAY_RECEIVER_DROP, object)
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     dropped: channel_ledger_add(channel_value, scheduler_control_current(), I64{-1}, true)
     if (sync_add(wrapping(channel_value + I64{128}), I64{-1}) == I64{1}) {
         sync_store(wrapping(channel_value + I64{88}), I64{1})
@@ -872,7 +1003,7 @@ channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta:
 #Export(c) jet_rt_native_receiver_is_ready_raw: fn(channel_int: I64) -> I64 {
     channel_value: jet_int_owned_to_i64(channel_int)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     ready: sync_load(wrapping(channel_value + I64{16})) != I64{0} || sync_load(wrapping(channel_value + I64{88})) != I64{0}
     sync_mutex_unlock(channel_value)
     if ready { I64{1} } else { I64{0} }
@@ -881,7 +1012,7 @@ channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta:
 // Receiver metadata: kind104 (1 timer, 2 interval), canceled96 and the
 // delay112 of a timer channel, read under the state lock.
 channel_word: fn(channel_value: I64, offset: I64) -> I64 {
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     value: sync_load(wrapping(channel_value + offset))
     sync_mutex_unlock(channel_value)
     value
@@ -920,7 +1051,10 @@ channel_word: fn(channel_value: I64, offset: I64) -> I64 {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     object: sync_load(wrapping(channel_value + I64{160}))
     ticket: replay_take(REPLAY_TRY_RECEIVE, object)
-    sync_mutex_lock(channel_value)
+    if channel_fast_transfer(channel_value, out, fill, false) {
+        return jet_int_owned_from_i64(I64{1})
+    }
+    channel_lock(channel_value)
     channel_ledger_use(channel_value, true)
     // Transfer directly into Core's frame and publish ownership before
     // unlocking. An empty or replayed miss leaves both words untouched.
@@ -957,7 +1091,7 @@ channel_reserve_send: fn(channel_value: I64, meta: I64) -> I64 {
         if (scheduler_wait_point_cancel_check() != I64{0} || scheduler_root_cancel_observed()) {
             break
         }
-        sync_mutex_lock(channel_value)
+        channel_lock(channel_value)
         if (sync_load(wrapping(channel_value + I64{88})) != I64{0} || sync_load(wrapping(channel_value + I64{128})) == I64{0}) {
             channel_update(channel_value)
             sync_mutex_unlock(channel_value)
@@ -990,7 +1124,7 @@ channel_reservation_drop: fn(reservation: I64) {
         return
     }
     channel_value: sync_load(reservation)
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     if (sync_load(wrapping(reservation + I64{8})) != I64{0}) {
         sync_store(wrapping(reservation + I64{8}), I64{0})
         ^_: sync_add(wrapping(channel_value + I64{80}), I64{-1})
@@ -1010,7 +1144,7 @@ channel_reservation_commit: fn(reservation: I64, slot: I64) -> Bool {
     channel_value: sync_load(reservation)
     object: sync_load(wrapping(channel_value + I64{160}))
     ticket: replay_take(REPLAY_SEND, object)
-    sync_mutex_lock(channel_value)
+    channel_lock(channel_value)
     accepted: sync_load(wrapping(channel_value + I64{88})) == I64{0} && sync_load(wrapping(channel_value + I64{128})) != I64{0}
     ^_: sync_add(wrapping(channel_value + I64{80}), I64{-1})
     sync_store(wrapping(reservation + I64{8}), I64{0})
@@ -1034,7 +1168,7 @@ channel_select_probe: fn(receivers: I64, count: I64, timer_data: I64, timer_coun
     ^at: I64{0}
     loop at < count {
         channel_value: sync_load(wrapping(receivers + at * I64{8}))
-        sync_mutex_lock(channel_value)
+        channel_lock(channel_value)
         channel_ledger_use(channel_value, true)
         if (sync_load(wrapping(channel_value + I64{16})) != I64{0}) {
             payload: coll_slot_new(sync_load(wrapping(channel_value + I64{56})))
@@ -1077,7 +1211,7 @@ channel_select_replayed: fn(receivers: I64, count: I64, arm: I64, value: I64) ->
     ^payload: I64{0}
     if (chosen < count) {
         chan: sync_load(wrapping(receivers + chosen * I64{8}))
-        sync_mutex_lock(chan)
+        channel_lock(chan)
         if (sync_load(wrapping(chan + I64{16})) != I64{0}) {
             payload = coll_slot_new(sync_load(wrapping(chan + I64{56})))
             ^_: channel_pop_locked(chan, payload)
@@ -1164,7 +1298,7 @@ channel_select_drop_inputs: fn(receivers: I64, count: I64, capacity: I64, conver
             chan: sync_load(wrapping(receivers + at * I64{8}))
             node: registrations + at * I64{24}
             sync_store(wrapping(node + I64{8}), park)
-            sync_mutex_lock(chan)
+            channel_lock(chan)
             channel_wait_add(chan, node, false)
             channel_update(chan)
             sync_mutex_unlock(chan)
@@ -1192,7 +1326,7 @@ channel_select_drop_inputs: fn(receivers: I64, count: I64, capacity: I64, conver
             loop at < count {
                 chan: sync_load(wrapping(receivers + at * I64{8}))
                 node: registrations + at * I64{24}
-                sync_mutex_lock(chan)
+                channel_lock(chan)
                 if ((sync_load(wrapping(node + I64{16})) & I64{1}) == I64{0}) {
                     channel_wait_add(chan, node, false)
                 }
@@ -1306,4 +1440,74 @@ channel_fatal: fn(kind: I64) {
 
 #Export(c) jet_rt_handle_show_closed_into: fn(out: I64, _value: I64) {
     jet_rt_string_clone_into(out, rt_static_text("Closed"))
+}
+
+#Test("capacity one distinguishes full from free and returns refused ownership") {
+    {sender, receiver}: channel<String>(capacity: 1)
+    loop i in 0..<64 {
+        sender.try_send("item {i}") !! panic("empty slot refused")
+        assert(sender.try_send("keep") == .Err(.Full("keep")))
+        assert((receiver.try_receive() ?? "missing") == "item {i}")
+    }
+    sender.close()
+    assert(sender.try_send("mine") == .Err(.Closed("mine")))
+}
+
+#Test("two fiber producers and two consumers transfer each ticket once across ring wraps") {
+    {sender: left, receiver: first}: channel<Int>(capacity: 8)
+    right: left.copy()
+    second: first.copy()
+    a: #Task {
+        loop i in 0..<512 { left.send(i) !! panic("first producer closed") }
+    }
+    b: #Task {
+        loop i in 512..<1024 { right.send(i) !! panic("second producer closed") }
+    }
+    c: #Task {
+        ^items: [Int]{}
+        loop _ in 0..<512 { items.push(first.receive() !! panic("first consumer closed")) }
+        items
+    }
+    d: #Task {
+        ^items: [Int]{}
+        loop _ in 0..<512 { items.push(second.receive() !! panic("second consumer closed")) }
+        items
+    }
+    a.join() !! panic("first producer failed")
+    b.join() !! panic("second producer failed")
+    ^seen: [Bool]{}
+    loop _ in 0..<1024 { seen.push(false) }
+    one: c.join() !! panic("first consumer failed")
+    two: d.join() !! panic("second consumer failed")
+    loop ticket in one {
+        assert(!seen[ticket])
+        seen[ticket] = true
+    }
+    loop ticket in two {
+        assert(!seen[ticket])
+        seen[ticket] = true
+    }
+    loop present in seen { assert(present) }
+}
+
+#Test("close races a blocked send and select drains the committed value") {
+    {sender, receiver}: channel<Int>(capacity: 1)
+    sender.send(11) !! panic("initial send failed")
+    other: sender.copy()
+    blocked: #Task { other.send(22) == .Err(_) }
+    sender.close()
+    assert(blocked.join() !! panic("sender failed"))
+    if {
+        value, receiver -> { assert(value == 11) }
+    }
+    assert(receiver.receive() == .Err(_))
+}
+
+#Test("canceling a sender leaves the earlier buffered payload intact") {
+    {sender, receiver}: channel<Int>(capacity: 1)
+    sender.send(7) !! panic("initial send failed")
+    blocked: #Task { sender.send(8) !! panic("receiver closed") }
+    blocked.cancel()
+    assert(blocked.join() == .Err(_))
+    assert((receiver.try_receive() ?? 0) == 7)
 }

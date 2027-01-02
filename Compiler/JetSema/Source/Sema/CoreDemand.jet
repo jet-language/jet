@@ -393,7 +393,7 @@ core_text_count: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphMod
 pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, first_affected: ^^[Int], values: [shared3.ComptimeItemValue], checked_types: [foundation.TTypeDef], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, tally: ^shared3.Tally2, carried: ^[shared3.PassFacts], modules: ^[shared3.GraphModuleResult]) -> shared3.RegistrationGraph Err! {
     graph: ^^owned
     ^size: shared3.core_wave_size(graph.core_wave_rows)
-    ^pass: shared3.pass_open(^type_delta, graph, values, checked_types, threads, trace_sink, ^carried, values_unchanged: true)
+    ^pass: shared3.pass_open(^type_delta, ^^graph, values, checked_types, threads, trace_sink, ^carried, values_unchanged: true)
     ^affected: ^^first_affected
     ensure_id_index(^pass.program.registration_graph.core_demand, pass.program.registration_graph.decls, pass.program.registration_graph.symbols, threads)
     pass.program.registration_graph.core_demand.active = [loop _ in pass.program.registration_graph.modules { shared3.Batch{} }]
@@ -427,13 +427,13 @@ pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registration
         shared3.merge_module_type_deltas(^pass_graph, ^modules, threads, trace_sink: trace_sink, selected: published, selected_fn_starts: selected_fn_starts, skip_declarations: true)
         if type_delta.len() > 0 { ^_: type_delta.pop() }
         pass_graph.core_stand_in_wave = false
-        named2(^type_delta, ^pass_graph, modules, ^tally.read_functions, ^tally.read_facts, ^tally.names, ^wave, ^affected, host_hooks, threads, published)
+        named2(^type_delta, ^pass_graph, modules, ^tally.read_functions, ^tally.read_facts, ^tally.read_rows, ^tally.affected_seen, ^tally.names, ^wave, ^affected, host_hooks, threads, published)
         size = shared3.core_wave_size(wave)
         pass_graph.core_wave_rows = ^^wave
         pass.program.registration_graph = ^^pass_graph
     }
     pass.program.registration_graph.core_demand.active = [shared3.Batch]{}
-    shared3.pass_close(pass, "sema.core_demand", trace_sink, ^carried)
+    shared3.pass_close(^^pass, "sema.core_demand", trace_sink, ^carried)
 }
 
 // A decoded Core packet already carries the resolved call facts that
@@ -447,13 +447,14 @@ priv core_demand_ahead: fn(type_delta: ^[foundation.InternerDelta], graph: ^shar
     ^seen: [U32:Bool]{}
     loop first < names_mod.name_count(graph.core_wave_rows) {
         end: names_mod.name_count(graph.core_wave_rows)
+        // Reuse the same ordered lookup for packet selection and replay.
+        width: threads_mod.compiler_threads_admit(threads, end - first, end - first, 64, 0, 0)
+        wave_rows: demand_lookup_rows(graph.core_demand, graph.core_wave_rows.texts, first, end - first, width, false)
         ^wanted: [shared3.AheadKey]{}
-        wanted.try_reserve(end - first) !! ()
-        loop at in first..<end {
-            key: graph.core_wave_rows.texts[at]
-            if shared3.core_body_stands_in(graph, key) { skip }
-            module_index: module2(graph.core_demand, key) ?? skip
-            wanted.push(shared3.AheadKey{key: key.copy(), module_index: module_index})
+        wanted.try_reserve(wave_rows.len()) !! ()
+        loop row in wave_rows {
+            if graph.core_stand_in_wave && graph.core_demand.sites[row].seal != None { skip }
+            wanted.push(shared3.AheadKey{key: graph.core_demand.keys.texts[row].copy(), module_index: graph.core_demand.modules[row]})
         }
         records: shared3.ahead_records(graph, ^^wanted, host_hooks)
         ^decoded: [shared3.CoreBodyDecoded]{}
@@ -469,9 +470,8 @@ priv core_demand_ahead: fn(type_delta: ^[foundation.InternerDelta], graph: ^shar
             graph.core_demand.sites[row].weight = entry.record.size
         }
         ^ahead_range: 0
-        loop at in first..<end {
+        loop row in wave_rows {
             if graph.core_seal_pending { break }
-            row: shared3.row2(graph.core_demand, graph.core_wave_rows.texts[at]) ?? skip
             slot: slots[row]
             if slot < 0 { skip }
             if decoded[slot].packet == .Val(packet) {
@@ -998,24 +998,28 @@ check_registered_locate_diagnostics: fn(environment: shared3.ScopeEnvironment, p
 // would. The calls of the bodies that join the wave are read on the
 // threads too (sema_core_demand_callees), once every key named so far is
 // demanded, and name their callees in the order the bodies joined.
-named2: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], read_functions: ^[Int], read_facts: ^[Int], names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], host_hooks: shared3.RegistrationHostHooks, threads: threads_mod.CompilerThreads, published: [Int]{[Int]{}}) {
+named2: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], read_functions: ^[Int], read_facts: ^[Int], rows: ^[Int], affected_seen: ^[Bool], names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], host_hooks: shared3.RegistrationHostHooks, threads: threads_mod.CompilerThreads, published: [Int]{[Int]{}}) {
     loop read_functions.len() < modules.len() { read_functions.push(0) }
     loop read_facts.len() < modules.len() { read_facts.push(0) }
     ensure_id_index(^graph.core_demand, graph.decls, graph.symbols, threads)
-    // Only the initial seed can have contributions from arbitrary modules.
-    // A pass publishes in sorted module order. Resolving names may enqueue
-    // callees, but cannot append more bodies or facts until the next pass.
-    ^rows: [Int]{}
+    // Dispatch publishes sorted module indexes. Across codec, derive and
+    // splice boundaries the list is incomplete, so inspect every cursor pair.
+    // A reset cursor also exposes replacements with unchanged row counts.
+    rows.clear()
     if published.len() == 0 {
         rows.try_reserve(modules.len()) !! ()
-        loop index in 0..<modules.len() { rows.push(index) }
+        loop index in 0..<modules.len() {
+            if read_functions[index] != modules[index].functions.len() || read_facts[index] != modules[index].call_facts.len() {
+                rows.push(index)
+            }
+        }
     } else {
         rows.try_reserve(published.len()) !! ()
         loop index in published {
             if rows.len() == 0 || rows[rows.len() - 1] != index { rows.push(index) }
         }
     }
-    ^affected_seen: [loop _ in 0..<graph.modules.len() { false }]
+    loop affected_seen.len() < graph.modules.len() { affected_seen.push(false) }
     loop m in affected {
         if m >= 0 && m < affected_seen.len() { affected_seen[m] = true }
     }
@@ -1037,6 +1041,9 @@ named2: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.Registration
             rows.clear()
         }
         if names.keys.len() == 0 && names.values.len() == 0 && names.full.len() == 0 {
+            loop m in affected {
+                if m >= 0 && m < affected_seen.len() { affected_seen[m] = false }
+            }
             return
         }
     }
@@ -1061,9 +1068,9 @@ priv core_demand_expand_seen: fn(type_delta: ^[foundation.InternerDelta], graph:
     loop key in valued { core_stand_in_full(graph, key, true, ^names) }
     loop key in full { core_stand_in_full(graph, key, false, ^names) }
     ^joined: [Join]{}
-    loop key in valued { key2_seen(^graph, key, ^names, ^wave, ^affected, ^affected_seen, ^joined) }
-    loop key in full { key2_seen(^graph, key, ^names, ^wave, ^affected, ^affected_seen, ^joined) }
-    loop key in keys { key2_seen(^graph, key, ^names, ^wave, ^affected, ^affected_seen, ^joined) }
+    demand_apply_keys(^graph, valued, ^names, ^wave, ^affected, ^affected_seen, ^joined, threads)
+    demand_apply_keys(^graph, full, ^names, ^wave, ^affected, ^affected_seen, ^joined, threads)
+    demand_apply_keys(^graph, keys, ^names, ^wave, ^affected, ^affected_seen, ^joined, threads)
     if joined.len() == 0 { return }
     ^callees: callees2(^type_delta, graph, joined, threads)
     loop part_index in 0..<callees.len() {
@@ -1207,8 +1214,9 @@ priv CoreReadChunk: struct {
 
 priv read_claimed: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], slices: [CoreReadSlice], bounds: [Int], queue: CoreReadQueue) -> [CoreReadChunk] {
     ^done: [CoreReadChunk]{}
-    // Reuse per-worker dedup maps and range cursor across all claimed chunks
-    // instead of reallocating per chunk and duplicating common Core keys.
+    // A later slice can run first. Its hits must never suppress an earlier
+    // occurrence when the lead restores source order. Reuse map capacity
+    // only, leaving cross-part deduplication to the ordered wave.
     ^seen_decls: [Int:Bool]{}
     ^seen_symbols: [U32:Bool]{}
     ^cached_range: 0
@@ -1218,6 +1226,8 @@ priv read_claimed: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphM
         rank: queue.next.add(1)
         if rank >= queue.order.len() { break }
         part: queue.order[rank]
+        seen_decls.clear()
+        seen_symbols.clear()
         data: read_slice_range(graph, modules, slices, bounds[part], bounds[part + 1], has_deferred, stand_ins_possible, ^seen_decls, ^seen_symbols, ^cached_range)
         done.push(CoreReadChunk{part: part, data: ^^data})
     }
@@ -1377,57 +1387,46 @@ priv core_demand_symbol_is_core: fn(symbols: types.SymbolTable, id: foundation.S
     symbols.ranges[r].keys.texts[row].starts_with("function:<corelib>/")
 }
 
-// Pushes a known-Core decl `index` (`sid`) to `out` iff it (or its generic
-// template) names an unchecked deferred Core body in `graph.core_demand`.
-priv core_demand_push_core_decl: fn(graph: shared3.RegistrationGraph, index: Int, sid: foundation.SymbolID, out: ^[String]) {
-    if graph.core_demand.indexed_count >= graph.core_demand.modules.len() {
-        if graph.core_demand.deferred_decls.get(index) == .Val(row) {
-            if !graph.core_demand.checked[row] { out.push(graph.core_demand.keys.texts[row].copy()) }
-            return
-        }
-        key: types.symbol_table_key(graph.symbols, sid)
-        if key.ends_with(">") && shared3.deferred2(graph, shared3.template_key(key)) {
-            out.push(key)
-        }
-        return
-    }
-    key: types.symbol_table_key(graph.symbols, sid)
-    if shared3.deferred2(graph, key) || (key.ends_with(">") && shared3.deferred2(graph, shared3.template_key(key))) {
-        out.push(key)
+// The Core prefix check has already resolved and bounds-checked this
+// range. Borrow the spelling until a deferred hit needs its own copy.
+priv core_demand_unindexed_key: fn(graph: shared3.RegistrationGraph, id: foundation.SymbolID, cached_range: Int, indexed: Bool, out: ^[String]) {
+    row: Int{id.id} - graph.symbols.ranges[cached_range].base
+    core_demand_check_key(graph, graph.symbols.ranges[cached_range].keys.texts[row], indexed, ^out)
+}
+
+priv core_demand_check_key: fn(graph: shared3.RegistrationGraph, key: String, indexed: Bool, out: ^[String]) {
+    if (!indexed && shared3.deferred2(graph, key)) || (key.ends_with(">") && shared3.deferred2(graph, shared3.template_key(key))) {
+        out.push(key.copy())
     }
 }
 
-// Pushes a known-Core run-wide `id` to `out` iff it (or its generic template)
-// names an unchecked deferred Core body in `graph.core_demand`.
-priv core_demand_push_core_symbol: fn(graph: shared3.RegistrationGraph, id: foundation.SymbolID, out: ^[String]) {
-    if graph.core_demand.indexed_count >= graph.core_demand.modules.len() {
-        if graph.core_demand.deferred_symbols.get(id.id) == .Val(row) {
-            if !graph.core_demand.checked[row] { out.push(graph.core_demand.keys.texts[row].copy()) }
-            return
-        }
-        key: types.symbol_table_key(graph.symbols, id)
-        if key.ends_with(">") && shared3.deferred2(graph, shared3.template_key(key)) {
-            out.push(key)
-        }
+priv core_demand_push_core_decl: fn(graph: shared3.RegistrationGraph, index: Int, sid: foundation.SymbolID, cached_range: Int, out: ^[String]) {
+    indexed: graph.core_demand.indexed_count >= graph.core_demand.modules.len()
+    if indexed && graph.core_demand.deferred_decls.get(index) == .Val(row) {
+        if !graph.core_demand.checked[row] { out.push(graph.core_demand.keys.texts[row].copy()) }
         return
     }
-    key: types.symbol_table_key(graph.symbols, id)
-    if shared3.deferred2(graph, key) || (key.ends_with(">") && shared3.deferred2(graph, shared3.template_key(key))) {
-        out.push(key)
+    core_demand_unindexed_key(graph, sid, cached_range, indexed, ^out)
+}
+
+priv core_demand_push_core_symbol: fn(graph: shared3.RegistrationGraph, id: foundation.SymbolID, cached_range: Int, out: ^[String]) {
+    indexed: graph.core_demand.indexed_count >= graph.core_demand.modules.len()
+    if indexed && graph.core_demand.deferred_symbols.get(id.id) == .Val(row) {
+        if !graph.core_demand.checked[row] { out.push(graph.core_demand.keys.texts[row].copy()) }
+        return
     }
+    core_demand_unindexed_key(graph, id, cached_range, indexed, ^out)
 }
 
 // Pushes run-wide `id`'s key to `out` iff it (or its generic template) names
 // an unchecked deferred Core body in `graph.core_demand`.
 priv core_demand_part_check_symbol: fn(graph: shared3.RegistrationGraph, id: foundation.SymbolID, cached_range: ^Int, out: ^[String]) {
     if !core_demand_symbol_is_core(graph.symbols, id, ^cached_range) { return }
-    core_demand_push_core_symbol(graph, id, ^out)
+    core_demand_push_core_symbol(graph, id, cached_range, ^out)
 }
 
 priv core_demand_push_if_deferred: fn(graph: shared3.RegistrationGraph, key: String, out: ^[String]) {
-    if shared3.deferred2(graph, key) || (key.ends_with(">") && shared3.deferred2(graph, shared3.template_key(key))) {
-        out.push(key.copy())
-    }
+    core_demand_check_key(graph, key, false, ^out)
 }
 
 priv read_part_template_items: fn(graph: shared3.RegistrationGraph, args: [foundation.CallArg2], has_deferred: Bool, stand_ins_possible: Bool, seen_symbols: ^[U32:Bool], cached_range: ^Int, full_out: ^[String], keys_out: ^[String]) {
@@ -1438,7 +1437,7 @@ priv read_part_template_items: fn(graph: shared3.RegistrationGraph, args: [found
                 full_out.push(types.symbol_table_key(graph.symbols, item))
             } else if has_deferred && core_demand_symbol_is_core(graph.symbols, item, ^cached_range) && seen_symbols.get(item.id) == None {
                 seen_symbols[item.id] = true
-                core_demand_push_core_symbol(graph, item, ^keys_out)
+                core_demand_push_core_symbol(graph, item, cached_range, ^keys_out)
             }
         }
     }
@@ -1489,7 +1488,7 @@ priv read_part_body: fn(graph: shared3.RegistrationGraph, function: foundation.F
         if function.tree.nodes[idx].kind == .ConstRef(symbol) {
             if has_deferred && core_demand_symbol_is_core(graph.symbols, symbol, ^cached_range) && seen_symbols.get(symbol.id) == None {
                 seen_symbols[symbol.id] = true
-                core_demand_push_core_symbol(graph, symbol, ^part.keys)
+                core_demand_push_core_symbol(graph, symbol, cached_range, ^part.keys)
             }
             skip
         }
@@ -1502,7 +1501,7 @@ priv read_part_body: fn(graph: shared3.RegistrationGraph, function: foundation.F
                         sid: graph.decls.rows[callee.row].symbol
                         if core_demand_symbol_is_core(graph.symbols, sid, ^cached_range) && seen_decls.get(index) == None {
                             seen_decls[index] = true
-                            core_demand_push_core_decl(graph, index, sid, ^part.keys)
+                            core_demand_push_core_decl(graph, index, sid, cached_range, ^part.keys)
                         }
                     }
                 }
@@ -1511,21 +1510,21 @@ priv read_part_body: fn(graph: shared3.RegistrationGraph, function: foundation.F
             .MethodCall(_, method, _, args) -> {
                 if has_deferred && core_demand_symbol_is_core(graph.symbols, method.symbol, ^cached_range) && seen_symbols.get(method.symbol.id) == None {
                     seen_symbols[method.symbol.id] = true
-                    core_demand_push_core_symbol(graph, method.symbol, ^part.keys)
+                    core_demand_push_core_symbol(graph, method.symbol, cached_range, ^part.keys)
                 }
                 read_part_template_items(graph, args, has_deferred, stand_ins_possible, ^seen_symbols, ^cached_range, ^part.full, ^part.keys)
             }
             .StaticCall(_, _, method, _, args) -> {
                 if has_deferred && core_demand_symbol_is_core(graph.symbols, method.symbol, ^cached_range) && seen_symbols.get(method.symbol.id) == None {
                     seen_symbols[method.symbol.id] = true
-                    core_demand_push_core_symbol(graph, method.symbol, ^part.keys)
+                    core_demand_push_core_symbol(graph, method.symbol, cached_range, ^part.keys)
                 }
                 read_part_template_items(graph, args, has_deferred, stand_ins_possible, ^seen_symbols, ^cached_range, ^part.full, ^part.keys)
             }
             .Index(_, _, _, _, checked_call, _) -> {
                 if has_deferred && checked_call == .Val(symbol) && core_demand_symbol_is_core(graph.symbols, symbol, ^cached_range) && seen_symbols.get(symbol.id) == None {
                     seen_symbols[symbol.id] = true
-                    core_demand_push_core_symbol(graph, symbol, ^part.keys)
+                    core_demand_push_core_symbol(graph, symbol, cached_range, ^part.keys)
                 }
             }
             .FnValue(value) -> {
@@ -1539,7 +1538,7 @@ priv read_part_body: fn(graph: shared3.RegistrationGraph, function: foundation.F
                                 sid: graph.decls.rows[id.row].symbol
                                 if core_demand_symbol_is_core(graph.symbols, sid, ^cached_range) && seen_decls.get(index) == None {
                                     seen_decls[index] = true
-                                    core_demand_push_core_decl(graph, index, sid, ^part.keys)
+                                    core_demand_push_core_decl(graph, index, sid, cached_range, ^part.keys)
                                 }
                             }
                         }
@@ -1549,7 +1548,7 @@ priv read_part_body: fn(graph: shared3.RegistrationGraph, function: foundation.F
             .ConstRef(symbol) -> {
                 if has_deferred && core_demand_symbol_is_core(graph.symbols, symbol, ^cached_range) && seen_symbols.get(symbol.id) == None {
                     seen_symbols[symbol.id] = true
-                    core_demand_push_core_symbol(graph, symbol, ^part.keys)
+                    core_demand_push_core_symbol(graph, symbol, cached_range, ^part.keys)
                 }
             }
             .GlobalShared(initializer, _) -> {
@@ -1561,7 +1560,7 @@ priv read_part_body: fn(graph: shared3.RegistrationGraph, function: foundation.F
                         sid: graph.decls.rows[initializer.row].symbol
                         if core_demand_symbol_is_core(graph.symbols, sid, ^cached_range) && seen_decls.get(index) == None {
                             seen_decls[index] = true
-                            core_demand_push_core_decl(graph, index, sid, ^part.keys)
+                            core_demand_push_core_decl(graph, index, sid, cached_range, ^part.keys)
                         }
                     }
                 }
@@ -1604,7 +1603,7 @@ priv read_slice_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.Gr
                 if modules[module_index].call_facts[position].callee == .Val(callee) {
                     if core_demand_symbol_is_core(graph.symbols, callee, ^cached_range) && seen_symbols.get(callee.id) == None {
                         seen_symbols[callee.id] = true
-                        core_demand_push_core_symbol(graph, callee, ^part.keys)
+                        core_demand_push_core_symbol(graph, callee, cached_range, ^part.keys)
                     }
                 }
             }
@@ -1746,6 +1745,50 @@ key2: fn(graph: ^shared3.RegistrationGraph, key: String, names: ^Names, wave: ^n
     }
 }
 
+// Lookup is read-only. Keep each instantiated key immediately before its
+// template, then publish checked bits and stand-ins in first-use order.
+priv demand_lookup_rows: fn(rows: shared3.Rows2, keys: [String], first: Int, count: Int, workers: Int, templates: Bool) -> [Int] {
+    if workers > 1 && count > 1 {
+        lw: workers /% 2
+        mid: count * lw /% workers
+        ^left: [Int]{}
+        ^right: [Int]{}
+        demand_lookup_group: #Task(.Group) {
+            head: #Task demand_lookup_rows(rows, keys, first, mid, lw, templates)
+            right = demand_lookup_rows(rows, keys, first + mid, count - mid, workers - lw, templates)
+            left = threads_mod.compiler_threads_joined(head)
+        }
+        left.extend(^^right)
+        return left
+    }
+    ^out: [Int]{}
+    out.try_reserve(count) !! ()
+    loop at in first..<(first + count) {
+        key: keys[at]
+        if shared3.row2(rows, key) == .Val(row) { out.push(row) }
+        if templates && key.ends_with(">") {
+            template: shared3.template_key(key)
+            if template != key && shared3.row2(rows, template) == .Val(row) { out.push(row) }
+        }
+    }
+    out
+}
+
+priv demand_apply_keys: fn(graph: ^shared3.RegistrationGraph, keys: [String], names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], affected_seen: ^[Bool], joined: ^[Join], threads: threads_mod.CompilerThreads) {
+    if keys.len() == 0 { return }
+    workers: threads_mod.compiler_threads_admit(threads, keys.len(), keys.len(), 64, 0, 0)
+    if workers <= 1 {
+        loop key in keys { key2_seen(^graph, key, ^names, ^wave, ^affected, ^affected_seen, ^joined) }
+        return
+    }
+    resolved: demand_lookup_rows(graph.core_demand, keys, 0, keys.len(), workers, true)
+    loop row in resolved {
+        if graph.core_demand.checked[row] { skip }
+        key: graph.core_demand.keys.texts[row].copy()
+        demand_add_row(^graph, row, key, ^names, ^wave, ^affected, ^affected_seen, ^joined)
+    }
+}
+
 priv key2_seen: fn(graph: ^shared3.RegistrationGraph, key: String, names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], affected_seen: ^[Bool], joined: ^[Join]) {
     add_seen(^graph, key, ^names, ^wave, ^affected, ^affected_seen, ^joined)
     if key.ends_with(">") {
@@ -1808,6 +1851,10 @@ add: fn(graph: ^shared3.RegistrationGraph, key: String, names: ^Names, wave: ^na
 
 priv add_seen: fn(graph: ^shared3.RegistrationGraph, key: String, names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], affected_seen: ^[Bool], joined: ^[Join]) {
     demand_row: shared3.row2(graph.core_demand, key) ?? return
+    demand_add_row(^graph, demand_row, key, ^names, ^wave, ^affected, ^affected_seen, ^joined)
+}
+
+priv demand_add_row: fn(graph: ^shared3.RegistrationGraph, demand_row: Int, key: String, names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], affected_seen: ^[Bool], joined: ^[Join]) {
     if graph.core_demand.checked[demand_row] {
         return
     }
@@ -2614,6 +2661,8 @@ check_registered_item_deferred: fn(environment: ScopeEnvironment, program: Progr
 Tally2: struct {
     read_functions: [Int],
     read_facts: [Int],
+    read_rows: [Int]{[Int]{}},
+    affected_seen: [Bool]{[Bool]{}},
     checked: Int,
     waves: Int,
     rounds: Int,
@@ -2668,7 +2717,7 @@ waves2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, 
         ^wave: names_mod.name_table_sized(16)
         ^affected: [Int]{}
         graph.core_stand_in_wave = false
-        named2(^type_delta, ^graph, modules, ^tally.read_functions, ^tally.read_facts, ^tally.names, ^wave, ^affected, host_hooks, threads)
+        named2(^type_delta, ^graph, modules, ^tally.read_functions, ^tally.read_facts, ^tally.read_rows, ^tally.affected_seen, ^tally.names, ^wave, ^affected, host_hooks, threads)
         if core_wave_size(wave) == 0 {
             ^seen_modules: [Int:Bool]{}
             loop m in affected { seen_modules[m] = true }
@@ -2773,12 +2822,12 @@ check_demand_module_in_pass: fn(type_delta: ^[foundation.InternerDelta], pass: ^
 // taken as it is, its methods only while the top-level checks leave the
 // module scope as it was, as the module check takes them; the rest are
 // checked here. Returns how many checked functions it appended.
-check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index: Int, kind: WaveKind, owned_scopes: ^^ScopeTable, prepared: ^^PreparedBodies, pending_obligations: Bool, trace_sink: trace.CompilerTraceSink?, result: ^GraphModuleResult) -> Int {
+check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index: Int, kind: WaveKind, owned_scopes: ^^ScopeTable, prepared: ^^PreparedBodies, pending_obligations: Bool, trace_sink: trace.CompilerTraceSink?, result: ^GraphModuleResult, splice_sink: trace.CompilerTraceSink?{None}) -> Int {
     ^scopes: ^^owned_scopes
     bodies: ^^prepared
     core: kind == WaveKind.Core
-    // Local splice also uses the Core checker, but selects arbitrary owner
-    // functions, including non-Core ones outside the deferred index.
+    // Local splice installs its own active owner addresses, including
+    // non-Core functions outside the ordinary deferred index.
     indexed: core && program.registration_graph.core_demand.active.len() > 0
     // A per-function trace times each Core body this wave checks
     // (sema_core_bound_charge).
@@ -2787,6 +2836,7 @@ check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     diagnostics_before: result.diagnostics.len()
     ^scopes_changed: false
     ^prelude_demands: [Int:[PreludeConversionDemand]]{}
+    if splice_sink == .Val(sink) { sink.begin("sema.splice.tops", "", module_index, program.registration_graph.modules.len()) }
     if core {
         item_count: check_registered_module_item_count(environment, program, module_index)
         ^return_view_rows: [U32:Int]{}
@@ -2804,9 +2854,24 @@ check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: fo
             }
             started: if timed { core_bound_clock(trace_sink) } else { 0 }
             count: result.functions.len()
-            check_registration_top_level(^type_delta, program.registration_graph, module_index, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready, ^ready_deltas, host_hooks, ^core_cache, ^result, ^prelude_demands, ^scopes_changed, pending_obligations, false, trace_sink, item_count, false, ^functions_checked)
+            splice_start: if splice_sink == .Val(sink) {
+                sink.begin("sema.splice.top", if indexed { "indexed" } else { "scan" }, item_index, item_count)
+                sink.cpu_ns()
+            } else { 0 }
+            check_registration_top_level(^type_delta, program.registration_graph, module_index, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready, ^ready_deltas, host_hooks, ^core_cache, ^result, ^prelude_demands, ^scopes_changed, pending_obligations, splice_sink != None, splice_sink, item_count, false, ^functions_checked)
+            if splice_sink == .Val(sink) {
+                elapsed: sink.cpu_ns() - splice_start
+                nodes: if result.functions.len() > count { result.functions[count].tree.nodes.len() } else { 0 }
+                sink.end("sema.splice.top", nodes)
+                sink.progress("counters.sema.splice.top_ns.{module_index}.{item_index}", elapsed, -1)
+                sink.progress("counters.sema.splice.top_candidates.{module_index}.{item_index}", top_count, -1)
+            }
             if timed { core_bound_charge(trace_sink, started, count, ^result) }
         }
+    }
+    if splice_sink == .Val(sink) {
+        sink.end("sema.splice.tops", result.functions.len() - before)
+        sink.begin("sema.splice.methods", "", module_index, program.registration_graph.modules.len())
     }
     ^method_ready: [QueuedBody]{}
     ^method_deltas: [foundation.InternerDelta?]{}
@@ -2836,6 +2901,7 @@ check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         }
         if timed { core_bound_charge(trace_sink, started, count, ^result) }
     }
+    if splice_sink == .Val(sink) { sink.end("sema.splice.methods", method_count) }
     if core && result.functions.len() > before {
         ^need_inject: false
         loop pos in before..<result.functions.len() {
@@ -2850,16 +2916,16 @@ check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: fo
             }
         }
         if need_inject {
+            if splice_sink == .Val(sink) { sink.begin("sema.splice.conversions", "", module_index, program.registration_graph.modules.len()) }
             if method_count == 0 {
                 scope_rebind_types(program.registration_graph.interner, type_delta, ^result.type_delta, ^scopes)
             }
-            // The functions already in the result made their conversion demands.
-            loop position in 0..<before { prelude_demands[position] = [PreludeConversionDemand]{} }
             module_identity: check_registered_module_identity(environment, program, module_index)
             injected_from: result.functions.len()
-            if !inject_prelude_error_conversions(tables, check_registered_module_text(program, module_identity), ^environment, program, ^scopes, host_services(host_hooks), ^result.functions, prelude_demands, ^result.type_delta, ^result.diagnostics, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.incomplete_reasons) {
+            if !inject_prelude_error_conversions(tables, check_registered_module_text(program, module_identity), ^environment, program, ^scopes, host_services(host_hooks), ^result.functions, prelude_demands, ^result.type_delta, ^result.diagnostics, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.incomplete_reasons, first: before) {
                 result.complete = false
             }
+            if splice_sink == .Val(sink) { sink.end("sema.splice.conversions", result.functions.len() - injected_from) }
             loop index in injected_from..<result.functions.len() {
                 result.injected_function_keys.push(result.functions[index].key.copy())
             }

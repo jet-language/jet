@@ -482,3 +482,174 @@ rt_io_error_show: fn(value: I64) -> I64 {
 #Export(c) jet_rt_handle_show_io_error_into: fn(out: I64, value: I64) { jet_rt_string_builder_finish_into(out, rt_io_error_show(value)) }
 
 #Export(c) jet_rt_handle_display_io_error_into: fn(out: I64, value: I64) { jet_rt_string_builder_finish_into(out, rt_io_error_show(value)) }
+
+// Dedicated single-owner data ring. Bind one nonmoving allocation before
+// submission. The caller retains its fd and allocation, with exclusive access
+// to a read destination, until finish consumes the matching CQE. Registration
+// pins the pages even if the submitting fiber parks. The 16-byte iovec uses
+// the same scratch as the timer on the separate readiness ring.
+priv host_io_ring_submit: fn(ring: I64, fd: HostSysFd, address: I64, length: I64, writing: Bool) -> I64 {
+    if (length <= I64{0} || length > I64{2147479552} || address == I64{0}) { return I64{-22} }
+    vector: wrapping(ring + I64{208})
+    net_put(vector, I64{0}, address)
+    net_put(vector, I64{8}, length)
+    ring_fd: HostSysFd{number: net_word(ring, I64{120})}
+    pinned: host_sys_io_uring_register(ring_fd, I64{0}, HostSysInOut{address: vector}, I64{1})
+    if (pinned < I64{0}) { return pinned }
+    // READ_FIXED / WRITE_FIXED use the zero buffer index in the cleared SQE.
+    token: host_io_ring_stage(ring, fd, address, length, if writing { I64{5} } else { I64{4} }, I64{-1}, I64{0})
+    if (token < I64{0}) { host_io_ring_unpin(ring) }
+    token
+}
+
+priv host_io_ring_stage: fn(ring: I64, fd: HostSysFd, address: I64, length: I64, opcode: I64, offset: I64, flags: I64) -> I64 {
+    token: net_word(ring, I64{184}) + I64{1}
+    net_put(ring, I64{184}, token)
+    if !net_ring_stage(ring, opcode, fd.number, offset, address, length, flags, token) { return I64{-16} }
+    sent: net_ring_flush(ring)
+    if (sent < I64{0}) {
+        // No SQPOLL. Only an unconsumed entry can be withdrawn. Otherwise
+        // wait for its CQE even when enter reported an error.
+        head: sync_load_u32(net_ring_field(ring, I64{40}))
+        if (head != net_word(ring, I64{176})) {
+            ^_: sync_swap_u32(net_ring_field(ring, I64{44}), head)
+            net_put(ring, I64{176}, head)
+            return sent
+        }
+    }
+    token
+}
+
+priv host_io_ring_unpin: fn(ring: I64) {
+    result: host_sys_io_uring_register(HostSysFd{number: net_word(ring, I64{120})}, I64{1}, HostSysInOut{address: I64{0}}, I64{0})
+    // Retire this ring instead of lending a stale registration to a new owner.
+    if (result < I64{0}) { net_put(ring, I64{184}, I64{-1}) }
+}
+
+priv host_io_ring_finish: fn(ring: I64, token: I64) -> I64 {
+    if (token <= I64{0} || token != net_word(ring, I64{184})) { return I64{-22} }
+    result: host_io_ring_wait(ring, token)
+    host_io_ring_unpin(ring)
+    result
+}
+
+priv host_io_ring_wait: fn(ring: I64, token: I64) -> I64 {
+    if (token <= I64{0} || token != net_word(ring, I64{184})) { return I64{-22} }
+    loop {
+        // A refused enter is not a completion. Polling the ring fd still
+        // allows the kernel to finish before we relinquish the buffer.
+        if (net_ring_reap(ring) < I64{0}) {
+            scratch: wrapping(ring + I64{208})
+            net_store_uint(scratch, I64{4}, net_word(ring, I64{120}))
+            net_store_uint(wrapping(scratch + I64{4}), I64{4}, I64{1})
+            ^_: host_sys_call_poll(HostSysArray{address: scratch, count: I64{1}}, I64{100})
+            skip
+        }
+        if (net_word(ring, I64{192}) == token) { break }
+    }
+    net_put(ring, I64{184}, token + I64{1})
+    net_word(ring, I64{200})
+}
+
+// Four process-lifetime slots. A slot is empty, exclusively leased (-16),
+// a cached setup refusal, or an idle ring. Never wait for another lease:
+// the matching pipe writer may run while every reader is blocked.
+// The zeroed host mapping has page padding between the end of stdout
+// (128 + HOST_STDOUT_BYTES) and UIBackends' final 72 bytes. Reserve the
+// first 40 bytes there for four atomic leases and the owning process ID.
+priv host_io_pool: fn() -> I64 {
+    if (host_root == I64{0} || I64{128} + HOST_STDOUT_BYTES + I64{40} > HOST_ROOT_BYTES - I64{72}) { return I64{0} }
+    wrapping(host_root + I64{128} + HOST_STDOUT_BYTES)
+}
+
+priv host_io_data: fn(pool: I64, fd: HostSysFd, address: I64, length: I64, writing: Bool, socket: Bool, fixed: Bool) -> I64 {
+    if (length <= I64{0} || length > I64{2147479552} || address == I64{0}) { return I64{-22} }
+    // Never share inherited SQ/CQ mappings with a fork parent.
+    if (pool == I64{0}) { return I64{-38} }
+    owner: wrapping(pool + I64{32})
+    pid: host_pid()
+    if (pid <= I64{0}) { return I64{-38} }
+    if (sync_load(owner) == I64{0}) { ^_: sync_cas(owner, I64{0}, pid) }
+    if (sync_load(owner) != pid) { return I64{-38} }
+    ^at: I64{0}
+    loop at < I64{32} {
+        slot: wrapping(pool + at)
+        at += I64{8}
+        idle: sync_load(slot)
+        if (idle == I64{-16}) { skip }
+        if (idle < I64{0}) { return idle }
+        if (sync_cas(slot, idle, I64{-16}) != idle) { skip }
+        ring: if (idle == I64{0}) { net_ring_open() } else { idle }
+        if (ring < I64{0}) {
+            sync_store(slot, if (ring == I64{-38} || ring == I64{-1} || ring == I64{-13} || ring == I64{-95}) { ring } else { I64{0} })
+            return ring
+        }
+        // Ordinary caller allocations remain borrowed until completion.
+        // SEND/RECV need MSG_DONTWAIT to return EAGAIN to the edge poller.
+        // SEND also preserves MSG_NOSIGNAL. READ/WRITE use the file cursor.
+        token: if fixed {
+            host_io_ring_submit(ring, fd, address, length, writing)
+        } else if socket {
+            host_io_ring_stage(ring, fd, address, length, if writing { I64{26} } else { I64{27} }, I64{0}, if writing { I64{16448} } else { I64{64} })
+        } else {
+            host_io_ring_stage(ring, fd, address, length, if writing { I64{23} } else { I64{22} }, I64{-1}, I64{0})
+        }
+        result: if (token < I64{0}) { token } else if fixed { host_io_ring_finish(ring, token) } else { host_io_ring_wait(ring, token) }
+        if (net_word(ring, I64{184}) < I64{0}) {
+            net_ring_drop(ring)
+            sync_store(slot, I64{0})
+        } else {
+            sync_store(slot, ring)
+        }
+        return result
+    }
+    I64{-16}
+}
+
+// Keep injected and ledgered calls on their original audited leaves.
+priv host_io_try_data: fn(pool: I64, fd: HostSysFd, address: I64, length: I64, writing: Bool, socket: Bool) -> I64 {
+    if (length < I64{4096} || leaf_check_armed != I64{0}) { return I64{-38} }
+    host_io_data(pool, fd, address, length, writing, socket, false)
+}
+
+priv host_io_use_adapter: fn(result: I64) -> Bool {
+    result == I64{-38} || result == I64{-1} || result == I64{-13} || result == I64{-95} || result == I64{-22} || result == I64{-16} || result == I64{-12} || result == I64{-24} || result == I64{-23}
+}
+
+// Performs one pinned read or write, reporting bytes or negative errno.
+#Export(c) jet_rt_io_uring_transfer: fn(fd: I64, address: I64, length: I64, writing: I64) -> I64 {
+    host_io_data(host_io_pool(), HostSysFd{number: fd}, address, length, writing != I64{0}, false, true)
+}
+
+#Test("data ring reuses a lease for pipe I/O and falls back on ENOSYS and EPERM") {
+    scratch: jet_rt_alloc(I64{4160}, I64{8})
+    thread_zero(scratch, I64{4160})
+    pool: wrapping(scratch + I64{24})
+    buffer: wrapping(scratch + I64{64})
+    net_put(pool, I64{32}, host_pid())
+    assert(spawn_pipe(scratch, I64{3}, wrapping(scratch + I64{8}), wrapping(scratch + I64{16})) == I64{0})
+    reader: HostSysFd{number: net_word(scratch, I64{8})}
+    writer: HostSysFd{number: net_word(scratch, I64{16})}
+    assert(host_io_try_data(pool, reader, buffer, I64{4095}, false, false) == I64{-38})
+    assert(net_word(pool, I64{0}) == I64{0})
+    ^round: I64{0}
+    loop round < I64{3} {
+        if (round == I64{1}) { net_put(pool, I64{0}, I64{-38}) }
+        if (round == I64{2}) { net_put(pool, I64{0}, I64{-1}) }
+        net_put(buffer, I64{4088}, I64{1234} + round)
+        assert(fd_data_transfer(pool, writer, buffer, I64{4096}, true) == I64{4096})
+        ring: net_word(pool, I64{0})
+        net_put(buffer, I64{4088}, I64{0})
+        assert(fd_data_transfer(pool, reader, buffer, I64{4096}, false) == I64{4096})
+        assert(net_word(buffer, I64{4088}) == I64{1234} + round)
+        if (ring > I64{0}) {
+            assert(round == I64{0} && net_word(pool, I64{0}) == ring)
+            assert(net_word(ring, I64{192}) == I64{3} && net_word(ring, I64{200}) == I64{4096})
+            net_ring_drop(ring)
+        }
+        round += I64{1}
+    }
+    net_test_close(reader)
+    net_test_close(writer)
+    jet_rt_free(scratch, I64{4160}, I64{8})
+}

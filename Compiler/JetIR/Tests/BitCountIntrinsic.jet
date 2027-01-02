@@ -1,0 +1,170 @@
+use {
+    emission: jet_backend.emission
+    foundation: jet_foundation.common
+    machine: jet_ir.machine
+    shared3: jet_ir.shared3
+    threads: jet_foundation.threads
+}
+
+// Independent per-bit oracle. Operations 4 and 5 interpret the extended
+// carrier as I64, even for U64 with its high bit set.
+priv count_expected: fn(value: Int, bits: Int) -> [Int] {
+    word: value & ((1 << bits) - 1)
+    magnitude: if value < 0 { -value } else if value >= (1 << 63) { (1 << 64) - value } else { value }
+    ^ones: 0
+    ^leading: bits
+    ^trailing: bits
+    ^population: 0
+    ^length: 0
+    loop i in 0..<bits {
+        if (word & (1 << i)) != 0 {
+            ones += 1
+            leading = bits - i - 1
+            if trailing == bits { trailing = i }
+        }
+        if (magnitude & (1 << i)) != 0 {
+            population += 1
+            length = i + 1
+        }
+    }
+    [Int]{ones, bits - ones, leading, trailing, population, length}
+}
+
+priv counts_i8: fn(x: I8) -> [Int] {
+    [Int]{x.count_ones(), x.count_zeros(), x.leading_zeros(), x.trailing_zeros(), x.bit_count(), x.bit_length()}
+}
+
+priv counts_u8: fn(x: U8) -> [Int] {
+    [Int]{x.count_ones(), x.count_zeros(), x.leading_zeros(), x.trailing_zeros(), x.bit_count(), x.bit_length()}
+}
+
+priv counts_i16: fn(x: I16) -> [Int] {
+    [Int]{x.count_ones(), x.count_zeros(), x.leading_zeros(), x.trailing_zeros(), x.bit_count(), x.bit_length()}
+}
+
+priv counts_u16: fn(x: U16) -> [Int] {
+    [Int]{x.count_ones(), x.count_zeros(), x.leading_zeros(), x.trailing_zeros(), x.bit_count(), x.bit_length()}
+}
+
+priv counts_i32: fn(x: I32) -> [Int] {
+    [Int]{x.count_ones(), x.count_zeros(), x.leading_zeros(), x.trailing_zeros(), x.bit_count(), x.bit_length()}
+}
+
+priv counts_u32: fn(x: U32) -> [Int] {
+    [Int]{x.count_ones(), x.count_zeros(), x.leading_zeros(), x.trailing_zeros(), x.bit_count(), x.bit_length()}
+}
+
+priv counts_i64: fn(x: I64) -> [Int] {
+    [Int]{x.count_ones(), x.count_zeros(), x.leading_zeros(), x.trailing_zeros(), x.bit_count(), x.bit_length()}
+}
+
+priv counts_u64: fn(x: U64) -> [Int] {
+    [Int]{x.count_ones(), x.count_zeros(), x.leading_zeros(), x.trailing_zeros(), x.bit_count(), x.bit_length()}
+}
+
+#Test("fixed bit queries cover signed and unsigned carriers") {
+    loop bits in ([Int]{8, 16, 32, 64}) {
+        high: 1 << (bits - 1)
+        mask: (high << 1) - 1
+        ^patterns: [Int]{0, 1, high - 1, high, high + 1, mask, mask - 1, mask & 0xa55a00ff012380c3}
+        loop i in 0..<bits {
+            patterns.push(1 << i)
+            patterns.push(mask - (1 << i))
+        }
+        if bits == 8 { loop i in 0..<256 { patterns.push(i) } }
+        loop raw in patterns {
+            negative: if raw >= high { raw - mask - 1 } else { raw }
+            unsigned_counts: count_expected(raw, bits)
+            signed_counts: count_expected(negative, bits)
+            if bits == {
+                8 -> {
+                    assert_eq(counts_u8(U8{raw}), unsigned_counts)
+                    assert_eq(counts_i8(I8{negative}), signed_counts)
+                }
+                16 -> {
+                    assert_eq(counts_u16(U16{raw}), unsigned_counts)
+                    assert_eq(counts_i16(I16{negative}), signed_counts)
+                }
+                32 -> {
+                    assert_eq(counts_u32(U32{raw}), unsigned_counts)
+                    assert_eq(counts_i32(I32{negative}), signed_counts)
+                }
+                else -> {
+                    assert_eq(counts_u64(U64{raw}), unsigned_counts)
+                    assert_eq(counts_i64(I64{negative}), signed_counts)
+                }
+            }
+        }
+    }
+}
+
+priv count_module: fn(kind: Int, bits: Int) -> shared3.Module {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    ^f: shared3.function_new(^m, "count", "function:demo.count", "demo__count", "count.jet", 1)
+    value: shared3.slot2(^f, word, shared3.SlotKind.Param, -1, 1)
+    f.param_count = 1
+    f.result = exact
+    operation: shared3.slot2(^f, exact, shared3.SlotKind.Temp, -1, 1)
+    width: shared3.slot2(^f, exact, shared3.SlotKind.Temp, -1, 1)
+    result: shared3.slot2(^f, exact, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, operation, kind, -1, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, width, bits, -1, -1, 1)
+    args: shared3.args2(^f, [Int]{value, operation, width})
+    symbol: shared3.intern_name(^m, "jet_numeric_bit_count")
+    ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, result, symbol, args, 3, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, result, -1, -1, 1)
+    m.functions.push(f)
+    m.entry = 0
+    m
+}
+
+priv count_instruction: fn(code: [U8], kind: Int) -> Bool {
+    opcode: if kind == 3 { 0xbc } else if kind == 2 || kind == 5 { 0xbd } else { 0xb8 }
+    loop i in 3..<code.len() {
+        if code[i - 3] == 0x48 && code[i - 2] == 0x0f && code[i - 1] == U8{opcode} && code[i] == 0xc0 {
+            if opcode != 0xb8 || (i >= 4 && code[i - 4] == 0xf3) { return true }
+        }
+    }
+    false
+}
+
+#Test("constant word counts select x64 instructions without runtime calls") {
+    loop level in 0..<3 {
+        loop kind in 0..<6 {
+            loop bits in ([Int]{8, 16, 32, 64}) {
+                ^m: count_module(kind, bits)
+                if level > 0 { ^_: shared3.optimize_module(^m, shared3.options2(level), threads.compiler_threads_single()) }
+                m.fast_o0 = level == 0
+                compiled: shared3.x64_compile_module(m, threads.compiler_threads_single())
+                assert(compiled.errors.is_empty(), compiled.errors.join("; "))
+                assert_eq(compiled.functions.len(), 1)
+                assert(count_instruction(compiled.functions[0].code, kind), "O{level} count {kind} width {bits}")
+                loop reloc in compiled.functions[0].relocs {
+                    assert(emission.x64_reloc_symbol(reloc, compiled.tables.runtime_symbols) != "jet_numeric_bit_count")
+                }
+            }
+        }
+    }
+}
+
+#Test("Direct word counts emit without a helper relocation") {
+    loop kind in 0..<6 {
+        loop bits in ([Int]{8, 16, 32, 64}) {
+            ^w: machine.work_new()
+            machine.w_begin(^w, 1, 1)
+            machine.w_value(^w, machine.KIND_WORD, I64{bits /% 8}, I64{bits}, 1, machine.DROP_NONE)
+            machine.w_value(^w, machine.KIND_INT, 8, 64, 1, machine.DROP_INT)
+            machine.w_made(^w, 1)
+            machine.w_start(^w, machine.KIND_INT, 8)
+            machine.w_unary(^w, machine.O_BIT_COUNT, 1, 0, I64{(kind << 8) | bits})
+            machine.w_leave(^w, 1, false)
+            machine.prune(^w)
+            machine.settle(^w)
+            machine.emit(^w)
+            assert(w.rel.is_empty())
+            if kind == 2 || kind == 3 || kind == 5 { assert(count_instruction(w.code, kind)) }
+        }
+    }
+}

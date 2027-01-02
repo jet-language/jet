@@ -847,10 +847,23 @@ try_collect: fn<T>(items: ^^Stream<T IterError!>) -> [T] IterError! {
 // Monomorphized generic `Iterator` and `Zip` adapters (`I.Item` projections)
 // ---------------------------------------------------------------------------
 
+// End the borrowed callback's input before publishing a mapped output.
+// If its Close stops, the result is still owned by the return path.
+priv map_pulled: fn<T, U>(item: ^^T, transform: fn(T) -> U) -> U {
+    transform(item)
+}
+
 /// Transforms each item of `inner` with `map_fn` without boxing the stage.
 MapIter: struct<I: Iterator, Out, I.Error == Never> {
     priv inner: I,
     priv map_fn: fn(I.Item) -> Out,
+
+    priv __iter_fill: fn(^self, slot: *Out) -> Bool {
+        item: self.inner.next() ?? return false
+        mapped: map_pulled<I.Item, Out>(^^item, self.map_fn)
+        #Raw("the cursor caller provides an empty output for one mapped item") { mem.__slot_put<Out>(slot, ^^mapped) }
+        true
+    }
 
     impl Iterator {
         Item: Out,
@@ -866,6 +879,17 @@ MapIter: struct<I: Iterator, Out, I.Error == Never> {
 FilterIter: struct<I: Iterator, I.Error == Never> {
     priv inner: I,
     priv predicate: fn(I.Item) -> Bool,
+
+    priv __iter_fill: fn(^self, slot: *I.Item) -> Bool {
+        loop {
+            item: self.inner.next() ?? return false
+            if (self.predicate)(item) {
+                #Raw("only the accepted item fills the empty output") { mem.__slot_put<I.Item>(slot, ^^item) }
+                break
+            }
+        }
+        true
+    }
 
     impl Iterator {
         Item: I.Item,
@@ -884,6 +908,16 @@ FilterMapIter: struct<I: Iterator, Out, I.Error == Never> {
     priv inner: I,
     priv map_fn: fn(I.Item) -> Out?,
 
+    priv __iter_fill: fn(^self, slot: *Out) -> Bool {
+        loop {
+            item: self.inner.next() ?? return false
+            if (self.map_fn)(item) == .Val(mapped) {
+                #Raw("only the accepted result moves into the empty output") { mem.__slot_put<Out>(slot, ^^mapped) }
+                return true
+            }
+        }
+    }
+
     impl Iterator {
         Item: Out,
 
@@ -901,6 +935,14 @@ TakeIter: struct<I: Iterator, I.Error == Never> {
     priv inner: I,
     priv remaining: Int,
 
+    priv __iter_fill: fn(^self, slot: *I.Item) -> Bool {
+        if self.remaining <= 0 { return false }
+        self.remaining -= 1
+        item: self.inner.next() ?? return false
+        #Raw("the cursor caller lends an empty output for one item") { mem.__slot_put<I.Item>(slot, ^^item) }
+        true
+    }
+
     impl Iterator {
         Item: I.Item,
 
@@ -916,6 +958,19 @@ TakeIter: struct<I: Iterator, I.Error == Never> {
 SkipIter: struct<I: Iterator, I.Error == Never> {
     priv inner: I,
     priv to_skip: Int,
+
+    priv __iter_fill: fn(^self, slot: *I.Item) -> Bool {
+        loop self.to_skip > 0 {
+            self.to_skip -= 1
+            if self.inner.next() == None {
+                self.to_skip = 0
+                return false
+            }
+        }
+        item: self.inner.next() ?? return false
+        #Raw("only the first unskipped item fills the empty output") { mem.__slot_put<I.Item>(slot, ^^item) }
+        true
+    }
 
     impl Iterator {
         Item: I.Item,
@@ -1011,6 +1066,14 @@ EnumerateIter: struct<I: Iterator, I.Error == Never> {
     priv inner: I,
     priv index: Int,
 
+    priv __iter_fill: fn(^self, slot: *{index: Int, item: I.Item}) -> Bool {
+        item: self.inner.next() ?? return false
+        at: self.index
+        self.index += 1
+        #Raw("the cursor caller provides one empty pair slot") { mem.__slot_put<{index: Int, item: I.Item}>(slot, {index: at, item: ^^item}) }
+        true
+    }
+
     impl Iterator {
         Item: {index: Int, item: I.Item},
 
@@ -1028,6 +1091,19 @@ ChainIter: struct<A: Iterator, B: Iterator, A.Item == B.Item, A.Error == Never, 
     priv first: A,
     priv second: B,
     priv first_done: Bool,
+
+    priv __iter_fill: fn(^self, slot: *A.Item) -> Bool {
+        if !self.first_done {
+            if self.first.next() == .Val(item) {
+                #Raw("the first cursor supplied the only item for the empty slot") { mem.__slot_put<A.Item>(slot, ^^item) }
+                return true
+            }
+            self.first_done = true
+        }
+        item: self.second.next() ?? return false
+        #Raw("the second cursor supplied the only item for the empty slot") { mem.__slot_put<A.Item>(slot, ^^item) }
+        true
+    }
 
     impl Iterator {
         Item: A.Item,
@@ -1197,10 +1273,85 @@ priv cursor_last_index_of: fn<I: Iterator, T: Equatable, I.Item == T, I.Error ==
     found
 }
 
-// Drain before reducing: a later pull must run before any arithmetic trap.
+// Exact Int cannot overflow. Floating addition uses the same eight
+// lanes and merge tree as list_sum, including a partial final block.
+// Defer fixed-width overflow until the last pull so a producer failure
+// takes precedence. User-defined operators still run after the drain.
 priv iter_sum: fn<T: Numeric>(source: ^^Iter<T>) -> T {
-    values: source.to_list()
-    list_sum(values)
+    if T == {
+        Int -> {
+            ^total: 0
+            loop item in source { total += item }
+            total
+        }
+        I8 -> iter_fixed_sum<I8>(^^source, I8.MIN, I8.MAX)
+        I16 -> iter_fixed_sum<I16>(^^source, I16.MIN, I16.MAX)
+        I32 -> iter_fixed_sum<I32>(^^source, I32.MIN, I32.MAX)
+        I64 -> iter_fixed_sum<I64>(^^source, I64.MIN, I64.MAX)
+        U8 -> iter_fixed_sum<U8>(^^source, U8.MIN, U8.MAX)
+        U16 -> iter_fixed_sum<U16>(^^source, U16.MIN, U16.MAX)
+        U32 -> iter_fixed_sum<U32>(^^source, U32.MIN, U32.MAX)
+        U64 -> iter_fixed_sum<U64>(^^source, U64.MIN, U64.MAX)
+        Float -> iter_float_sum<Float>(^^source)
+        F32 -> iter_float_sum<F32>(^^source)
+        else -> {
+            values: source.to_list()
+            list_sum(values)
+        }
+    }
+}
+
+// Only built-in sized integers reach here. Subtract on the side of
+// zero that keeps the bound in range. On overflow freeze both operands
+// and finish draining before evaluating the original checked addition.
+priv iter_fixed_sum: fn<T: Numeric>(source: ^^Iter<T>, low: T, high: T) -> T {
+    zero: T.zero()
+    ^total: T.zero()
+    ^pending: T.zero()
+    ^overflow: false
+    loop item in source {
+        if overflow { skip }
+        if (item > zero && total > high - item) || (item < zero && total < low - item) {
+            pending = item.copy()
+            overflow = true
+        } else {
+            total = total + item
+        }
+    }
+    if overflow { return total + pending }
+    total
+}
+
+priv iter_float_sum: fn<T: Numeric>(source: ^^Iter<T>) -> T {
+    if T == {
+        Float -> {
+            ^lanes: [Float#8]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}
+            ^lane: 0
+            loop item in source {
+                lanes[lane] += item
+                lane = (lane + 1) & 7
+            }
+            left: (lanes[0] + lanes[1]) + (lanes[2] + lanes[3])
+            right: (lanes[4] + lanes[5]) + (lanes[6] + lanes[7])
+            left + right
+        }
+        F32 -> {
+            zero: F32{0.0}
+            ^lanes: [F32#8]{zero, zero, zero, zero, zero, zero, zero, zero}
+            ^lane: 0
+            loop item in source {
+                lanes[lane] = lanes[lane] + item
+                lane = (lane + 1) & 7
+            }
+            left: (lanes[0] + lanes[1]) + (lanes[2] + lanes[3])
+            right: (lanes[4] + lanes[5]) + (lanes[6] + lanes[7])
+            left + right
+        }
+        else -> {
+            values: source.to_list()
+            list_sum(values)
+        }
+    }
 }
 
 priv iter_product: fn<T: Numeric>(source: ^^Iter<T>) -> T {
@@ -1212,6 +1363,10 @@ priv iter_product: fn<T: Numeric>(source: ^^Iter<T>) -> T {
 priv list_sum: fn<T: Numeric>(values: [T]) -> T {
     if T == {
         Float -> values.sum()
+        I32 -> values.fold(I32{0}, fn(a, x) { a + x })
+        U32 -> values.fold(U32{0}, fn(a, x) { a + x })
+        I64 -> values.fold(I64{0}, fn(a, x) { a + x })
+        U64 -> values.fold(U64{0}, fn(a, x) { a + x })
         F32 -> {
             zero: F32{0.0}
             ^lanes: [F32#8]{zero, zero, zero, zero, zero, zero, zero, zero}
@@ -1222,7 +1377,7 @@ priv list_sum: fn<T: Numeric>(values: [T]) -> T {
         }
         else -> {
             ^sum: T.zero()
-            loop item in values { sum += item }
+            loop item in values { sum = sum + item }
             sum
         }
     }
@@ -1238,8 +1393,7 @@ priv list_product: fn<T: Numeric>(values: [T]) -> T {
 priv iter_min: fn<T: Comparable>(source: ^^Iter<T>) -> T? {
     ^it: source
     ^best: it.next() ?? return None
-    loop {
-        item: it.next() ?? break
+    loop item in it {
         if (item <=> best) == .Less { best = item }
     }
     Val(best)
@@ -1248,8 +1402,7 @@ priv iter_min: fn<T: Comparable>(source: ^^Iter<T>) -> T? {
 priv iter_max: fn<T: Comparable>(source: ^^Iter<T>) -> T? {
     ^it: source
     ^best: it.next() ?? return None
-    loop {
-        item: it.next() ?? break
+    loop item in it {
         if (item <=> best) != .Less { best = item }
     }
     Val(best)
@@ -1259,12 +1412,10 @@ priv iter_max: fn<T: Comparable>(source: ^^Iter<T>) -> T? {
 // before division. Starting at -0.0 keeps the sign of an all-negative-zero
 // stream without changing the empty result.
 priv iter_average: fn<T: Numeric>(source: ^^Iter<T>) -> Float {
-    ^it: source
     ^count: 0
     ^whole: 0
     ^floating: Float{-0.0}
-    loop {
-        item: it.next() ?? break
+    loop item in source {
         if T == {
             Float -> floating += item
             F32 -> floating += Float.from_f32(item)
@@ -1325,7 +1476,8 @@ priv iter_ask: fn<T>(source: Iter<T>, what: I64) -> I64 {
 // How many items `source` has left, or -1 when only pulling it tells.
 priv __iter_extent_of: fn<T>(source: Iter<T>) -> I64 { iter_ask<T>(source, ITER_EXTENT) }
 
-priv iter_replays: fn<T>(source: Iter<T>) -> Bool { iter_ask<T>(source, ITER_REPLAYS) != I64{0} }
+// Forward the management word unchanged through every adapter.
+priv iter_replays: fn<T>(source: Iter<T>) -> I64 { iter_ask<T>(source, ITER_REPLAYS) }
 
 // Puts a source that replays back at its start.
 priv iter_rewind: fn<T>(source: ^Iter<T>) {
@@ -1367,17 +1519,18 @@ priv PulledItem: struct<T> {
 // until the cursor holds it whoever does ends every item. The cursor moves
 // each item out once, at `at`; its Close ends the unread ones, in order, and
 // empties `storage`, whose own drop then only frees the buffer.
+// Take the element address in the pulling frame. This keeps the List's
+// storage registered with the memory sentry until the move completes.
 priv ListCursor: struct<T> {
     storage: [T],
-    items: *T,
     count: I64,
     at: I64,
 
     __iter_fill: fn(^self, slot: *T) -> Bool {
         if self.at >= self.count { return false }
-        at: self.at
+        address: mem.address_of(self.storage[Int{self.at}])
         self.at += I64{1}
-        #Raw("the slot holds no value, and item `at` moves out once") { mem.__slot_move<T>(self.items, at, slot) }
+        #Raw("the slot holds no value, and the indexed item moves out once") { mem.__slot_move<T>(mem.from_addr<T>(address), I64{0}, slot) }
         true
     }
 
@@ -1388,9 +1541,9 @@ priv ListCursor: struct<T> {
 
         next: fn(^self) -> T? {
             if self.at >= self.count { return None }
-            at: self.at
+            address: mem.address_of(self.storage[Int{self.at}])
             self.at += I64{1}
-            item: #Raw("item `at` moves out once") { mem.__slot_take<T>(self.items, at) }
+            item: #Raw("the indexed item moves out once") { mem.__slot_take<T>(mem.from_addr<T>(address), I64{0}) }
             Val(item)
         }
     }
@@ -1411,14 +1564,16 @@ priv ReplayListCursor: struct<T> {
 
     __iter_fill: fn(^self, slot: *T) -> Bool {
         if self.pass < I64{0} { return self.list.__iter_fill(slot) }
-        item: self.next() ?? return false
+        if self.pass >= self.list.count { return false }
+        item: self.list.storage[Int{self.pass}].copy()
+        self.pass += I64{1}
         #Raw("the slot holds no value") { mem.__slot_put<T>(slot, ^^item) }
         true
     }
 
     __iter_extent: fn(self) -> I64 { self.list.__iter_extent() }
 
-    __iter_replays: fn(self) -> Bool { self.list.at == I64{0} }
+    __iter_replays: fn(self) -> I64 { if self.list.at == I64{0} { I64{1} } else { I64{0} } }
 
     __iter_rewind: fn(^self) { self.pass = I64{0} }
 
@@ -1428,7 +1583,7 @@ priv ReplayListCursor: struct<T> {
         next: fn(^self) -> T? {
             if self.pass < I64{0} { return self.list.next() }
             if self.pass >= self.list.count { return None }
-            item: #Raw("a cycled List keeps every item") { mem.__slot_copy<T>(self.list.items, self.pass) }
+            item: self.list.storage[Int{self.pass}].copy()
             self.pass += I64{1}
             Val(item)
         }
@@ -1436,14 +1591,16 @@ priv ReplayListCursor: struct<T> {
 }
 
 // `xs.lazy()`: the Iter over a List the caller gave up, whose `count` items
-// are at `items`.
+// start at `items`. Only the owned List survives the call.
 #Builtin.Role(.IterFromList) priv __iter_from_list: fn<T>(storage: ^^[T], items: *T, count: I64) -> Iter<T> {
-    ListCursor<T>{storage: storage, items: items, count: count, at: I64{0}}.__iter()
+    _: items
+    ListCursor<T>{storage: ^^storage, count: count, at: I64{0}}.__iter()
 }
 
 // `xs.lazy()` where a `cycle()` can copy the items (ReplayListCursor).
 #Builtin.Role(.IterFromCopies) priv __iter_from_copies: fn<T>(storage: ^^[T], items: *T, count: I64) -> Iter<T> {
-    ReplayListCursor<T>{list: ListCursor<T>{storage: storage, items: items, count: count, at: I64{0}}, pass: I64{-1}}.__iter()
+    _: items
+    ReplayListCursor<T>{list: ListCursor<T>{storage: ^^storage, count: count, at: I64{0}}, pass: I64{-1}}.__iter()
 }
 
 priv IndexCursor: struct {
@@ -1452,9 +1609,17 @@ priv IndexCursor: struct {
 
     __iter_extent: fn(self) -> I64 { I64{if self.count > self.at { self.count - self.at } else { 0 }} }
 
-    __iter_replays: fn(self) -> Bool { self.at == 0 }
+    __iter_replays: fn(self) -> I64 { if self.at == 0 { I64{1} } else { I64{0} } }
 
     __iter_rewind: fn(^self) { self.at = 0 }
+
+    __iter_fill: fn(^self, slot: *Int) -> Bool {
+        if self.at >= self.count { return false }
+        at: self.at
+        self.at += 1
+        #Raw("the next position moves into the empty output") { mem.__slot_put<Int>(slot, ^^at) }
+        true
+    }
 
     impl Iterator {
         Item: Int,
@@ -1519,7 +1684,7 @@ priv CycleSource: struct<T> {
 // Any other (a generator, a user Iterator, lines, a channel, a nested Iter)
 // gives its items once, and cycling it is a stop, never a silent buffer.
 #Builtin.Role(.IterCycle) priv __iter_cycle: fn<T>(source: ^^Iter<T>) -> Iter<T> {
-    if !iter_replays<T>(source) { panic("cycle() needs a source it can run again") }
+    if iter_replays<T>(source) != I64{1} { panic("cycle() needs a source it can run again") }
     ^unread: source
     iter_rewind<T>(^unread)
     CycleSource<T>{source: unread, gave: false}.__iter()
@@ -1545,11 +1710,25 @@ priv IterSlice: struct<T> {
         I64{if self.limit >= 0 && left < rest { left } else { rest }}
     }
 
-    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+    __iter_replays: fn(self) -> I64 { iter_replays<T>(self.source) }
 
     __iter_rewind: fn(^self) {
         self.emitted = I64{0}
         iter_rewind<T>(^self.source)
+    }
+
+    __iter_fill: fn(^self, slot: *T) -> Bool {
+        if self.limit >= 0 && Int{self.emitted} >= self.limit { return false }
+        ^gap: if self.emitted == I64{0} { self.offset } else { self.stride - 1 }
+        loop {
+            pulled: #Raw("each pull fills the empty output slot, and a skipped item ends before the next pull") { __iter_pull<T>(mem.__iter_block<T>(self.source), slot) }
+            if !pulled { return false }
+            if gap == 0 { break }
+            #Raw("this successful pull is skipped and has no other owner") { mem.__slot_drop<T>(slot) }
+            gap -= 1
+        }
+        if self.limit >= 0 { self.emitted += I64{1} } else { self.emitted = I64{1} }
+        true
     }
 
     impl Iterator {
@@ -1606,11 +1785,23 @@ priv IndexedSource: struct<T> {
 
     __iter_extent: fn(self) -> I64 { __iter_extent_of<T>(self.source) }
 
-    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+    __iter_replays: fn(self) -> I64 { iter_replays<T>(self.source) }
 
     __iter_rewind: fn(^self) {
         self.emitted = I64{0}
         iter_rewind<T>(^self.source)
+    }
+
+    __iter_fill: fn(^self, slot: *{idx: Int, item: T}) -> Bool {
+        input: #Raw("this frame owns aligned storage for one input until the callback returns") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+        cell: #Raw("the frame cell is live and empty, and never escapes this call") { mem.from_addr<T>(input.at()) }
+        pulled: #Raw("the live source writes one item only on success") { __iter_pull<T>(mem.__iter_block<T>(self.source), cell) }
+        if !pulled { return false }
+        item: #Raw("move the successful pull into a local owner before any callback") { mem.__slot_take<T>(cell, I64{0}) }
+        at: Int{self.emitted}
+        self.emitted += I64{1}
+        #Raw("the indexed pair moves into an empty output slot") { mem.__slot_put<{idx: Int, item: T}>(slot, {idx: at, item: ^^item}) }
+        true
     }
 
     impl Iterator {
@@ -1636,6 +1827,18 @@ priv IndexesSource: struct<T> {
     stride: Int,
     limit: Int,
     emitted: I64,
+
+    __iter_fill: fn(^self, slot: *Int) -> Bool {
+        input: #Raw("one aligned cell for the item whose index is requested") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+        cell: #Raw("the empty cell belongs to this frame") { mem.from_addr<T>(input.at()) }
+        pulled: #Raw("a successful pull initializes the cell once") { __iter_pull<T>(mem.__iter_block<T>(self.source), cell) }
+        if !pulled { return false }
+        #Raw("end the unobserved item before publishing its position") { mem.__slot_drop<T>(cell) }
+        at: Int{self.emitted}
+        self.emitted += I64{1}
+        #Raw("the output is still empty after the item ended") { mem.__slot_put<Int>(slot, ^^at) }
+        true
+    }
 
     impl Iterator {
         Item: Int,
@@ -1732,7 +1935,7 @@ priv TakeWhileSource: struct<T> {
     predicate: fn(T) -> Bool,
     state: I64,
 
-    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+    __iter_replays: fn(self) -> I64 { iter_replays<T>(self.source) }
 
     __iter_rewind: fn(^self) {
         self.state = I64{0}
@@ -1766,7 +1969,7 @@ priv SkipWhileSource: struct<T> {
     predicate: fn(T) -> Bool,
     state: I64,
 
-    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+    __iter_replays: fn(self) -> I64 { iter_replays<T>(self.source) }
 
     __iter_rewind: fn(^self) {
         self.state = I64{0}
@@ -1800,9 +2003,22 @@ priv FilterSource: struct<T> {
     source: Iter<T>,
     predicate: fn(T) -> Bool,
 
-    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+    __iter_replays: fn(self) -> I64 { iter_replays<T>(self.source) }
 
     __iter_rewind: fn(^self) { iter_rewind<T>(^self.source) }
+
+    __iter_fill: fn(^self, slot: *T) -> Bool {
+        loop {
+            pulled: #Raw("the source is live and the output slot is empty") { __iter_pull<T>(mem.__iter_block<T>(self.source), slot) }
+            if !pulled { return false }
+            // Keep a normal local owner across the callback, including a stop.
+            item: #Raw("take the one item just pulled, leaving the slot empty") { mem.__slot_take<T>(slot, I64{0}) }
+            if (self.predicate)(item) {
+                #Raw("the accepted item moves back into the empty output") { mem.__slot_put<T>(slot, ^^item) }
+                return true
+            }
+        }
+    }
 
     impl Iterator {
         Item: T,
@@ -1826,9 +2042,20 @@ priv MapSource: struct<T, U> {
 
     __iter_extent: fn(self) -> I64 { __iter_extent_of<T>(self.source) }
 
-    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+    __iter_replays: fn(self) -> I64 { iter_replays<T>(self.source) }
 
     __iter_rewind: fn(^self) { iter_rewind<T>(^self.source) }
+
+    __iter_fill: fn(^self, slot: *U) -> Bool {
+        input: #Raw("this frame owns aligned storage for one input until the callback returns") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+        cell: #Raw("the frame cell is live and empty, and never escapes this call") { mem.from_addr<T>(input.at()) }
+        pulled: #Raw("the live source writes one item only on success") { __iter_pull<T>(mem.__iter_block<T>(self.source), cell) }
+        if !pulled { return false }
+        item: #Raw("move the successful pull into a local owner before any callback") { mem.__slot_take<T>(cell, I64{0}) }
+        mapped: map_pulled<T, U>(^^item, self.map_fn)
+        #Raw("the output is empty until the callback returns its owned result") { mem.__slot_put<U>(slot, ^^mapped) }
+        true
+    }
 
     impl Iterator {
         Item: U,
@@ -1852,9 +2079,20 @@ priv MapOwnedSource: struct<T, U> {
 
     __iter_extent: fn(self) -> I64 { __iter_extent_of<T>(self.source) }
 
-    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+    __iter_replays: fn(self) -> I64 { iter_replays<T>(self.source) }
 
     __iter_rewind: fn(^self) { iter_rewind<T>(^self.source) }
+
+    __iter_fill: fn(^self, slot: *U) -> Bool {
+        input: #Raw("this frame owns aligned storage for one input until the callback returns") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+        cell: #Raw("the frame cell is live and empty, and never escapes this call") { mem.from_addr<T>(input.at()) }
+        pulled: #Raw("the live source writes one item only on success") { __iter_pull<T>(mem.__iter_block<T>(self.source), cell) }
+        if !pulled { return false }
+        item: #Raw("move the successful pull into a local owner before any callback") { mem.__slot_take<T>(cell, I64{0}) }
+        mapped: (self.map_fn)(^^item)
+        #Raw("the output is empty until the callback returns its owned result") { mem.__slot_put<U>(slot, ^^mapped) }
+        true
+    }
 
     impl Iterator {
         Item: U,
@@ -1873,6 +2111,20 @@ priv map_owned_source: fn<T, U>(source: ^^Iter<T>, map_fn: ^^fn(^^T) -> U) -> Ma
 priv FilterMapOptionSource: struct<T, U> {
     source: Iter<T>,
     map_fn: fn(T) -> U?,
+
+    __iter_fill: fn(^self, slot: *U) -> Bool {
+        input: #Raw("one aligned input cell for all rejected items in this pull") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+        cell: #Raw("the frame cell stays live for the duration of this pull") { mem.from_addr<T>(input.at()) }
+        loop {
+            pulled: #Raw("the source fills the empty cell only on success") { __iter_pull<T>(mem.__iter_block<T>(self.source), cell) }
+            if !pulled { return false }
+            item: #Raw("move the input to a local owner before the callback") { mem.__slot_take<T>(cell, I64{0}) }
+            if (self.map_fn)(item) == .Val(mapped) {
+                #Raw("only the accepted result moves into the empty output") { mem.__slot_put<U>(slot, ^^mapped) }
+                return true
+            }
+        }
+    }
 
     impl Iterator {
         Item: U,
@@ -1893,6 +2145,20 @@ priv filter_map_option_source: fn<T, U>(source: ^^Iter<T>, map_fn: ^^fn(T) -> U?
 priv FilterMapResultSource: struct<T, U, E> {
     source: Iter<T>,
     map_fn: fn(T) -> U E!,
+
+    __iter_fill: fn(^self, slot: *U) -> Bool {
+        input: #Raw("one aligned input cell for all rejected items in this pull") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+        cell: #Raw("the frame cell stays live for the duration of this pull") { mem.from_addr<T>(input.at()) }
+        loop {
+            pulled: #Raw("the source fills the empty cell only on success") { __iter_pull<T>(mem.__iter_block<T>(self.source), cell) }
+            if !pulled { return false }
+            item: #Raw("move the input to a local owner before the callback") { mem.__slot_take<T>(cell, I64{0}) }
+            if (self.map_fn)(item) == .Ok(mapped) {
+                #Raw("only the accepted result moves into the empty output") { mem.__slot_put<U>(slot, ^^mapped) }
+                return true
+            }
+        }
+    }
 
     impl Iterator {
         Item: U,
@@ -1921,7 +2187,7 @@ priv DedupSource: struct<T: Equatable> {
     last: T?,
     state: I64,
 
-    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+    __iter_replays: fn(self) -> I64 { iter_replays<T>(self.source) }
 
     __iter_rewind: fn(^self) {
         self.state = I64{0}
@@ -2021,7 +2287,7 @@ priv IntersperseSource: struct<T> {
     pending: T?,
     state: I64,
 
-    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+    __iter_replays: fn(self) -> I64 { iter_replays<T>(self.source) }
 
     __iter_rewind: fn(^self) {
         self.state = I64{0}
@@ -2056,7 +2322,7 @@ priv IntersperseWithSource: struct<T> {
     pending: T?,
     state: I64,
 
-    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+    __iter_replays: fn(self) -> I64 { iter_replays<T>(self.source) }
 
     __iter_rewind: fn(^self) {
         self.state = I64{0}
@@ -2091,7 +2357,7 @@ priv IntersperseWithUnitSource: struct {
     pending: Int,
     state: I64,
 
-    __iter_replays: fn(self) -> Bool { iter_replays<()>(self.source) }
+    __iter_replays: fn(self) -> I64 { iter_replays<()>(self.source) }
 
     __iter_rewind: fn(^self) {
         self.state = I64{0}
@@ -2127,6 +2393,24 @@ priv FlatMapSource: struct<T, U> {
     source: Iter<T>,
     map_fn: fn(T) -> [U],
     current: [U],
+
+    __iter_fill: fn(^self, slot: *U) -> Bool {
+        if self.current.len() == 0 {
+            input: #Raw("one aligned input cell for all empty rows in this pull") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+            cell: #Raw("the cell stays live until this pull returns") { mem.from_addr<T>(input.at()) }
+            loop self.current.len() == 0 {
+                pulled: #Raw("the source writes one item only on success") { __iter_pull<T>(mem.__iter_block<T>(self.source), cell) }
+                if !pulled { return false }
+                item: #Raw("empty the cell before calling the mapping function") { mem.__slot_take<T>(cell, I64{0}) }
+                ^row: (self.map_fn)(item)
+                row.reverse()
+                self.current = ^^row
+            }
+        }
+        next_item: self.current.pop() ?? return false
+        #Raw("the popped item moves into the caller's empty output slot") { mem.__slot_put<U>(slot, ^^next_item) }
+        true
+    }
 
     impl Iterator {
         Item: U,
@@ -2777,6 +3061,20 @@ ZipIter: struct<A: Iterator, B: Iterator, A.Error == Never, B.Error == Never> {
     priv right: B,
     priv done: Bool,
 
+    priv __iter_fill: fn(^self, slot: *{a: A.Item, b: B.Item}) -> Bool {
+        if self.done { return false }
+        a: self.left.next() ?? {
+            self.done = true
+            return false
+        }
+        b: self.right.next() ?? {
+            self.done = true
+            return false
+        }
+        #Raw("both items have owners until the pair moves into the empty output") { mem.__slot_put<{a: A.Item, b: B.Item}>(slot, {a: ^^a, b: ^^b}) }
+        true
+    }
+
     impl Iterator {
         Item: {a: A.Item, b: B.Item},
 
@@ -3293,6 +3591,12 @@ unzip_iter: fn<I: Iterator, A, B, I.Item == {a: A, b: B}, I.Error == Never>(sour
 /// }
 /// ```
 fold_iter: fn<I: Iterator, Acc, I.Error == Never>(source: ^^I, seed: ^^Acc, step: fn(^^Acc, I.Item) -> Acc) -> Acc {
+    fold_into<I, Acc>(^^source, ^^seed, step)
+}
+
+// The accumulator moves once per successful pull. The cursor and its
+// current item remain local owners until the step returns.
+priv fold_into: fn<I: Iterator, Acc, I.Error == Never>(source: ^^I, seed: ^^Acc, step: fn(^^Acc, I.Item) -> Acc) -> Acc {
     ^it: source
     ^acc: seed
     loop {
@@ -3300,6 +3604,17 @@ fold_iter: fn<I: Iterator, Acc, I.Error == Never>(source: ^^I, seed: ^^Acc, step
         acc = step(^^acc, item)
     }
     acc
+}
+
+// A boolean fold stops on the first value different from its identity.
+// No additional pull takes place after that predicate returns.
+priv try_fold: fn<I: Iterator, I.Error == Never>(source: ^^I, identity: Bool, predicate: fn(I.Item) -> Bool) -> Bool {
+    ^it: source
+    loop {
+        item: it.next() ?? return identity
+        value: predicate(item)
+        if value != identity { return value }
+    }
 }
 
 /// Collects every item of `source` into an owned list.
@@ -3386,11 +3701,7 @@ count_iter: fn<I: Iterator, I.Error == Never>(source: ^^I) -> Int {
 /// }
 /// ```
 any_iter: fn<I: Iterator, I.Error == Never>(source: ^^I, predicate: fn(I.Item) -> Bool) -> Bool {
-    ^it: source
-    loop {
-        item: it.next() ?? return false
-        if predicate(item) { return true }
-    }
+    try_fold<I>(^^source, false, predicate)
 }
 
 /// Returns `true` if every item of `source` satisfies `predicate`, stopping at the first mismatch.
@@ -3415,11 +3726,7 @@ any_iter: fn<I: Iterator, I.Error == Never>(source: ^^I, predicate: fn(I.Item) -
 /// }
 /// ```
 all_iter: fn<I: Iterator, I.Error == Never>(source: ^^I, predicate: fn(I.Item) -> Bool) -> Bool {
-    ^it: source
-    loop {
-        item: it.next() ?? return true
-        if !predicate(item) { return false }
-    }
+    try_fold<I>(^^source, true, predicate)
 }
 
 /// Returns the first item of `source` satisfying `predicate`, or `None`.
@@ -3623,4 +3930,177 @@ priv IterRangeStub: struct {
     assert(find_iter(IterRangeStub{cur: 1, end: 5}, fn(x: Int) -> Bool { x > 2 }) == Val(3))
     assert(nth_iter(IterRangeStub{cur: 10, end: 15}, 2) == Val(12))
     assert_eq(collect_iter(enumerate_iter(IterRangeStub{cur: 5, end: 7})).len(), 2)
+}
+
+
+#Test("lazy stages count only accepted items and stop before the next pull") {
+    pulls: Shared<Int>{0}
+    total: [1, 2, 3, 4, 5, 6, 7, 8].lazy().map(fn(n: Int) {
+        ^seen: pulls.guard_edit()
+        seen.value += 1
+        n * 3
+    }).filter(fn(n: Int) { n % 2 == 0 }).skip(1).take(2).sum()
+    assert_eq(total, 30)
+    assert_eq(pulls.guard_read().value, 6)
+    assert_eq([1, 2, 3, 4].lazy().skip(1).take(2).fold(0, fn(a, n) { a * 10 + n }), 23)
+    assert_eq([1, 2, 3, 4].lazy().take(3).count_where(fn(n) { n > 1 }), 2)
+    assert_eq([1, 2, 3].lazy().skip(1).find(fn(n) { n > 1 }) ?? 0, 2)
+    assert([1, 2, 3].lazy().take(2).any(fn(n) { n == 2 }))
+    assert([1, 2, 3].lazy().skip(1).all(fn(n) { n >= 2 }))
+    assert_eq([1, 2, 3].lazy().filter(fn(n) { n != 2 }).to_list(), [1, 3])
+    paired: [1, 2, 3].lazy().skip(1).zip([5, 6]).unzip()
+    assert_eq(paired.a, [2, 3])
+    assert_eq(paired.b, [5, 6])
+    flattened: [1, 2, 3].lazy().flat_map(fn(n: Int) -> [Int] {
+        if n == 2 { return [Int]{} }
+        [Int]{n, n * 10}
+    }).take(3).to_list()
+    assert_eq(flattened, [1, 10, 3])
+}
+
+#Test("streamed sums keep exact integers and the floating merge tree") {
+    big: 4611686018427387904
+    assert_eq([big, big, -big].lazy().sum(), big)
+    assert_eq([I8]{I8.MIN, I8.MAX, 1}.lazy().sum(), I8{0})
+    assert_eq([U64]{U64.MAX, 0}.lazy().sum(), U64.MAX)
+    xs: [Float]{1e20, 1.0, -1e20, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0}
+    assert_eq(xs.lazy().sum(), xs.sum())
+    ys: [F32]{F32{33554432.0}, F32{1.0}, F32{-33554432.0}, F32{1.0}, F32{2.0}, F32{3.0}, F32{4.0}, F32{5.0}, F32{6.0}}
+    assert_eq(ys.lazy().sum(), ys.sum())
+}
+
+
+#Test("byte and exact integer counts and sums include the final partial vector") {
+    loop size in [Int]{0, 1, 3, 4, 7, 8, 15, 16, 17, 19, 20, 23, 31, 32, 33, 36, 47, 48, 63, 64, 65, 80, 96, 112, 127, 1000, 1025} {
+        ^bytes: [U8]{}
+        ^words: [Int]{}
+        loop index in 0..<size {
+            bytes.push(U8{index % 3})
+            words.push(index % 3)
+        }
+        assert_eq(bytes.count(U8{2}), size /% 3)
+        assert_eq(words.count(2), size /% 3)
+        assert_eq(words.sum(), (size /% 3) * 3 + (if size % 3 == 2 { 1 } else { 0 }))
+    }
+    ^wide: [loop _ in 0..<36 { 1 }]
+    wide[34] = 4611686018427387904
+    assert_eq(wide.sum(), 4611686018427387939)
+    assert_eq(wide.count(1), 35)
+}
+
+#Test("map filter take skip and indexed preserve stage order across terminals") {
+    pipeline: fn() -> Iter<Int> {
+        [1, 2, 3, 4, 5, 6, 7, 8].lazy().map(fn(n: Int) { n * 2 }).filter(fn(n: Int) { n % 4 == 0 }).take(3).skip(1).indexed().map(fn(pair) { pair.idx + pair.item })
+    }
+    assert_eq(pipeline().fold(0, fn(a, n) { a * 100 + n }), 813)
+    assert_eq(pipeline().sum(), 21)
+    assert_eq(pipeline().count_where(fn(n) { n > 8 }), 1)
+    assert(pipeline().any(fn(n) { n == 8 }))
+    assert(pipeline().all(fn(n) { n >= 8 }))
+    assert_eq(pipeline().find(fn(n) { n > 8 }) ?? 0, 13)
+    assert_eq(pipeline().min() ?? 0, 8)
+    assert_eq(pipeline().max() ?? 0, 13)
+    assert_eq(pipeline().to_list(), [8, 13])
+}
+
+#Test("flat map skips empty rows and never requests a row past the first match") {
+    first: [1, 2, 3].lazy().flat_map(fn(n: Int) -> [Int] {
+        if n == 3 { panic("read past match") }
+        if n == 1 { return [Int]{} }
+        [Int]{n, n + 1}
+    }).find(fn(n) { n == 2 })
+    assert_eq(first ?? 0, 2)
+}
+
+#Test("byte search keeps the first match and handles an absent tail") {
+    loop n in [Int]{0, 1, 3, 4, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 1000, 1025} {
+        ^bytes: [loop _ in 0..<n { U8{7} }]
+        assert_eq(bytes.position(fn(b: U8) { b == U8{255} }) ?? -1, -1)
+        loop lane in [Int]{0, 1, 7, 15, 16, 30, 31, 32, 33, 63, 64, n - 1} {
+            if lane < 0 || lane >= n { skip }
+            bytes[lane] = U8{255}
+            assert_eq(bytes.position(fn(b: U8) { b == U8{255} }) ?? -1, lane)
+            bytes[lane] = U8{7}
+        }
+    }
+}
+
+#Test("indexed filter-map, zip and flat-map preserve stage boundaries") {
+    xs: [loop i in 0..<32 { i }]
+    total: xs.lazy().skip(2).indexed().filter(fn(pair) { pair.idx % 2 == 0 }).map(fn(pair) { pair.item }).take(5).sum()
+    assert_eq(total, 30)
+    pairs: xs.lazy().skip(1).zip_short([10, 20, 30]).map(fn(pair) { pair.a + pair.b }).filter(fn(n) { n != 22 }).to_list()
+    assert_eq(pairs, [11, 33])
+    sum: xs.lazy().filter_map(fn(n: Int) -> Int? {
+        if n > 6 { panic("unexpected pull") }
+        if n % 2 == 0 { Val(n) } else { None }
+    }).flat_map(fn(n: Int) -> [Int] {
+        if n == 2 { return [Int]{} }
+        [n, n + 1]
+    }).filter(fn(n) { n % 2 == 1 }).take(3).fold(0, fn(a, n) { a * 10 + n })
+    assert_eq(sum, 157)
+}
+
+#Test("dynamic slice collection moves owned items and keeps the input snapshot") {
+    collect: fn(words: [String], count: Int) -> [String] {
+        words.lazy().skip(1).take(count).to_list()
+    }
+    words: ["first", "a string too long for the inline form", "last"]
+    assert_eq(collect(words, 0), [String]{})
+    assert_eq(collect(words, 1), [String]{words[1].copy()})
+    assert_eq(collect(words, 9), [String]{words[1].copy(), words[2].copy()})
+    assert_eq(words[1], "a string too long for the inline form")
+}
+
+#Test("fresh indexed stages stop at the deciding item for each terminal") {
+    guard: fn(n: Int) -> Int {
+        if n == 99 { panic("pulled past the deciding item") }
+        n
+    }
+    values: [Int]{0, 2, 3, 4, 99}
+    assert_eq(values.lazy().skip(1).indexed().filter(fn(p) { p.idx != 1 }).map(fn(p) { guard(p.item) }).take(2).sum(), 6)
+    assert_eq(values.lazy().skip(1).indexed().filter(fn(p) { p.idx != 1 }).map(fn(p) { guard(p.item) }).take(2).fold(0, fn(a, x) { a * 10 + x }), 24)
+    assert_eq(values.lazy().skip(1).indexed().filter(fn(p) { p.idx != 1 }).map(fn(p) { guard(p.item) }).take(2).to_list(), [2, 4])
+    assert_eq(values.lazy().map(guard).skip(1).indexed().filter(fn(p) { p.idx != 1 }).map(fn(p) { p.item }).take(9).find(fn(x) { x == 4 }) ?? -1, 4)
+    assert(values.lazy().map(guard).skip(1).indexed().filter(fn(p) { p.idx != 1 }).map(fn(p) { p.item }).take(9).any(fn(x) { x == 4 }))
+    assert(!values.lazy().map(guard).skip(1).indexed().filter(fn(p) { p.idx != 1 }).map(fn(p) { p.item }).take(9).all(fn(x) { x < 4 }))
+    assert_eq([Int]{99}.lazy().map(guard).skip(1).take(0).count_where(fn(x) { x > 0 }), 0)
+}
+
+#Test("flat maps drain an accepted row but abandon its suffix at a downstream limit") {
+    expanded: [1, 2, 99].lazy().map(fn(n: Int) {
+        if n == 99 { panic("opened an extra row") }
+        n
+    }).take(2).flat_map(fn(n: Int) -> [Int] { [n, n + 10] }).filter(fn(n) { n > 0 }).fold(0, fn(a, n) { a + n })
+    assert_eq(expanded, 26)
+    partial: [1, 2, 99].lazy().filter_map(fn(n: Int) -> Int? {
+        if n == 99 { panic("pulled beyond take") }
+        if n == 1 { None } else { Val(n) }
+    }).flat_map(fn(n: Int) -> [Int] { [n, n + 1, 99] }).map(fn(n: Int) {
+        if n == 99 { panic("mapped beyond take") }
+        n
+    }).filter(fn(n) { n > 0 }).take(2).fold(0, fn(a, n) { a * 10 + n })
+    assert_eq(partial, 23)
+}
+
+#Test("owned mapped strings survive rejected items and early exits") {
+    words: ["discard", "first", "second", "past"]
+    label: fn(word: String) -> String {
+        if word == "past" { panic("mapped a word beyond the limit") }
+        "an owned non-inline label for {word}"
+    }
+    kept: words.lazy().map(label).filter(fn(word) { !word.ends_with("discard") }).map(fn(word) { "{word}!" }).take(2).to_list()
+    assert_eq(kept, ["an owned non-inline label for first!", "an owned non-inline label for second!"])
+    found: words.lazy().map(label).filter(fn(word) { !word.ends_with("discard") }).skip(1).take(2).find(fn(word) { word.ends_with("second") })
+    assert_eq(found ?? "", "an owned non-inline label for second")
+    assert_eq(words[0], "discard")
+}
+
+#Test("zipped labels stay live through filtering and a short-circuit fold prefix") {
+    words: ["first owned label longer than an inline string", "second", "past"]
+    labels: words.lazy().zip([1, 2, 3]).filter(fn(pair) { pair.b > 0 }).map(fn(pair) {
+        if pair.b == 3 { panic("read beyond the zipped prefix") }
+        "{pair.b}-{pair.a}"
+    }).take(2).fold(0, fn(total, text) { total + text.len() })
+    assert_eq(labels, words[0].len() + words[1].len() + 4)
 }

@@ -1,5 +1,5 @@
-// Opt-in in-place ELF patching (`--incremental` / `--incremental-dir` at O0
-// dev builds): when a prior incremental build produced `<binary>` with a
+// Incremental ELF patching for O0 dev builds. When a prior build produced a
+// binary with a
 // matching structural world signature, lowers ONLY the changed concrete
 // function(s) (binding all unchanged functions to their existing `.symtab`
 // symbols), compiles them to x86-64, and applies `PatchFile.x64_patch_executable`
@@ -7,7 +7,7 @@
 // entire program.
 //
 // Fail-closed guarantees:
-// - Never active unless `--incremental` / `--incremental-dir` is explicitly set,
+// - Requires an enabled cache with compiler identity,
 //   level <= 0, `!compare`, Linux, non-release, non-hardened, non-split debug,
 //   and no link/post-link hooks or C closures.
 // - Any structural change (types, layouts, impls, constants, foreign decls,
@@ -18,7 +18,7 @@ use {
     body_mod: jet_foundation.body
     build_mod: jet_ir.build_mod
     cli_files: core.files
-    cli_sys: core.sys
+    patch_crypto: core.crypto
     comptime_mod: jet_foundation.comptime_mod
     emission: jet_backend.emission
     entry_owned: jet_ir.entry_owned
@@ -37,7 +37,7 @@ use {
     x64_module: jet_ir.x64_module
 }
 
-VERSION: "jet-devpatch-v2"
+VERSION: "jet-devpatch-v3"
 MAX_CHANGED_FNS: 256
 
 ProgramMeta: struct {
@@ -77,6 +77,10 @@ priv FnHashPart: struct {
 }
 
 Manifest: struct {
+    raw: [U8]{[U8]{}},
+    stamp_at: Int{-1},
+    sha_at: Int{-1},
+    fn_at: [Int]{[Int]{}},
     ok: Bool,
     stamp: [Int],
     world_sig: String,
@@ -436,20 +440,16 @@ priv manifest_path: fn(cache_dir: String, binary: String) -> String {
 }
 
 priv write_atomic: fn(dir: String, path: String, tag: String, bytes: [U8]) -[FS, Env]> Bool {
-    tmp: "{dir}/.{tag}.{cli_sys.pid()}.tmp"
-    if cli_files.write_bytes(tmp, bytes) == .Err(_) {
-        cli_files.create_dir_all(dir) !! return false
-        cli_files.write_bytes(tmp, bytes) !! return false
-    }
-    if cli_files.rename(tmp, path) == .Err(_) {
-        cli_files.remove(tmp) !! ()
-        return false
-    }
+    if tag == "" { return false }
+    cli_files.create_dir_all(dir) !! return false
+    cli_files.write_atomic(path, bytes) !! return false
     true
 }
 
 priv is_user_fn: fn(f: foundation.FnBody) -> Bool {
-    !f.stand_in && !f.source_file.starts_with("<corelib>/") && !f.key.contains("<corelib>/")
+    // Direct user functions carry a source span and a checked Walk tape.
+    // Keep their keys in the manifest even when the ordinary tree is empty.
+    !names_mod.module_is_core(f.module_identity) && !f.source_file.starts_with("<corelib>/") && !f.key.contains("<corelib>/")
 }
 
 priv source_bytes_for: fn(sources: shared3.SourceTexts, source_bytes: [[U8]], file: String) -> Int {
@@ -684,6 +684,7 @@ priv world_sig_digest_modules: fn(
     }
     ^h_hdr: h128_init()
     h128_str(^h_hdr, VERSION)
+    h128_int(^h_hdr, incremental_x64.X64_DIRECT_ABI)
     h128_str(^h_hdr, config.compiler_identity)
     h128_str(^h_hdr, config.target)
     h128_bool(^h_hdr, debug_info)
@@ -961,7 +962,7 @@ priv encode_manifest: fn(
     helper_syms: [String:Int],
 ) -> [U8] {
     ^lines: [String]{
-        "V\t3",
+        "V\t4",
         "STAMP\t{stamp[0]}\t{stamp[1]}\t{stamp[2]}\t{stamp[3]}\t{stamp[4]}",
         "WORLD\t{world_sig}",
         "RT\t{runtime_key}",
@@ -975,7 +976,10 @@ priv encode_manifest: fn(
     loop i in 0..<fn_keys.len() {
         lines.push("FN\t{fn_keys[i]}\t{fn_h1[i]}\t{fn_h2[i]}\t{fn_lines[i]}")
     }
-    "{lines.join("\n")}\n".bytes()
+    ^payload: "{lines.join("\n")}\n".bytes()
+    digest: sha256.hex_of_bytes(payload)
+    payload.extend(digest.bytes())
+    payload
 }
 
 priv parse_u64: fn(s: String) -> U64? {
@@ -993,7 +997,10 @@ priv parse_u64: fn(s: String) -> U64? {
 priv load_manifest: fn(cache_dir: String, binary: String) -[FS.Read]> Manifest {
     path: manifest_path(cache_dir, binary)
     raw: cli_files.read_bytes(path) !! return empty_manifest()
-    text: String.from_bytes(raw) !! return empty_manifest()
+    if raw.len() < 64 { return empty_manifest() }
+    payload: raw.slice(0, raw.len() - 64)
+    if raw.slice(payload.len(), raw.len()) != sha256.hex_of_bytes(payload).bytes() { return empty_manifest() }
+    text: String.from_bytes(payload) !! return empty_manifest()
     ^version_ok: false
     ^stamp: [Int]{}
     ^world_sig: ""
@@ -1009,14 +1016,22 @@ priv load_manifest: fn(cache_dir: String, binary: String) -[FS.Read]> Manifest {
     ^fn_h2: [U64]{}
     ^fn_lines: [Int]{}
     ^helper_syms: [String:Int]{}
+    ^stamp_at: -1
+    ^sha_at: -1
+    ^fn_at: [Int]{}
+    ^cursor: 0
     loop line in text.split("\n") {
+        start: cursor
+        cursor += line.count_bytes() + 1
         if line == "" { skip }
         p1: line.partition("\t")
         tag: p1.head
         rest: p1.tail
         if tag == {
-            "V" -> { if rest == "3" { version_ok = true } else { return empty_manifest() } }
+            "V" -> { if rest == "4" { version_ok = true } else { return empty_manifest() } }
             "STAMP" -> {
+                if stamp_at >= 0 { return empty_manifest() }
+                stamp_at = start
                 parts: rest.split("\t").to_list()
                 if parts.len() != 5 { return empty_manifest() }
                 ^st: [Int]{}
@@ -1028,7 +1043,11 @@ priv load_manifest: fn(cache_dir: String, binary: String) -[FS.Read]> Manifest {
             }
             "WORLD" -> { world_sig = "{rest}" }
             "RT" -> { runtime_key = "{rest}" }
-            "SHA" -> { binary_sha256 = "{rest}" }
+            "SHA" -> {
+                if sha_at >= 0 || stamp_at < 0 { return empty_manifest() }
+                sha_at = start
+                binary_sha256 = "{rest}"
+            }
             "FLAGS" -> {
                 p2: rest.partition("\t")
                 single_thread = p2.head == "1"
@@ -1051,6 +1070,8 @@ priv load_manifest: fn(cache_dir: String, binary: String) -[FS.Read]> Manifest {
                 if p2.head != "" && hidx > 0 { helper_syms["{p2.head}"] = hidx }
             }
             "FN" -> {
+                if sha_at < 0 { return empty_manifest() }
+                fn_at.push(start)
                 p2: rest.partition("\t")
                 p3: p2.tail.partition("\t")
                 p4: p3.tail.partition("\t")
@@ -1065,10 +1086,14 @@ priv load_manifest: fn(cache_dir: String, binary: String) -[FS.Read]> Manifest {
             else -> return empty_manifest()
         }
     }
-    if !version_ok || stamp.len() != 5 || world_sig == "" || runtime_key == "" {
+    if !version_ok || sha_at < 0 || stamp.len() != 5 || world_sig == "" || runtime_key == "" {
         return empty_manifest()
     }
     Manifest{
+        raw: ^^raw,
+        stamp_at: stamp_at,
+        sha_at: sha_at,
+        fn_at: ^^fn_at,
         ok: true,
         stamp: ^^stamp,
         world_sig: world_sig,
@@ -1194,6 +1219,7 @@ priv collect_ro_data: fn(
 
 priv merge_exports: fn(base_core_exports: [U8], manifest_exports: [String], changed_set: [String:Bool]) -> [U8] {
     ^lines: [String]{}
+    lines.try_reserve(manifest_exports.len()) !! ()
     if base_core_exports.len() > 0 {
         base_text: String.from_bytes(base_core_exports) !! ""
         loop line in base_text.split("\n") {
@@ -1206,7 +1232,22 @@ priv merge_exports: fn(base_core_exports: [U8], manifest_exports: [String], chan
         if changed_set.get(p2.head) != None { skip }
         lines.push("{row}")
     }
-    "{lines.join("\n")}\n".bytes()
+    ^payload: "{lines.join("\n")}\n".bytes()
+    digest: sha256.hex_of_bytes(payload)
+    payload.extend(digest.bytes())
+    payload
+}
+
+// Prepare the exact same table core_image_index_exact would build on
+// first use, while program_for_packages indexes the checked functions.
+priv patch_core_image: fn(checks: shared3.Checks, exports: [String], changed: [String:Bool]) -> shared3.CoreImage {
+    merged: if checks.core == .Val(img) {
+        merge_exports(img.exports, exports, changed)
+    } else {
+        merge_exports([U8]{}, exports, changed)
+    }
+    table: shared3.core_exports_index_build(merged.copy())
+    shared3.CoreImage{exports: ^^merged, index: Val(Shared.new(^^table))}
 }
 
 priv u16_le: fn(b: [U8], at: Int) -> Int {
@@ -1235,6 +1276,15 @@ priv is_identical_ir_helper: fn(sym: String) -> Bool {
     sym.starts_with("jet_ir_")
 }
 
+priv helper_section: fn(binary: String, headers: [U8], base: Int, size: Int) -[FS.Read]> [U8]? {
+    offset: u64_le(headers, base + 24)
+    count: u64_le(headers, base + 32)
+    if offset < 0 || count < 0 || count > size - offset { return None }
+    bytes: cli_files.read_at(binary, offset, count) !! return None
+    if bytes.len() != count { return None }
+    Val(^^bytes)
+}
+
 // Resolves `sym_index` for compiler-synthesized IR helpers (`jet_ir_stop_poll`,
 // `jet_ir_stop_turn`, `jet_ir_drop_*`, `jet_ir_last_*`) that may appear in both
 // `jet_core.o` and `program.o` with identical code in `.symtab`.
@@ -1248,46 +1298,48 @@ priv resolve_helper_sym_indices: fn(binary: String, req_fns: ^[patch_file.X64Pat
         }
     }
     if needed.len() == 0 { return }
-    b: cli_files.read_bytes(binary) !! return
-    if b.len() < 64 { return }
-    shoff: u64_le(b, 40)
-    shentsize: u16_le(b, 58)
-    shnum: u16_le(b, 60)
-    shstrndx: u16_le(b, 62)
-    if shentsize < 64 || shnum <= 0 || shstrndx >= shnum || shoff + shnum * shentsize > b.len() { return }
-    shstr_off: u64_le(b, shoff + shstrndx * shentsize + 24)
-    ^sym_off: -1
-    ^sym_sz: 0
-    ^sym_ent: 0
-    ^str_off: -1
+    // Only the two ELF tables and their section names are needed here.
+    // PatchFile revalidates the requested names, indices and file stamp.
+    stamp: patch_file.x64_patch_file_stamp(binary)
+    if stamp.len() != 5 || stamp[2] < 64 { return }
+    size: stamp[2]
+    hdr: cli_files.read_at(binary, 0, 64) !! return
+    if hdr.len() != 64 { return }
+    shoff: u64_le(hdr, 40)
+    shentsize: u16_le(hdr, 58)
+    shnum: u16_le(hdr, 60)
+    shstrndx: u16_le(hdr, 62)
+    span: shnum * shentsize
+    if shentsize < 64 || shnum <= 0 || shstrndx >= shnum || shoff < 0 || span > size - shoff { return }
+    headers: cli_files.read_at(binary, shoff, span) !! return
+    if headers.len() != span { return }
+    labels: helper_section(binary, headers, shstrndx * shentsize, size) ?? return
+    ^sym: -1
+    ^str_header: -1
     loop i in 0..<shnum {
-        base: shoff + i * shentsize
-        sname: cstr_at(b, shstr_off, u32_le(b, base))
-        if sname == ".symtab" {
-            sym_off = u64_le(b, base + 24)
-            sym_sz = u64_le(b, base + 32)
-            sym_ent = u64_le(b, base + 56)
-        } else if sname == ".strtab" {
-            str_off = u64_le(b, base + 24)
-        }
+        base: i * shentsize
+        sname: cstr_at(labels, 0, u32_le(headers, base))
+        if sname == ".symtab" { sym = base }
+        if sname == ".strtab" { str_header = base }
     }
-    if sym_off < 0 || str_off < 0 || sym_ent < 24 || sym_off + sym_sz > b.len() { return }
-    count: sym_sz /% sym_ent
+    if sym < 0 || str_header < 0 { return }
+    sym_ent: u64_le(headers, sym + 56)
+    if sym_ent < 24 { return }
+    symbols: helper_section(binary, headers, sym, size) ?? return
+    strings: helper_section(binary, headers, str_header, size) ?? return
+    count: symbols.len() /% sym_ent
     loop idx in 1..<count {
-        e: sym_off + idx * sym_ent
-        shndx: u16_le(b, e + 6)
-        if shndx == 0 { skip }
-        info: Int{b[e + 4]}
-        if (info & 15) != 2 { skip }
-        nm: cstr_at(b, str_off, u32_le(b, e))
+        e: idx * sym_ent
+        if u16_le(symbols, e + 6) == 0 || (Int{symbols[e + 4]} & 15) != 2 { skip }
+        nm: cstr_at(strings, 0, u32_le(symbols, e))
         if needed.get(nm) == .Val(cur) && cur < 0 {
             needed[nm] = idx
         }
     }
     loop fi in 0..<req_fns.len() {
         loop ri in 0..<req_fns[fi].relocs.len() {
-            sym: req_fns[fi].relocs[ri].symbol
-            if req_fns[fi].relocs[ri].sym_index <= 0 && needed.get(sym) == .Val(idx) && idx > 0 {
+            reloc_sym: req_fns[fi].relocs[ri].symbol
+            if req_fns[fi].relocs[ri].sym_index <= 0 && needed.get(reloc_sym) == .Val(idx) && idx > 0 {
                 req_fns[fi].relocs[ri].sym_index = idx
             }
         }
@@ -1497,7 +1549,7 @@ try_patch: fn(
             ^^light_fns, decls, symbols.copy(), interner.copy(),
             ^^decls_all.type_defs, ^^decls_all.impls, ^^light_srcs,
             ^^decls_all.constants, ^^decls_all.foreign,
-            checks_in, opt_options, directory, recorded_sources, command_record, threads, trace_sink,
+            checks_in.copy(), opt_options, directory, recorded_sources, command_record, threads, trace_sink,
             false, ^unused_upd,
         )
     }
@@ -1509,26 +1561,47 @@ try_patch: fn(
         [foundation.FnBody]{}, decls, symbols.copy(), interner.copy(),
         [foundation.TTypeDef]{}, [foundation.TImplDef]{}, shared3.SourceTexts{},
         [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{},
-        checks_in, opt_options, directory, recorded_sources, command_record, threads, trace_sink,
+        checks_in.copy(), opt_options, directory, recorded_sources, command_record, threads, trace_sink,
         false, ^unused_upd2,
     )
+}
+
+ManifestRowEdit: struct {
+    at: Int,
+    text: String,
+}
+
+// The receipt needs contiguous ELF bytes for plugin sections. A regular
+// file read already allocates exactly its size and transfers that buffer.
+// Hash the same buffer without a second full-image allocation and copy.
+ReceiptImage: struct {
+    bytes: [U8],
+    digest: String,
+}
+
+receipt_image: fn(path: String, trace_sink: trace.CompilerTraceSink?) -[FS, IO, Time, State.Replace]> ReceiptImage? {
+    stamp: patch_file.x64_patch_file_stamp(path)
+    if stamp.len() != 5 { return None }
+    if trace_sink == .Val(sink) { sink.begin("cli.receipt.read", "", -1, -1) }
+    bytes: cli_files.read_bytes(path) !! {
+        if trace_sink == .Val(sink) { sink.end("cli.receipt.read", -1) }
+        return None
+    }
+    if trace_sink == .Val(sink) { sink.end("cli.receipt.read", bytes.len()) }
+    if bytes.len() != stamp[2] || patch_file.x64_patch_file_stamp(path) != stamp { return None }
+    if trace_sink == .Val(sink) { sink.begin("cli.receipt.sha256", "", -1, -1) }
+    ^hash: patch_crypto.Hasher.new()
+    hash.update(bytes)
+    digest: hash.digest()
+    if trace_sink == .Val(sink) { sink.end("cli.receipt.sha256", bytes.len()) }
+    Val(ReceiptImage{bytes: ^^bytes, digest: ^^digest})
 }
 
 ManifestUpdate: struct {
     cache_dir: String,
     binary: String,
-    new_stamp: [Int],
-    world_sig: String,
-    runtime_key: String,
-    single_thread: Bool,
-    stop_points: Bool,
-    exports: [String],
-    all_syms: [String:Bool],
-    fn_keys: [String],
-    fn_h1: [U64],
-    fn_h2: [U64],
-    fn_lines: [Int],
-    helper_syms: [String:Int],
+    raw: [U8],
+    rows: [ManifestRowEdit],
 }
 
 load_manifest_pub: fn(cache_dir: String, binary: String) -[FS, Env]> Manifest {
@@ -1537,12 +1610,24 @@ load_manifest_pub: fn(cache_dir: String, binary: String) -[FS, Env]> Manifest {
 }
 
 save_manifest_update: fn(upd: ManifestUpdate) -[FS, Env]> () {
-    ^all_sym_list: [String]{}
-    all_sym_list.try_reserve(upd.all_syms.len()) !! ()
-    loop (s, _) in upd.all_syms { all_sym_list.push(s.copy()) }
+    // Rows are ordered by their original byte offset. Preserve every intervening
+    // byte, including symbol order, and replace the trailing payload digest.
+    end: upd.raw.len() - 64
+    ^mbytes: [U8]{}
+    mbytes.try_reserve(upd.raw.len() + 128) !! ()
+    ^cursor: 0
+    loop row in upd.rows {
+        if row.at < cursor || row.at >= end { return }
+        if cursor < row.at { mbytes.extend(upd.raw[cursor..<row.at]) }
+        mbytes.extend(row.text.bytes())
+        cursor = row.at
+        loop cursor < end && upd.raw[cursor] != U8{10} { cursor += 1 }
+    }
+    if cursor < end { mbytes.extend(upd.raw[cursor..<end]) }
+    digest: sha256.hex_of_bytes(mbytes)
+    mbytes.extend(digest.bytes())
     dir: "{upd.cache_dir}/devpatch"
     path: manifest_path(upd.cache_dir, upd.binary)
-    mbytes: encode_manifest(upd.new_stamp, upd.world_sig, upd.runtime_key, "", upd.single_thread, upd.stop_points, upd.exports, all_sym_list, upd.fn_keys, upd.fn_h1, upd.fn_h2, upd.fn_lines, upd.helper_syms)
     ^_: write_atomic(dir, path, sha256.hex2(upd.binary), mbytes)
 }
 
@@ -1562,7 +1647,7 @@ patch_from_dev_world: fn(
     foreign: ^^[shared3_mod.ForeignFunction],
     edited_fns_in: ^^[foundation.FnBody],
     edited_sources: ^^shared3.SourceTexts,
-    checks_in: shared3.Checks,
+    checks_in: ^^shared3.Checks,
     opt_options: shared3.Options,
     directory: String,
     recorded_sources: [emission.X64DebugSource],
@@ -1600,9 +1685,10 @@ patch_from_dev_world: fn(
             user_edited_count += 1
         }
     }
-    ^new_h1: manifest.fn_h1.copy()
-    ^new_h2: manifest.fn_h2.copy()
-    ^new_lines: manifest.fn_lines.copy()
+    ^overlay: [ManifestRowEdit]{
+        ManifestRowEdit{at: manifest.stamp_at, text: ""},
+        ManifestRowEdit{at: manifest.sha_at, text: "SHA\t"},
+    }
     ^changed_keys: [String]{}
     ^changed_set: [String:Bool]{}
     ^line_shifts: [patch_file.X64PatchLineShift]{}
@@ -1615,7 +1701,7 @@ patch_from_dev_world: fn(
         ef: edited_fns[ei]
         hv: fn_body_hash_one(edited_sources, source_bytes, ef)
         new_line: ef.line
-        patchable: !ef.is_inline_always && ef.generic_params.len() == 0 && !ef.stand_in
+        patchable: !ef.is_inline_always && ef.generic_params.len() == 0 && !ef.stand_in && ef.foreign == None && ef.memo_bound == None && !ef.memo_unbounded && ef.max_depth == 0
         if hv.h1 != manifest.fn_h1[i] || hv.h2 != manifest.fn_h2[i] {
             if !patchable || manifest.sym_by_key.get(key) == None {
                 if trace_sink == .Val(sink) {
@@ -1628,9 +1714,6 @@ patch_from_dev_world: fn(
                 changed_set[key.copy()] = true
                 changed_keys.push(key.copy())
             }
-            new_h1[i] = hv.h1
-            new_h2[i] = hv.h2
-            new_lines[i] = new_line
         } else if new_line != manifest.fn_lines[i] {
             if manifest.sym_by_key.get(key) == .Val(sym) {
                 line_shifts.push(patch_file.X64PatchLineShift{
@@ -1638,8 +1721,13 @@ patch_from_dev_world: fn(
                     delta_lines: new_line - manifest.fn_lines[i],
                 })
             }
-            new_lines[i] = new_line
+        } else {
+            skip
         }
+        overlay.push(ManifestRowEdit{
+            at: manifest.fn_at[i],
+            text: "FN\t{key}\t{hv.h1}\t{hv.h2}\t{new_line}",
+        })
     }
     if found_edited != user_edited_count || changed_keys.len() > MAX_CHANGED_FNS {
         if trace_sink == .Val(sink) {
@@ -1679,17 +1767,15 @@ patch_from_dev_world: fn(
             return TryOutcome.Fallback
         }
     }
-    world_sig: manifest.world_sig.copy()
-    fn_keys: manifest.fn_keys.copy()
     compile_and_apply_patch(
-        config, binary, runtime_key, runtime_threads, ^^manifest, world_sig,
-        fn_keys, new_h1, new_h2, new_lines,
+        config, binary, runtime_key, runtime_threads, ^^manifest, "",
+        [String]{}, [U64]{}, [U64]{}, [Int]{},
         changed_keys, changed_set, ^^line_shifts,
         ^^light_fns, decls, ^^symbols, ^^interner,
         ^^type_defs, ^^impls, ^^edited_sources,
         ^^constants, ^^foreign,
-        checks_in, opt_options, directory, recorded_sources, command_record, threads, trace_sink,
-        true, ^manifest_out,
+        ^^checks_in, opt_options, directory, recorded_sources, command_record, threads, trace_sink,
+        true, ^manifest_out, ^^overlay,
     )
 }
 
@@ -1716,7 +1802,7 @@ priv compile_and_apply_patch: fn(
     light_srcs: ^^shared3.SourceTexts,
     constants: ^^[foundation.TConstantDef],
     foreign: ^^[shared3_mod.ForeignFunction],
-    checks_in: shared3.Checks,
+    checks_in: ^^shared3.Checks,
     opt_options: shared3.Options,
     directory: String,
     recorded_sources: [emission.X64DebugSource],
@@ -1725,17 +1811,30 @@ priv compile_and_apply_patch: fn(
     trace_sink: trace.CompilerTraceSink?,
     defer_manifest: Bool,
     manifest_out: ^[ManifestUpdate],
+    edits: ^^[ManifestRowEdit]{[ManifestRowEdit]{}},
 ) -[IO, FS, Env, State.Read, State.Replace, Time]> TryOutcome {
     manifest: ^^manifest_in
     ^req_fns: [patch_file.X64PatchFunction]{}
     ^req_data: [patch_file.X64PatchData]{}
     ^debug_files: [String]{}
     if changed_keys.len() > 0 {
-        base_core_exports: if checks_in.core == .Val(img) { img.exports.slice(0, img.exports.len()) } else { [U8]{} }
-        ^patch_checks: checks_in.copy()
-        patch_checks.core = Val(shared3.CoreImage{exports: merge_exports(base_core_exports, manifest.exports, changed_set)})
         if trace_sink == .Val(sink) { sink.begin("devpatch.compile.ir", "", -1, -1) }
-        ir_prog: build_mod.program_for_packages(^^light_fns, decls, ^^symbols, ^^interner, ^^type_defs, ^^impls, ^^light_srcs, ^^constants, ^^foreign, threads)
+        ^programs: [shared3.Program]{}
+        ^images: [shared3.CoreImage]{}
+        if threads_mod.compiler_threads_limit(threads) > 1 {
+            beside: threads_mod.compiler_threads_beside(threads, 1)
+            patch_prepare: #Task(.Group) {
+                index_task: #Task patch_core_image(checks_in, manifest.exports, changed_set)
+                programs.push(build_mod.program_for_packages(^^light_fns, decls, ^^symbols, ^^interner, ^^type_defs, ^^impls, ^^light_srcs, ^^constants, ^^foreign, beside))
+                images.push(threads_mod.compiler_threads_joined(index_task))
+            }
+        } else {
+            images.push(patch_core_image(checks_in, manifest.exports, changed_set))
+            programs.push(build_mod.program_for_packages(^^light_fns, decls, ^^symbols, ^^interner, ^^type_defs, ^^impls, ^^light_srcs, ^^constants, ^^foreign, threads))
+        }
+        ^patch_checks: ^^checks_in
+        patch_checks.core = Val(threads_mod.compiler_threads_taken(^images))
+        ir_prog: threads_mod.compiler_threads_taken(^programs)
         built: build_mod.program_for_dev_patch(^^ir_prog, changed_keys, patch_checks, threads)
         if trace_sink == .Val(sink) { sink.end("devpatch.compile.ir", built.program.functions.len()) }
         if built.failures.len() > 0 || built.program.functions.len() == 0 || built.program.type_tokens.len() > 0 {
@@ -1796,7 +1895,7 @@ priv compile_and_apply_patch: fn(
         mod_ir.debug_level = 0
         mod_ir.debug_directory = shared3.name_of(^mod_ir, directory)
         ir_data_count: mod_ir.data_start.len()
-        ^x64_res: shared3.x64_compile_module_logged(mod_ir, threads, [String]{}, None, program_only: false)
+        ^x64_res: incremental_x64.x64_compile_module_incremental(mod_ir, threads, [String]{}, trace_sink, config)
         if x64_res.errors.len() > 0 {
             if trace_sink == .Val(sink) {
                 sink.progress("counters.devpatch.compile_fail", 108, -1)
@@ -1811,6 +1910,7 @@ priv compile_and_apply_patch: fn(
         loop ck in changed_keys {
             if manifest.sym_by_key.get(ck) == .Val(sym) { changed_syms_set[sym.copy()] = true }
         }
+        req_fns.try_reserve(changed_keys.len()) !! ()
         ^matched_count: 0
         loop fi in 0..<x64_res.functions.len() {
             if fi >= x64_res.program.functions.len() { break }
@@ -1833,6 +1933,7 @@ priv compile_and_apply_patch: fn(
             }
             ^blob_code: cf.code.copy()
             ^prelocs: [patch_file.X64PatchReloc]{}
+            prelocs.try_reserve(cf.relocs.len()) !! ()
             ^bundled: [Int:Int]{}
             bundled[fi] = 0
             ^queue_fi: [Int]{fi}
@@ -1963,6 +2064,13 @@ priv compile_and_apply_patch: fn(
             }
             return TryOutcome.Fallback
         }
+        // The patch request owns its code, data, debug rows and relocations.
+        // Release the compiler module alongside staging on threaded builds.
+        if threads_mod.compiler_threads_limit(threads) > 1 {
+            spent_module: ^^x64_res
+            released: #Task ^^spent_module { spent_module.functions.len() }
+            released.detach()
+        }
     }
     if trace_sink == .Val(sink) { sink.end("devpatch.compile", req_fns.len()) }
 
@@ -2021,21 +2129,14 @@ priv compile_and_apply_patch: fn(
     // instead of reading and SHA-256ing a 100–300 MB executable twice.
     new_sha: ""
     if defer_manifest {
+        ^rows: ^^edits
+        stamp: res.new_stamp
+        rows[0].text = "STAMP\t{stamp[0]}\t{stamp[1]}\t{stamp[2]}\t{stamp[3]}\t{stamp[4]}"
         manifest_out.push(ManifestUpdate{
             cache_dir: config.cache_dir.copy(),
             binary: binary.copy(),
-            new_stamp: ^^res.new_stamp,
-            world_sig: world_sig.copy(),
-            runtime_key: runtime_key.copy(),
-            single_thread: manifest.single_thread,
-            stop_points: manifest.stop_points,
-            exports: ^^manifest.exports,
-            all_syms: ^^manifest.all_syms,
-            fn_keys: fn_keys.copy(),
-            fn_h1: fn_h1.copy(),
-            fn_h2: fn_h2.copy(),
-            fn_lines: fn_lines.copy(),
-            helper_syms: ^^manifest.helper_syms,
+            raw: ^^manifest.raw,
+            rows: ^^rows,
         })
         return TryOutcome.Patched{binary_sha256: new_sha}
     }

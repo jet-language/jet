@@ -283,9 +283,10 @@ serde_attributes: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTable
 }
 
 effects2: fn(effects: [foundation.EffectRowEntry]?) -> [declarations_mod.TEffectSpan]? {
-    effect_row: effects.copy() ?? return None
-    spans: [loop effect_entry in effect_row { declarations_mod.TEffectSpan{name: effect_entry.name.copy(), span: effect_entry.span.copy()} }]
-    Val(spans)
+    if effects == .Val(effect_row) {
+        return Val([loop effect_entry in effect_row { declarations_mod.TEffectSpan{name: effect_entry.name.copy(), span: effect_entry.span.copy()} }])
+    }
+    None
 }
 
 failure2: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TFailureCarrier {
@@ -2549,11 +2550,22 @@ priv checked_type_def_item: fn(type_delta: ^[foundation.InternerDelta], tables: 
                 if layout_engine == .Val(engine) {
                     enum_layout = Val(layout_mod.jet_target_layout_enum_facts_in_module(graph.interner, ^type_delta, engine, value, names_mod.module_text(graph.module_table, module_row.module_identity)))
                 } else { return None }
-            } else if layout_engine == .Val(engine) && !nominal.compiler_owned && !names_mod.module_is_core(module_row.module_identity) && value.type_params.len() == 0 && layout_mod.jet_target_layout_enum_stored(value) {
-                native: layout_mod.jet_target_layout_enum_facts_in_module(graph.interner, ^type_delta, engine, value, names_mod.module_text(graph.module_table, module_row.module_identity))
-                if native.enum_inline && native.bytes == .Val(bytes) {
-                    enum_inline_bytes = bytes.size
-                    enum_inline_drop = bytes.needs_drop
+            } else if layout_engine == .Val(engine) && !nominal.compiler_owned && !names_mod.module_is_core(module_row.module_identity) && layout_mod.jet_target_layout_enum_stored(value) {
+                owner: names_mod.module_text(graph.module_table, module_row.module_identity)
+                if value.type_params.len() == 0 {
+                    native: layout_mod.jet_target_layout_enum_facts_in_module(graph.interner, ^type_delta, engine, value, owner)
+                    if native.enum_inline && native.bytes == .Val(bytes) {
+                        enum_inline_bytes = bytes.size
+                        enum_inline_drop = bytes.needs_drop
+                    }
+                } else if boxed_edges.len() == 0 {
+                    // For an open declaration the frame model needs the
+                    // maximum, even when a particular instance boxes. IR
+                    // decides width and ownership only after substitution.
+                    identity: if owner == "" { name.copy() } else { "{owner}.{name}" }
+                    if layout_mod.jet_target_layout_enum_candidate(graph.interner.names, engine, value, identity, true) {
+                        enum_inline_bytes = layout_mod.JET_TARGET_LAYOUT_ENUM_INLINE_BYTES
+                    }
                 }
             }
             enum_fields = enum_fields2(^type_delta, tables, own, graph, module_row, value, generic_params, ^diagnostics)
@@ -3116,8 +3128,9 @@ priv checked_coherence_note_associated: fn(ast_names: names_mod.NameTable, state
 
 // A generic owner is applied to its own parameters.
 coherence_owner_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], state: shared3.Coherence, owner_name: String) -> foundation.TypeID {
-    if names_mod.name_find(type_table.names, owner_name) == .Val(name) && state.owner_types.get(name.id) == .Val(applied) {
-        return applied
+    if names_mod.name_find(type_table.names, owner_name) == .Val(name) {
+        if state.owner_types.get(name.id) == .Val(applied) { return applied }
+        return type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Named, name.id, U32{0}, U32{0})
     }
     type_views.types_named(type_table, ^type_delta, owner_name)
 }
@@ -3222,7 +3235,7 @@ coherence_register: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     if key_by && !shared3.pure2(owner_name, methods, ^diagnostics) {
         return
     }
-    type_of: if names_mod.name_find(graph.interner.names, owner_name) == .Val(name) { state.distinct_bases.get(name.id) ?? foundation.type_none() } else { foundation.type_none() }
+    type_of: if state.distinct_bases.len() > 0 && names_mod.name_find(graph.interner.names, owner_name) == .Val(name) { state.distinct_bases.get(name.id) ?? foundation.type_none() } else { foundation.type_none() }
     defaults_unknown: shared3.trait_defaults_unknown(module_row.trait_defaults_unread, trait_name)
     valid: if sibling == .Val(source) {
         if source.block < 0 {
@@ -3314,7 +3327,7 @@ coherence_impl: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
 
 coherence_derives: fn(ast_names: names_mod.NameTable, state: shared3.Coherence, derives: [foundation.NamedSpan], diagnostics: ^[foundation.Diagnostic]) {
     loop request in derives {
-        if names_mod.name_find(state.tags, names_mod.ast_name_text(ast_names, request.name)) != None {
+        if names_mod.name_find_hashed(state.tags, names_mod.ast_name_text(ast_names, request.name), ast_names.hashes[names_mod.name_index(request.name)]) != None {
             diagnostics.push(shared3.error2("E0731", request.span, "`{names_mod.ast_name_text(ast_names, request.name)}` is a tag, but `derive` needs a trait", "a value tag is a marker that erases at runtime and carries no methods; dispatch and method attachment need a `trait`", "declare `{names_mod.ast_name_text(ast_names, request.name)}` as a `trait` with the method(s) it should provide"))
         }
     }
@@ -3397,8 +3410,10 @@ member_names: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registr
             if item == .Struct(value) { repeated_trait_methods(graph, value.trait_impls, ^repeated) }
             if item == .Enum(value) { repeated_trait_methods(graph, value.trait_impls, ^repeated) }
         }
+        if module_row.nominals[nominal_index].methods.len() == 0 { skip }
+        owner_key: names_mod.name_index(names_mod.name_intern(^names, owner)) << 32
         loop method in module_row.nominals[nominal_index].methods {
-            key: names_mod.name_pair_slot(^names, owner, method.symbol.name)
+            key: owner_key | names_mod.name_index(names_mod.name_intern(^names, method.symbol.name))
             hook: method.symbol.owner != Val(owner)
             previous: hooks.get(key)
             first_hook: previous ?? false
@@ -3423,8 +3438,10 @@ member_names: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registr
         owner: if row == .Val(value) { types_mod.symbol_table_key(graph.symbols, graph.modules[value.module_index].nominals[value.row].symbol.id) } else { foundation.type_name(foundation.types_syntax(graph.interner, type_delta, module_row.impls[implementation_index].target_type)) }
         owner_name: if row == .Val(value) { graph.modules[value.module_index].nominals[value.row].symbol.name.copy() } else { foundation.type_name(foundation.types_syntax(graph.interner, type_delta, module_row.impls[implementation_index].target_type)) }
         hook: owned_traits.owned_trait_keyed_by_argument(module_row.impls[implementation_index].trait_name ?? "")
+        if module_row.impls[implementation_index].methods.len() == 0 { skip }
+        owner_key: names_mod.name_index(names_mod.name_intern(^names, owner)) << 32
         loop method in module_row.impls[implementation_index].methods {
-            key: names_mod.name_pair_slot(^names, owner, method.symbol.name)
+            key: owner_key | names_mod.name_index(names_mod.name_intern(^names, method.symbol.name))
             previous: hooks.get(key)
             first_hook: previous ?? false
             if previous != None && !(hook && first_hook) && !generated_helper(method) {
@@ -3801,17 +3818,26 @@ module_literal: fn(type_table: foundation.Interner, type_delta: ^[foundation.Int
         .ListLit -> {
             list_lit_view: foundation.ast_over_expr_list_lit(tables, own, value)
             elements: list_lit_view.elements
-            module_literal_list(type_table, ^type_delta, ast_names, tables, own, elements.copy())
+            loop item in elements {
+                if !module_literal(type_table, ^type_delta, ast_names, tables, own, item) { return false }
+            }
+            true
         }
         .MapLit -> {
             map_lit_view: foundation.ast_over_expr_map_lit(tables, own, value)
             entries: map_lit_view.entries
-            module_literal_pairs(type_table, ^type_delta, ast_names, tables, own, entries.copy())
+            loop entry in entries {
+                if !module_literal(type_table, ^type_delta, ast_names, tables, own, entry.key) || !module_literal(type_table, ^type_delta, ast_names, tables, own, entry.value) { return false }
+            }
+            true
         }
         .StructLit -> {
             struct_lit_view: foundation.ast_over_expr_struct_lit(tables, own, value)
             fields: struct_lit_view.fields
-            module_literal_fields(type_table, ^type_delta, ast_names, tables, own, fields.copy())
+            loop field in fields {
+                if !module_literal(type_table, ^type_delta, ast_names, tables, own, field.value) { return false }
+            }
+            true
         }
         .TypedLit -> {
             typed_lit_view: foundation.ast_over_expr_typed_lit(tables, own, value)
@@ -3965,7 +3991,7 @@ declaration_facts: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         // Keep the source item borrowed for all registration passes.
         if nominal.source == .SourceAST(item) {
             if layout_engine == None && item == .Enum(value) {
-                if layout_mod.jet_target_layout_enum_c_tag(tables, tables, value) != None || (!nominal.compiler_owned && !names_mod.module_is_core(graph.modules[module_index].module_identity) && value.type_params.len() == 0 && layout_mod.jet_target_layout_enum_stored(value)) {
+                if layout_mod.jet_target_layout_enum_c_tag(tables, tables, value) != None || (!nominal.compiler_owned && !names_mod.module_is_core(graph.modules[module_index].module_identity) && layout_mod.jet_target_layout_enum_stored(value)) {
                     layout_engine = Val(shared3.registration_layout_engine(^type_delta, graph, module_index, boxed))
                 }
             }
@@ -4412,6 +4438,9 @@ foreign_functions2: fn(type_delta: ^[foundation.InternerDelta], graph: Registrat
         result.push(row_value)
     }
     loop registered_index in 0..<module_row.functions.len() {
+        // Both guest import readers require a marker. Inline bodies also
+        // require an extern ABI, even when no marker was written.
+        if !module_row.functions[registered_index].abi.is_extern && module_row.functions[registered_index].declaration.markers.len() == 0 { skip }
         if inline_foreign_row(^type_delta, graph, module_row, module_row.functions[registered_index], ^source, ^diagnostics) == .Val(inline_row) {
             result.push(inline_row)
             skip

@@ -778,6 +778,26 @@ host_sys_gettid: fn(program: Bool) -> I64 {
     result
 }
 
+// The pool owns a full cpu_set_t. Clear padding on short kernel masks and
+// leave the set empty on refusal so no carrier tries to pin itself.
+host_pool_affinity_snapshot: fn(mask: I64) {
+    thread_zero(mask, PROCESS_CPU_SET_BYTES)
+    size: host_sys_sched_getaffinity(I64{0}, HostSysBuffer{address: mask, length: PROCESS_CPU_SET_BYTES})
+    if (size <= I64{0}) { thread_zero(mask, PROCESS_CPU_SET_BYTES) }
+}
+
+// Only the calling thread changes. A cgroup change or denied syscall
+// leaves its inherited mask intact. The kernel copies the mask inline.
+host_pin_current_cpu: fn(cpu: I64) {
+    if (cpu < I64{0} || cpu >= PROCESS_CPU_SET_CPUS) { return }
+    mask: jet_rt_alloc_try(PROCESS_CPU_SET_BYTES, I64{8})
+    if (mask == I64{0}) { return }
+    thread_zero(mask, PROCESS_CPU_SET_BYTES)
+    sync_store(wrapping(mask + (cpu >> I64{6}) * I64{8}), I64{1} << (cpu & I64{63}))
+    ^_: host_sys_sched_setaffinity(I64{0}, HostSysBytes{address: mask, length: PROCESS_CPU_SET_BYTES})
+    jet_rt_free(mask, PROCESS_CPU_SET_BYTES, I64{8})
+}
+
 // sched_setaffinity(2): `mask.length` bytes of CPU mask from `mask`.
 host_sys_sched_setaffinity: fn(pid: I64, mask: HostSysBytes) -> I64 {
     if (leaf_check_armed != I64{0}) {
@@ -2051,6 +2071,54 @@ host_sys_clock_settime: fn(clock: I64, timespec: HostSysInput) -> I64 {
     perf_syscall_spent(row, began)
     if (leaf_ledger_live != I64{0}) {
         leaf_ledger_leave(I64{OS_LEAF_INJECT_CLOCK_SETTIME}, clock, timespec.address, I64{0}, I64{0}, result)
+    }
+    result
+}
+
+host_sys_io_uring_setup: fn(entries: I64, params: HostSysInOut) -> I64 {
+    if (leaf_check_armed != I64{0}) {
+        injected: leaf_check_before(I64{OS_LEAF_INJECT_IO_URING_SETUP})
+        if (injected < I64{0}) { return injected }
+        leaf_ledger_enter(I64{OS_LEAF_INJECT_IO_URING_SETUP}, entries, params.address, I64{0}, I64{0}, I64{0})
+    }
+    row: host_sys_count(I64{OS_SYS_IO_URING_SETUP})
+    began: host_sys_count_began(row)
+    result: os_io_uring_setup_i64(entries, params.address)
+    perf_syscall_spent(row, began)
+    if (leaf_ledger_live != I64{0}) {
+        leaf_ledger_leave(I64{OS_LEAF_INJECT_IO_URING_SETUP}, entries, params.address, I64{0}, I64{0}, result)
+    }
+    result
+}
+
+host_sys_io_uring_enter: fn(ring_fd: HostSysFd, submit: I64, minimum: I64, flags: I64, signals: HostSysBytes) -> I64 {
+    if (leaf_check_armed != I64{0}) {
+        injected: leaf_check_before(I64{OS_LEAF_INJECT_IO_URING_ENTER})
+        if (injected < I64{0}) { return injected }
+        leaf_ledger_enter(I64{OS_LEAF_INJECT_IO_URING_ENTER}, ring_fd.number, submit, minimum, flags, signals.address)
+    }
+    row: host_sys_count(I64{OS_SYS_IO_URING_ENTER})
+    began: host_sys_count_began(row)
+    result: os_io_uring_enter_i64(ring_fd.number, submit, minimum, flags, signals.address, signals.length)
+    perf_syscall_spent(row, began)
+    if (leaf_ledger_live != I64{0}) {
+        leaf_ledger_leave(I64{OS_LEAF_INJECT_IO_URING_ENTER}, ring_fd.number, submit, minimum, flags, result)
+    }
+    result
+}
+
+host_sys_io_uring_register: fn(ring_fd: HostSysFd, operation: I64, argument: HostSysInOut, count: I64) -> I64 {
+    if (leaf_check_armed != I64{0}) {
+        injected: leaf_check_before(I64{OS_LEAF_INJECT_IO_URING_REGISTER})
+        if (injected < I64{0}) { return injected }
+        leaf_ledger_enter(I64{OS_LEAF_INJECT_IO_URING_REGISTER}, ring_fd.number, operation, argument.address, count, I64{0})
+    }
+    row: host_sys_count(I64{OS_SYS_IO_URING_REGISTER})
+    began: host_sys_count_began(row)
+    result: os_io_uring_register_i64(ring_fd.number, operation, argument.address, count)
+    perf_syscall_spent(row, began)
+    if (leaf_ledger_live != I64{0}) {
+        leaf_ledger_leave(I64{OS_LEAF_INJECT_IO_URING_REGISTER}, ring_fd.number, operation, argument.address, count, result)
     }
     result
 }

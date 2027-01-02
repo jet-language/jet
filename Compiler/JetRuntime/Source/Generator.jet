@@ -1,33 +1,39 @@
-// A generator (`f: fn() -> Stream<T>` with `yield`) is a cursor
-// whose inline state controls a scheduler child task. The
+// A generator (`f: fn() -> Stream<T>` with `yield`) is a Core cursor
+// whose owned state controls a scheduler child task. The
 // consumer's pull resumes the producer and waits; the producer's `yield`
 // hands one value over and waits for the next pull, a wait point. Dropping
 // the iterator cancels the producer, which unwinds at its yield running its
 // cleanup, and waits for it to finish.
 //
-// State words: env0 invoke8 release16 unit-meta24 child32 out40 turn48
-// dropped56 park64 meta72 label80. The generated code hands over
+// State words: env0 invoke8 release16 unit-meta24 child32 slot40 turn48
+// dropped56 park64 meta72 label80 pending88, then held96 and the item at 104.
+// BuildGenerator reads slot40 as the address of held, and the generated code hands over
 // env (word 0 is left for this state, word 8 is its started flag), the
 // producer invoke(env, unit-slot) and release(env), which drops what a
 // never-started producer still holds and frees env. turn is 1 while the
 // producer owes the consumer a value; park is the producer's wait slot, the
 // consumer waits on the child task's completion park.
-GENERATOR_BYTES: I64{88}
+GENERATOR_BYTES: I64{96}
 
 #Export(c) jet_rt_native_generator: fn(env: I64, invoke: I64, release: I64, meta: I64, label: I64) -> I64 {
-    cursor: iter_cursor(meta, rt_generator_pull_address(), rt_generator_release_address(), GENERATOR_BYTES, I64{0})
-    state: iter_payload(cursor)
+    // Core supplies the cursor. The producer and consumer share this state.
+    slot_bytes: I64{8} + coll_size(meta)
+    state: jet_rt_alloc(GENERATOR_BYTES + slot_bytes, I64{8})
+    coll_zero(state, GENERATOR_BYTES + slot_bytes)
+    slot: wrapping(state + GENERATOR_BYTES)
+    jet_rt_sentry_register_allocation(slot, slot_bytes)
     unit: jet_rt_alloc(I64{72}, I64{8})
     coll_zero(unit, I64{72})
     sync_store(state, env)
     sync_store(wrapping(state + I64{8}), invoke)
     sync_store(wrapping(state + I64{16}), release)
     sync_store(wrapping(state + I64{24}), unit)
+    sync_store(wrapping(state + I64{40}), slot)
     sync_store(wrapping(state + I64{64}), sync_park_new())
-    sync_store(wrapping(state + I64{72}), iter_meta(cursor))
+    sync_store(wrapping(state + I64{72}), coll_meta_copy(meta))
     sync_store(wrapping(state + I64{80}), label)
     sync_store(env, state)
-    cursor
+    state
 }
 
 // RuntimeLower resolves these checked addresses through its sole intrinsic table.
@@ -46,7 +52,9 @@ rt_generator_release_address: fn() -> I64 {
 // and the consumer's stop edge drops the stream, which
 // cancels the producer and waits out its cleanup (jet_rt_native_generator_release).
 #Export(c) jet_rt_native_generator_pull: fn(state: I64, output: I64) -> I64 {
-    sync_store(wrapping(state + I64{40}), output)
+    // Only the consumer touches output. Cancellation can return from this
+    // call while the producer is still finishing a yield.
+    slot: sync_load(wrapping(state + I64{40}))
     sync_store(wrapping(state + I64{48}), I64{1})
     ^child: sync_load(wrapping(state + I64{32}))
     if (child == I64{0}) {
@@ -60,7 +68,16 @@ rt_generator_release_address: fn() -> I64 {
         ^_: scheduler_yield(kind, sync_load(wrapping(child + I64{104})), I64{-1})
     }
     jet_rt_string_drop(kind)
-    if (sync_load(wrapping(state + I64{48})) == I64{0}) { return I64{1} }
+    if (sync_load(wrapping(state + I64{48})) == I64{0}) {
+        item: wrapping(slot + I64{8})
+        if (output == item) {
+            sync_store(slot, I64{1})
+        } else {
+            coll_copy(item, output, coll_payload(sync_load(wrapping(state + I64{72}))))
+        }
+        sync_store(wrapping(state + I64{88}), I64{0})
+        return I64{1}
+    }
     if (sync_load(wrapping(child + I64{24})) == I64{0}) { return I64{0} }
     if (sync_load(wrapping(child + I64{32})) == I64{5}) { generator_raise(child) }
     I64{0}
@@ -82,7 +99,11 @@ generator_raise: fn(child: I64) {
         ^_: scheduler_wait_point_cancel_check()
         return
     }
-    coll_copy(value, sync_load(wrapping(state + I64{40})), coll_payload(sync_load(wrapping(state + I64{72}))))
+    // Stage in state-owned storage. Keep the Core held word untouched
+    // until pull commits, even if cancellation races this publication.
+    slot: sync_load(wrapping(state + I64{40}))
+    coll_copy(value, wrapping(slot + I64{8}), coll_payload(sync_load(wrapping(state + I64{72}))))
+    sync_store(wrapping(state + I64{88}), I64{1})
     sync_store(wrapping(state + I64{48}), I64{0})
     sync_park_wake(sync_load(wrapping(sync_load(wrapping(state + I64{32})) + I64{104})))
     kind: scheduler_msg_yield()
@@ -96,10 +117,9 @@ generator_raise: fn(child: I64) {
     jet_rt_string_drop(kind)
 }
 
-// Dropping the stream (the cursor's release hook, run by jet_rt_native_iter_drop
-// under its shield): a producer never started only releases its env; a
-// running one is canceled and waited for, so its cleanup has run when the
-// drop returns.
+// Dropping the stream under the consumer's shield: a producer that
+// never started only releases its env. Cancel a running producer and
+// wait for its cleanup before freeing the state.
 #Export(c) jet_rt_native_generator_release: fn(state: I64) -> I64 {
     child: sync_load(wrapping(state + I64{32}))
     if (child == I64{0}) { coll_call1_unit(sync_load(wrapping(state + I64{16})), sync_load(state)) } else {
@@ -113,16 +133,26 @@ generator_raise: fn(child: I64) {
     }
     sync_park_drop(sync_load(wrapping(state + I64{64})))
     coll_meta_drop(sync_load(wrapping(state + I64{24})))
+    meta: sync_load(wrapping(state + I64{72}))
+    slot: sync_load(wrapping(state + I64{40}))
+    slot_bytes: I64{8} + coll_size(meta)
+    // Cancellation may have overtaken a yield before Core took its value.
+    if (sync_load(slot) != I64{0} || sync_load(wrapping(state + I64{88})) != I64{0}) { coll_slot_drop(wrapping(slot + I64{8}), meta) }
+    jet_rt_sentry_quarantine(slot, slot_bytes)
+    coll_meta_drop(meta)
+    jet_rt_free(state, GENERATOR_BYTES + slot_bytes, I64{8})
     I64{0}
 }
 
 // core.collections.iter's stream cursor: a pull into the slot the state
 // names, and the end of the stream.
-#Export(c) jet_rt_generator_pull: fn(state_int: I64) {
-    state: int_saturated(state_int)
-    _: jet_rt_native_generator_pull(state, sync_load(wrapping(state + I64{40})))
+#Export(c) jet_rt_generator_pull: fn(state: I64) {
+    slot: sync_load(wrapping(state + I64{40}))
+    _: jet_rt_native_generator_pull(state, wrapping(slot + I64{8}))
 }
 
-#Export(c) jet_rt_generator_release: fn(state_int: I64) {
-    _: jet_rt_native_generator_release(int_saturated(state_int))
+#Export(c) jet_rt_generator_release: fn(state: I64) {
+    jet_rt_session_shield_enter()
+    _: jet_rt_native_generator_release(state)
+    scheduler_shield_leave_finished()
 }

@@ -1247,24 +1247,23 @@ priv effect_seed_global: fn(raw_words: names_mod.NameTable, global_table: ^names
 // carried up `callers` and `extra_callers` (sema_effect_state_extra_callers)
 // until nothing grows. Each name reaches each caller once, in exact
 // `effect_set_add` order.
-priv effect_solve_touches_bfs_range: fn(nodes_count: Int, words: Int, callers: [[Int]], extra_callers: [[Int]], global_seeds: [[Int]], order: [Int], from: Int, to: Int) -> [[I64]] {
+priv effect_solve_touches_bfs_range: fn(words: Int, callers: [[Int]], extra_callers: [[Int]], global_seeds: [[Int]], order: [Int], from: Int, to: Int) -> [[I64]] {
     ^out: [[I64]]{}
     out.try_reserve(to - from) !! ()
-    ^seen: [loop _ in 0..<nodes_count { -1 }]
+    // The output bit is also the visited flag for this traversal.
     ^queue: [Int]{}
     queue.try_reserve(256) !! ()
     loop idx in from..<to {
-        epoch: idx - from
         g: order[idx]
         ^bits: [I64]{}
         bits.try_reserve(words) !! ()
         loop _ in 0..<words { bits.push(I64{0}) }
         queue.clear()
         loop seed in global_seeds[g] {
-            if seen[seed] == epoch { skip }
-            seen[seed] = epoch
             w: seed >> 5
-            bits[w] = bits[w] | (I64{1} << I64{seed & 31})
+            mask: I64{1} << I64{seed & 31}
+            if (bits[w] & mask) != I64{0} { skip }
+            bits[w] = bits[w] | mask
             queue.push(seed)
         }
         ^cursor: 0
@@ -1272,17 +1271,17 @@ priv effect_solve_touches_bfs_range: fn(nodes_count: Int, words: Int, callers: [
             node: queue[cursor]
             cursor += 1
             loop caller in callers[node] {
-                if seen[caller] == epoch { skip }
-                seen[caller] = epoch
                 w: caller >> 5
-                bits[w] = bits[w] | (I64{1} << I64{caller & 31})
+                mask: I64{1} << I64{caller & 31}
+                if (bits[w] & mask) != I64{0} { skip }
+                bits[w] = bits[w] | mask
                 queue.push(caller)
             }
             loop caller in extra_callers[node] {
-                if seen[caller] == epoch { skip }
-                seen[caller] = epoch
                 w: caller >> 5
-                bits[w] = bits[w] | (I64{1} << I64{caller & 31})
+                mask: I64{1} << I64{caller & 31}
+                if (bits[w] & mask) != I64{0} { skip }
+                bits[w] = bits[w] | mask
                 queue.push(caller)
             }
         }
@@ -1291,16 +1290,16 @@ priv effect_solve_touches_bfs_range: fn(nodes_count: Int, words: Int, callers: [
     out
 }
 
-priv effect_solve_touches_bfs_parts: fn(nodes_count: Int, words: Int, callers: [[Int]], extra_callers: [[Int]], global_seeds: [[Int]], order: [Int], bounds: [Int], at: Int, parts: ^[[[I64]]]) {
+priv effect_solve_touches_bfs_parts: fn(words: Int, callers: [[Int]], extra_callers: [[Int]], global_seeds: [[Int]], order: [Int], bounds: [Int], at: Int, parts: ^[[[I64]]]) {
     last: bounds.len() - 2
     if at > last { return }
     if at == last {
-        parts[at] = effect_solve_touches_bfs_range(nodes_count, words, callers, extra_callers, global_seeds, order, bounds[at], bounds[at + 1])
+        parts[at] = effect_solve_touches_bfs_range(words, callers, extra_callers, global_seeds, order, bounds[at], bounds[at + 1])
         return
     }
     sema_effect_touches_bfs_wave: #Task(.Group) {
-        head: #Task effect_solve_touches_bfs_range(nodes_count, words, callers, extra_callers, global_seeds, order, bounds[at], bounds[at + 1])
-        effect_solve_touches_bfs_parts(nodes_count, words, callers, extra_callers, global_seeds, order, bounds, at + 1, ^parts)
+        head: #Task effect_solve_touches_bfs_range(words, callers, extra_callers, global_seeds, order, bounds[at], bounds[at + 1])
+        effect_solve_touches_bfs_parts(words, callers, extra_callers, global_seeds, order, bounds, at + 1, ^parts)
         parts[at] = threads_mod.compiler_threads_joined(head)
     }
 }
@@ -1613,11 +1612,11 @@ priv effect_solve_touches_dedup: fn(nodes: [shared3.EffectNode], callers: [[Int]
             ^g_bounds: [Int]{}
             loop p in 0..<(bfs_workers + 1) { g_bounds.push((num_globals * p) /% bfs_workers) }
             ^bfs_parts: [loop _ in 0..<bfs_workers { [[I64]]{} }]
-            effect_solve_touches_bfs_parts(count, words, callers, extra_callers, global_seeds, order, g_bounds, 0, ^bfs_parts)
+            effect_solve_touches_bfs_parts(words, callers, extra_callers, global_seeds, order, g_bounds, 0, ^bfs_parts)
             bits.try_reserve(num_globals) !! ()
             loop part in ^^bfs_parts { bits.extend(^^part) }
         } else {
-            bits = effect_solve_touches_bfs_range(count, words, callers, extra_callers, global_seeds, order, 0, num_globals)
+            bits = effect_solve_touches_bfs_range(words, callers, extra_callers, global_seeds, order, 0, num_globals)
         }
         dedup_workers: threads_mod.compiler_threads_admit(threads, count, count * num_globals, 4096, 0, 0)
         ^chunks: [EffectTouchesDedupChunk]{}
@@ -1629,6 +1628,7 @@ priv effect_solve_touches_dedup: fn(nodes: [shared3.EffectNode], callers: [[Int]
         } else {
             chunks.push(effect_solve_touches_dedup_range(bits, num_globals, gwords, 0, count))
         }
+        bits = [[I64]]{}
         ^rows: [[String]]{[String]{}}
         ^global_keys: [Int]{}
         loop _ in 0..<gwords { global_keys.push(0) }
@@ -1689,18 +1689,16 @@ priv effect_solve_touches_dedup: fn(nodes: [shared3.EffectNode], callers: [[Int]
         return EffectSolvedTouches{rows: ^^rows, slot: ^^slots}
     }
     ^masks: [loop _ in 0..<(count * gwords) { 0 }]
-    ^seen: [loop _ in 0..<count { -1 }]
     ^queue: [Int]{}
     queue.try_reserve(256) !! ()
     ^gw: 0
     ^gbit_idx: 0
-    loop (epoch, g) in order {
+    loop g in order {
         bit: 1 << gbit_idx
         queue.clear()
         loop seed in global_seeds[g] {
-            if seen[seed] == epoch { skip }
-            seen[seed] = epoch
             idx: seed * gwords + gw
+            if (masks[idx] & bit) != 0 { skip }
             masks[idx] = masks[idx] | bit
             queue.push(seed)
         }
@@ -1709,16 +1707,14 @@ priv effect_solve_touches_dedup: fn(nodes: [shared3.EffectNode], callers: [[Int]
             node: queue[cursor]
             cursor += 1
             loop caller in callers[node] {
-                if seen[caller] == epoch { skip }
-                seen[caller] = epoch
                 idx: caller * gwords + gw
+                if (masks[idx] & bit) != 0 { skip }
                 masks[idx] = masks[idx] | bit
                 queue.push(caller)
             }
             loop caller in extra_callers[node] {
-                if seen[caller] == epoch { skip }
-                seen[caller] = epoch
                 idx: caller * gwords + gw
+                if (masks[idx] & bit) != 0 { skip }
                 masks[idx] = masks[idx] | bit
                 queue.push(caller)
             }
@@ -1730,6 +1726,7 @@ priv effect_solve_touches_dedup: fn(nodes: [shared3.EffectNode], callers: [[Int]
         }
     }
     deduped: effect_touches_dedup_masks(masks, count, gwords)
+    masks = [Int]{}
     unique_count: deduped.unique_keys.len() /% gwords
     ^rows: [[String]]{}
     rows.try_reserve(unique_count) !! ()
@@ -1775,11 +1772,11 @@ effect_solve_touches: fn(nodes: [shared3.EffectNode], callers: [[Int]], extra_ca
             ^g_bounds: [Int]{}
             loop p in 0..<(bfs_workers + 1) { g_bounds.push((num_globals * p) /% bfs_workers) }
             ^bfs_parts: [loop _ in 0..<bfs_workers { [[I64]]{} }]
-            effect_solve_touches_bfs_parts(count, words, callers, extra_callers, global_seeds, order, g_bounds, 0, ^bfs_parts)
+            effect_solve_touches_bfs_parts(words, callers, extra_callers, global_seeds, order, g_bounds, 0, ^bfs_parts)
             bits.try_reserve(num_globals) !! ()
             loop part in ^^bfs_parts { bits.extend(^^part) }
         } else {
-            bits = effect_solve_touches_bfs_range(count, words, callers, extra_callers, global_seeds, order, 0, num_globals)
+            bits = effect_solve_touches_bfs_range(words, callers, extra_callers, global_seeds, order, 0, num_globals)
         }
         gnames: [loop k in 0..<num_globals { global_table.texts[order[k] + 1].copy() }]
         fill_workers: threads_mod.compiler_threads_admit(threads, count, count * num_globals, 4096, 0, 0)
@@ -1788,6 +1785,7 @@ effect_solve_touches: fn(nodes: [shared3.EffectNode], callers: [[Int]], extra_ca
             loop p in 0..<(fill_workers + 1) { n_bounds.push((count * p) /% fill_workers) }
             ^fill_parts: [loop _ in 0..<fill_workers { [[String]]{} }]
             effect_solve_touches_fill_parts(bits, gnames, n_bounds, 0, ^fill_parts)
+            bits = [[I64]]{}
             ^filled: [[String]]{}
             filled.try_reserve(count) !! ()
             loop part in ^^fill_parts { filled.extend(^^part) }
@@ -2230,23 +2228,22 @@ priv EffectStorageReachIndex: struct {
     reach_read_bits: [Int]{[Int]{}},
 }
 
-priv effect_reach_tid_bfs_range: fn(count: Int, words: Int, callers: [[Int]], extra: [[Int]], imp_start: [Int], imp_edges: [Int], tid_seeds: [[Int]], active_tids: [Int], from: Int, to: Int) -> [[I64]] {
+priv effect_reach_tid_bfs_range: fn(words: Int, callers: [[Int]], extra: [[Int]], imp_start: [Int], imp_edges: [Int], tid_seeds: [[Int]], active_tids: [Int], from: Int, to: Int) -> [[I64]] {
     ^out: [[I64]]{}
     out.try_reserve(to - from) !! ()
     has_imp: imp_edges.len() > 0
-    ^seen: [loop _ in 0..<count { -1 }]
+    // The output bit is also the visited flag for this traversal.
     ^queue: [Int]{}
     queue.try_reserve(256) !! ()
     loop pos in from..<to {
         tid: active_tids[pos]
-        epoch: pos
         ^bits: [loop _ in 0..<words { I64{0} }]
         queue.clear()
         loop seed in tid_seeds[tid] {
-            if seen[seed] == epoch { skip }
-            seen[seed] = epoch
             w: seed >> 5
-            bits[w] = bits[w] | (I64{1} << I64{seed & 31})
+            mask: I64{1} << I64{seed & 31}
+            if (bits[w] & mask) != I64{0} { skip }
+            bits[w] = bits[w] | mask
             queue.push(seed)
         }
         ^cursor: 0
@@ -2254,26 +2251,26 @@ priv effect_reach_tid_bfs_range: fn(count: Int, words: Int, callers: [[Int]], ex
             node: queue[cursor]
             cursor += 1
             loop caller in callers[node] {
-                if seen[caller] == epoch { skip }
-                seen[caller] = epoch
                 w: caller >> 5
-                bits[w] = bits[w] | (I64{1} << I64{caller & 31})
+                mask: I64{1} << I64{caller & 31}
+                if (bits[w] & mask) != I64{0} { skip }
+                bits[w] = bits[w] | mask
                 queue.push(caller)
             }
             loop caller in extra[node] {
-                if seen[caller] == epoch { skip }
-                seen[caller] = epoch
                 w: caller >> 5
-                bits[w] = bits[w] | (I64{1} << I64{caller & 31})
+                mask: I64{1} << I64{caller & 31}
+                if (bits[w] & mask) != I64{0} { skip }
+                bits[w] = bits[w] | mask
                 queue.push(caller)
             }
             if has_imp {
                 loop k in imp_start[node]..<imp_start[node + 1] {
                     caller: imp_edges[k]
-                    if seen[caller] == epoch { skip }
-                    seen[caller] = epoch
                     w: caller >> 5
-                    bits[w] = bits[w] | (I64{1} << I64{caller & 31})
+                    mask: I64{1} << I64{caller & 31}
+                    if (bits[w] & mask) != I64{0} { skip }
+                    bits[w] = bits[w] | mask
                     queue.push(caller)
                 }
             }
@@ -2283,16 +2280,16 @@ priv effect_reach_tid_bfs_range: fn(count: Int, words: Int, callers: [[Int]], ex
     out
 }
 
-priv effect_reach_tid_bfs_parts: fn(count: Int, words: Int, callers: [[Int]], extra: [[Int]], imp_start: [Int], imp_edges: [Int], tid_seeds: [[Int]], active_tids: [Int], bounds: [Int], at: Int, parts: ^[[[I64]]]) {
+priv effect_reach_tid_bfs_parts: fn(words: Int, callers: [[Int]], extra: [[Int]], imp_start: [Int], imp_edges: [Int], tid_seeds: [[Int]], active_tids: [Int], bounds: [Int], at: Int, parts: ^[[[I64]]]) {
     last: bounds.len() - 2
     if at > last { return }
     if at == last {
-        parts[at] = effect_reach_tid_bfs_range(count, words, callers, extra, imp_start, imp_edges, tid_seeds, active_tids, bounds[at], bounds[at + 1])
+        parts[at] = effect_reach_tid_bfs_range(words, callers, extra, imp_start, imp_edges, tid_seeds, active_tids, bounds[at], bounds[at + 1])
         return
     }
     sema_effect_reach_tid_bfs_wave: #Task(.Group) {
-        head: #Task effect_reach_tid_bfs_range(count, words, callers, extra, imp_start, imp_edges, tid_seeds, active_tids, bounds[at], bounds[at + 1])
-        effect_reach_tid_bfs_parts(count, words, callers, extra, imp_start, imp_edges, tid_seeds, active_tids, bounds, at + 1, ^parts)
+        head: #Task effect_reach_tid_bfs_range(words, callers, extra, imp_start, imp_edges, tid_seeds, active_tids, bounds[at], bounds[at + 1])
+        effect_reach_tid_bfs_parts(words, callers, extra, imp_start, imp_edges, tid_seeds, active_tids, bounds, at + 1, ^parts)
         parts[at] = threads_mod.compiler_threads_joined(head)
     }
 }
@@ -2374,11 +2371,11 @@ priv effect_build_tid_reach_bits: fn(count: Int, twords: Int, callers: [[Int]], 
         ^g_bounds: [Int]{}
         loop p in 0..<(bfs_workers + 1) { g_bounds.push((active_tids.len() * p) /% bfs_workers) }
         ^bfs_parts: [loop _ in 0..<bfs_workers { [[I64]]{} }]
-        effect_reach_tid_bfs_parts(count, words, callers, extra, imp_start, imp_edges, tid_seeds, active_tids, g_bounds, 0, ^bfs_parts)
+        effect_reach_tid_bfs_parts(words, callers, extra, imp_start, imp_edges, tid_seeds, active_tids, g_bounds, 0, ^bfs_parts)
         bits.try_reserve(active_tids.len()) !! ()
         loop part in ^^bfs_parts { bits.extend(^^part) }
     } else {
-        bits = effect_reach_tid_bfs_range(count, words, callers, extra, imp_start, imp_edges, tid_seeds, active_tids, 0, active_tids.len())
+        bits = effect_reach_tid_bfs_range(words, callers, extra, imp_start, imp_edges, tid_seeds, active_tids, 0, active_tids.len())
     }
     pack_workers: if count >= 256 {
         threads_mod.compiler_threads_admit(threads, count, count * active_tids.len(), 4096, 0, 0)
@@ -2388,6 +2385,7 @@ priv effect_build_tid_reach_bits: fn(count: Int, twords: Int, callers: [[Int]], 
         loop p in 0..<(pack_workers + 1) { n_bounds.push((count * p) /% pack_workers) }
         ^pack_parts: [loop _ in 0..<pack_workers { [Int]{} }]
         effect_reach_tid_pack_parts(bits, active_tids, twords, n_bounds, 0, ^pack_parts)
+        bits = [[I64]]{}
         ^out: [Int]{}
         out.try_reserve(count * twords) !! ()
         loop part in ^^pack_parts { out.extend(^^part) }
@@ -3031,7 +3029,7 @@ effect_state_reach_add_implicit: fn(nodes: [shared3.EffectNode], index: Int, era
 // (sema_effect_state_needs).
 effect_row_names_state: fn(row: [String]) -> Bool {
     loop name in row {
-        if shared3.effect_root2(name) == "State" && effect_scope.effect_state_global_arg(name) != None { return true }
+        if effect_scope.effect_state_global_arg(name) != None { return true }
     }
     false
 }
@@ -8812,10 +8810,12 @@ effect_record_fact: fn(type_table: foundation.Interner, nodes: ^[shared3.EffectN
 // small functions (< 8 calls), switching to `memory_call_rows` on growth.
 priv effect_record_memory_call: fn(nodes: ^[shared3.EffectNode], node_index: Int, callee_row: Int, span: foundation.Span) {
     if nodes[node_index].memory_call_rows.len() == 0 {
-        if nodes[node_index].memory_calls.len() < 8 {
+        if nodes[node_index].memory_calls.len() <= 8 {
             loop existing in nodes[node_index].memory_calls {
                 if existing.target == callee_row && existing.span.start == span.start { return }
             }
+        }
+        if nodes[node_index].memory_calls.len() < 8 {
             executions: if nodes[node_index].loop_spans.len() == 0 { Val(1) } else { effect_memory_executions(nodes[node_index], span) }
             nodes[node_index].memory_calls.push(MemoryCall{target: callee_row, span: span, executions: executions})
             return
@@ -12759,20 +12759,19 @@ effect_resolve_type_params: fn(type_table: foundation.Interner, type_delta: [fou
     // A function whose row prohibits an effect is the denier of its own
     // dispatches: its `-[!E]>` row holds for every implementation an
     // instantiation picks for them, as for any callee it calls.
-    ^any_open: false
     ^open: [[EffectParamDispatch]]{}
-    if nodes.len() > 0 { open.try_reserve(nodes.len()) !! () }
     loop index in 0..<nodes.len() {
         if nodes[index].rare == .Val(rare) && rare.param_dispatches.len() > 0 {
-            any_open = true
+            // No dense per-node storage until the first open dispatch.
+            if open.len() == 0 { open.try_reserve(nodes.len()) !! () }
+            loop open.len() < index { open.push([EffectParamDispatch]{}) }
             open.push([loop row in rare.param_dispatches {
                 EffectParamDispatch{param: "{row.param}", method_row: row.method_row, trait_owner_id: row.trait_owner_id, trait_key: "{row.trait_key}", method_name: "{row.method_name}", deniers: effect_add_denier(nodes, row.deniers, index)}
             }])
-        } else {
-            open.push([EffectParamDispatch]{})
         }
     }
-    if !any_open { return }
+    if open.len() == 0 { return }
+    loop open.len() < nodes.len() { open.push([EffectParamDispatch]{}) }
     ^forwarding_nodes: [Int]{}
     loop index in 0..<nodes.len() {
         if nodes[index].instantiations.len() == 0 { skip }
@@ -12938,13 +12937,27 @@ priv effect_resolve_isolated_instantiations: fn(type_table: foundation.Interner,
 // built, so building it never ends (E0909). Only what a non-generic function
 // reaches is built, so a cycle none reaches is not reported.
 effect_check_expanding_instances: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], diagnostics: ^[foundation.Diagnostic], polymorph_depth: Int{64}) {
+    // Both checks below require a generic callee. Number the vertices
+    // before allocating reachability storage, and seed only non-leaf roots.
+    ^first: [Int]{}
+    if nodes.len() > 0 { first.try_reserve(nodes.len()) !! () }
+    ^vertices: 0
+    loop node in nodes {
+        first.push(vertices)
+        vertices += node.type_params.len()
+    }
+    if vertices == 0 { return }
     ^reached: ([loop _ in nodes { false }])
     ^queue: [Int]{}
-    if nodes.len() > 0 { queue.try_reserve(nodes.len()) !! () }
+    queue.try_reserve(nodes.len()) !! ()
     loop index in 0..<nodes.len() {
         if nodes[index].type_params.len() > 0 { skip }
         reached[index] = true
-        queue.push(index)
+        if nodes[index].call_targets.len() > 0 || nodes[index].instantiations.len() > 0 {
+            queue.push(index)
+        } else if nodes[index].rare == .Val(rare) && rare.value_targets.len() > 0 {
+            queue.push(index)
+        }
     }
     ^cursor: 0
     loop cursor < queue.len() {
@@ -12960,15 +12973,7 @@ effect_check_expanding_instances: fn(type_table: foundation.Interner, type_delta
             effect_queue_reached(^reached, ^queue, site.callee_node)
         }
     }
-    // One vertex per type parameter of each node, from `first[node]` on.
-    ^first: [Int]{}
-    if nodes.len() > 0 { first.try_reserve(nodes.len()) !! () }
-    ^vertices: 0
-    loop node in nodes {
-        first.push(vertices)
-        vertices += node.type_params.len()
-    }
-    if vertices > 0 {
+    if true {
         ^edges: ([loop _ in 0..<vertices { [Int]{} }])
         ^expanding: [EffectExpandingSite]{}
         loop index in 0..<nodes.len() {
@@ -13163,23 +13168,35 @@ effect_node_type_reads: fn(node: shared3.EffectNode) -> Int {
 // the program publishes them and no body holds one.
 effect_type_reflections: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: [shared3.EffectNode]) -> [shared3.TypeReflection] {
     ^found: [shared3.TypeReflection]{}
-    ^leads: ([loop node in nodes { effect_node_type_reads(node) > 0 }])
-    ^reads: 0
-    loop lead in leads {
-        if lead { reads += 1 }
-    }
-    if reads == 0 { return found }
-    ^changed: true
-    loop changed {
-        changed = false
-        loop index in 0..<nodes.len() {
-            if leads[index] { skip }
-            loop site in nodes[index].instantiations {
-                if site.callee_node >= 0 && leads[site.callee_node] {
-                    leads[index] = true
-                    changed = true
-                    break
+    // Propagate only newly reached reads. Keep the instance queue below
+    // in declaration order, independent of the reverse walk's order.
+    ^leads: [loop node in nodes { effect_node_type_reads(node) > 0 }]
+    if true {
+        ^pending: [loop i in 0..<nodes.len() if leads[i] { i }]
+        if pending.len() == 0 { return found }
+        ^heads: [loop _ in nodes { -1 }]
+        ^parents: [Int]{}
+        ^links: [Int]{}
+        loop i in 0..<nodes.len() {
+            if leads[i] { skip }
+            loop site in nodes[i].instantiations {
+                callee: site.callee_node
+                if callee < 0 { skip }
+                links.push(heads[callee])
+                heads[callee] = parents.len()
+                parents.push(i)
+            }
+        }
+        loop {
+            reached: pending.pop() ?? break
+            ^edge: heads[reached]
+            loop edge >= 0 {
+                caller: parents[edge]
+                if !leads[caller] {
+                    leads[caller] = true
+                    pending.push(caller)
                 }
+                edge = links[edge]
             }
         }
     }
@@ -14613,7 +14630,7 @@ effect_intern_bit: fn(names: ^names_mod.NameTable, name: String) -> Int {
 // leaf when `node` is such a Core HTTP wrapper, or None otherwise.
 effect_core_http_net_leaf: fn(node: shared3.EffectNode) -> String? {
     if !names_mod.module_is_core(node.module_identity) { return None }
-    if !node.key.contains(":<corelib>/core.http.client.") && !node.key.contains(":<corelib>/core.http.") {
+    if node.declared.len() == 0 || !node.key.contains(":<corelib>/core.http.") {
         return None
     }
     ^leaf: String?{None}
@@ -14846,17 +14863,18 @@ priv effect_edge_bits: fn(nodes: [shared3.EffectNode], http_net_leaf_masks: [Int
     add_bits
 }
 
-// Single-pass SCC-topological bitmask solver: computes strongly connected
-// components of the reverse call graph `callers` with iterative Tarjan's
-// algorithm, then propagates all 62 effect bits simultaneously in reverse
-// emission order (callees before callers) so every inter-SCC edge is visited
-// exactly once and plain recursive SCCs converge in O(|SCC|).
-priv effect_propagate_scc: fn(nodes: [shared3.EffectNode], callers: [[Int]], http_net_leaf_masks: [Int], has_scoped: [Bool], net_mask: Int, names: ^names_mod.NameTable, bits: ^[Int]) -> Bool {
-    n: nodes.len()
-    if n == 0 { return true }
+priv EffectComponents: struct {
+    ids: [Int],
+    members: [Int],
+    starts: [Int],
+}
+
+// Tarjan depends only on reverse edges. A discovered vertex without a
+// component ID is still on the stack, so no separate bitmap is needed.
+priv effect_components: fn(callers: [[Int]]) -> EffectComponents {
+    n: callers.len()
     ^index_of: [loop _ in 0..<n { -1 }]
     ^lowlink: [loop _ in 0..<n { 0 }]
-    ^on_stack: [loop _ in 0..<n { false }]
     ^tarjan_stack: [Int]{}
     tarjan_stack.try_reserve(n) !! ()
     ^call_node: [Int]{}
@@ -14873,7 +14891,6 @@ priv effect_propagate_scc: fn(nodes: [shared3.EffectNode], callers: [[Int]], htt
         lowlink[start] = next_index
         next_index += 1
         tarjan_stack.push(start)
-        on_stack[start] = true
         call_node.push(start)
         call_edge.push(0)
         loop call_node.len() > 0 {
@@ -14888,10 +14905,9 @@ priv effect_propagate_scc: fn(nodes: [shared3.EffectNode], callers: [[Int]], htt
                     lowlink[v] = next_index
                     next_index += 1
                     tarjan_stack.push(v)
-                    on_stack[v] = true
                     call_node.push(v)
                     call_edge.push(0)
-                } else if on_stack[v] {
+                } else if scc_id[v] < 0 {
                     if index_of[v] < lowlink[u] { lowlink[u] = index_of[v] }
                 }
             } else {
@@ -14905,7 +14921,6 @@ priv effect_propagate_scc: fn(nodes: [shared3.EffectNode], callers: [[Int]], htt
                     cur_scc: scc_starts.len() - 1
                     loop {
                         w: tarjan_stack.pop() ?? break
-                        on_stack[w] = false
                         scc_id[w] = cur_scc
                         scc_members.push(w)
                         if w == u { break }
@@ -14915,6 +14930,16 @@ priv effect_propagate_scc: fn(nodes: [shared3.EffectNode], callers: [[Int]], htt
             }
         }
     }
+    EffectComponents{ids: ^^scc_id, members: ^^scc_members, starts: ^^scc_starts}
+}
+
+// Reverse emission order visits callees before callers. Keep transformed
+// edges in their original order because they can intern scoped names.
+priv effect_propagate_scc: fn(nodes: [shared3.EffectNode], callers: [[Int]], http_net_leaf_masks: [Int], has_scoped: [Bool], net_mask: Int, names: ^names_mod.NameTable, bits: ^[Int], components: EffectComponents) -> Bool {
+    n: nodes.len()
+    scc_id: components.ids
+    scc_members: components.members
+    scc_starts: components.starts
     num_sccs: scc_starts.len() - 1
     ^in_local: [Bool]{}
     ^local_q: [Int]{}
@@ -15015,26 +15040,22 @@ priv effect_propagate_scc: fn(nodes: [shared3.EffectNode], callers: [[Int]], htt
     true
 }
 
-priv effect_solve_bits: fn(nodes: [shared3.EffectNode], callers: [[Int]]) -> EffectSolved {
-    ^names: names_mod.name_table()
+priv effect_direct_bits: fn(nodes: [shared3.EffectNode], names: ^names_mod.NameTable, http_net_leaf_masks: ^[Int], has_scoped: ^[Bool], bits: ^[Int]) -> Int {
     grantable: authority.grantable_roots()
     ^grantable_mask: 0
     loop root in grantable {
         id: effect_intern_bit(^names, root)
-        if id < 0 { return effect_solved_from_rows(effect_solve_slow(nodes, callers)) }
+        if id < 0 { return -1 }
         grantable_mask |= 1 << id
     }
     unsafe_id: effect_intern_bit(^names, foundation.RAW_ROOT)
     panic_id: effect_intern_bit(^names, "Panic")
     net_id: effect_intern_bit(^names, "Net")
-    if unsafe_id < 0 || panic_id < 0 || net_id < 0 { return effect_solved_from_rows(effect_solve_slow(nodes, callers)) }
+    if unsafe_id < 0 || panic_id < 0 || net_id < 0 { return -1 }
     unsafe_mask: 1 << unsafe_id
     panic_mask: 1 << panic_id
     net_mask: 1 << net_id
     n: nodes.len()
-    ^http_net_leaf_masks: [Int]{}
-    ^has_scoped: [Bool]{}
-    ^bits: [Int]{}
     if n > 0 {
         http_net_leaf_masks.try_reserve(n) !! ()
         has_scoped.try_reserve(n) !! ()
@@ -15043,7 +15064,7 @@ priv effect_solve_bits: fn(nodes: [shared3.EffectNode], callers: [[Int]]) -> Eff
     loop node in nodes {
         leaf_mask: if effect_core_http_net_leaf(node) == .Val(leaf) {
             leaf_id: effect_intern_bit(^names, leaf)
-            if leaf_id < 0 { return effect_solved_from_rows(effect_solve_slow(nodes, callers)) }
+            if leaf_id < 0 { return -1 }
             1 << leaf_id
         } else {
             0
@@ -15053,7 +15074,7 @@ priv effect_solve_bits: fn(nodes: [shared3.EffectNode], callers: [[Int]]) -> Eff
         ^mask: 0
         loop name in node.direct {
             id: effect_intern_bit(^names, name)
-            if id < 0 { return effect_solved_from_rows(effect_solve_slow(nodes, callers)) }
+            if id < 0 { return -1 }
             mask |= 1 << id
         }
         if leaf_mask != 0 && (mask & net_mask) != 0 {
@@ -15072,7 +15093,28 @@ priv effect_solve_bits: fn(nodes: [shared3.EffectNode], callers: [[Int]]) -> Eff
         }
         bits.push(mask)
     }
-    if !effect_propagate_scc(nodes, callers, http_net_leaf_masks, has_scoped, net_mask, ^names, ^bits) {
+    net_mask
+}
+
+priv effect_solve_bits: fn(nodes: [shared3.EffectNode], callers: [[Int]], split_components: Bool{false}) -> EffectSolved {
+    n: nodes.len()
+    ^names: names_mod.name_table()
+    ^http_net_leaf_masks: [Int]{}
+    ^has_scoped: [Bool]{}
+    ^bits: [Int]{}
+    ^net_mask: -1
+    ^components: EffectComponents{ids: [Int]{}, members: [Int]{}, starts: [Int]{}}
+    if split_components {
+        sema_effect_components_group: #Task(.Group) {
+            component_task: #Task effect_components(callers)
+            net_mask = effect_direct_bits(nodes, ^names, ^http_net_leaf_masks, ^has_scoped, ^bits)
+            components = threads_mod.compiler_threads_joined(component_task)
+        }
+    } else {
+        net_mask = effect_direct_bits(nodes, ^names, ^http_net_leaf_masks, ^has_scoped, ^bits)
+        if net_mask >= 0 { components = effect_components(callers) }
+    }
+    if net_mask < 0 || !effect_propagate_scc(nodes, callers, http_net_leaf_masks, has_scoped, net_mask, ^names, ^bits, components) {
         return effect_solved_from_rows(effect_solve_slow(nodes, callers))
     }
     ^ordered: [loop (id, name) in names.texts { EffectBitOrder{rank: effect_rank(name), name: name, mask: 1 << id} }]
@@ -15286,7 +15328,7 @@ effect_solve_scoped: fn(solved: ^[[String]], pending: ^[shared3.EffectPending], 
 }
 
 priv effect_is_secret_root: fn(effect_name: String) -> Bool {
-    shared3.effect_root2(effect_name) == "Secret" && !authority.expert2(effect_name)
+    (effect_name == "Secret" || effect_name.starts_with("Secret.") || effect_name.starts_with("Secret(")) && !authority.expert2(effect_name)
 }
 
 // The "secret" reachability row: only a direct `Secret` read seeds it, never
@@ -16429,6 +16471,22 @@ effect_stack_value_read: fn(kind: foundation.NodeKind) -> Bool {
     false
 }
 
+// Arity buckets grow in place. A map lookup returns only a slot, so a
+// common arity never copies its accumulated list on every insertion.
+priv StackArityRows: struct {
+    slots: [Int:Int]{[Int:Int]{}},
+    rows: [[Int]]{[[Int]]{}},
+}
+
+priv stack_arity_append: fn(buckets: ^StackArityRows, arity: Int, row: Int) {
+    if buckets.slots.get(arity) == .Val(slot) {
+        buckets.rows[slot].push(row)
+    } else {
+        buckets.slots[arity] = buckets.rows.len()
+        buckets.rows.push([Int]{row})
+    }
+}
+
 // Sealed target sets: an executable build makes every function value it
 // calls, so a call through one runs a function the program takes as a
 // value, or a lambda it writes, that takes the call's arguments. A named
@@ -16443,6 +16501,11 @@ effect_stack_value_read: fn(kind: foundation.NodeKind) -> Bool {
 // (sema_effect_stack_frames); its set is only named here. A function value with no checked body that
 // reached code makes leaves every reached call through a function value open.
 effect_stack_seal: fn(frames: ^StackFrames, nodes: [shared3.EffectNode], arity: [Int], values: StackValues) {
+    if values.calls.len() == 0 && values.dispatches.len() == 0 {
+        // No dynamic call can consume reachability or a sealed target list.
+        dynamic: loop spans in frames.dynamic_calls { if spans.len() > 0 { break true } } ?? false
+        if !dynamic { return }
+    }
     n: nodes.len()
     ^calls_at: ([loop _ in 0..<n { [Int]{} }])
     loop (row, call) in values.calls { calls_at[call.node].push(row) }
@@ -16455,8 +16518,8 @@ effect_stack_seal: fn(frames: ^StackFrames, nodes: [shared3.EffectNode], arity: 
     // O(V + E + |calls| + |lambdas| + |lambda_edges|) instead of
     // O(|calls| * (|takens| + |lambdas|)).
     ^arity_called: [Int:Bool]{}
-    ^takens_by_arity: [Int:[Int]]{}
-    ^lambdas_by_arity: [Int:[Int]]{}
+    ^takens_by_arity: StackArityRows{}
+    ^lambdas_by_arity: StackArityRows{}
     ^called_arities: [Int]{}
     ^node_arities: [Int:[Int]]{}
     ^reached_calls: [Int]{}
@@ -16487,28 +16550,15 @@ effect_stack_seal: fn(frames: ^StackFrames, nodes: [shared3.EffectNode], arity: 
                 taken[target] = true
                 a0: arity[target]
                 if a0 >= 0 {
-                    if takens_by_arity.get(a0) == None { takens_by_arity[a0] = [Int]{target} } else {
-                        ^ts: takens_by_arity.get(a0) ?? [Int]{}
-                        ts.push(target)
-                        takens_by_arity[a0] = ts
-                    }
-                    a1: a0 + 1
-                    if takens_by_arity.get(a1) == None { takens_by_arity[a1] = [Int]{target} } else {
-                        ^ts: takens_by_arity.get(a1) ?? [Int]{}
-                        ts.push(target)
-                        takens_by_arity[a1] = ts
-                    }
+                    stack_arity_append(^takens_by_arity, a0, target)
+                    stack_arity_append(^takens_by_arity, a0 + 1, target)
                 }
             }
         }
         loop row in lambdas_at[index] {
             a: values.lambdas[row].arity
             if a >= 0 {
-                if lambdas_by_arity.get(a) == None { lambdas_by_arity[a] = [Int]{row} } else {
-                    ^ls: lambdas_by_arity.get(a) ?? [Int]{}
-                    ls.push(row)
-                    lambdas_by_arity[a] = ls
-                }
+                stack_arity_append(^lambdas_by_arity, a, row)
                 if arity_called.get(a) != None {
                     loop target in values.lambdas[row].edges {
                         if !reached[target] {
@@ -16536,8 +16586,8 @@ effect_stack_seal: fn(frames: ^StackFrames, nodes: [shared3.EffectNode], arity: 
             if arity_called.get(a) == None {
                 arity_called[a] = true
                 called_arities.push(a)
-                if lambdas_by_arity.get(a) == .Val(lrows) {
-                    loop lrow in lrows {
+                if lambdas_by_arity.slots.get(a) == .Val(lambda_slot) {
+                    loop lrow in lambdas_by_arity.rows[lambda_slot] {
                         loop target in values.lambdas[lrow].edges {
                             if !reached[target] {
                                 reached[target] = true
@@ -16562,8 +16612,8 @@ effect_stack_seal: fn(frames: ^StackFrames, nodes: [shared3.EffectNode], arity: 
         cur_stamp += 1
         ^a_edges: [Int]{}
         ^a_names: [Int]{}
-        if takens_by_arity.get(a) == .Val(ts) {
-            loop target in ts {
+        if takens_by_arity.slots.get(a) == .Val(taken_slot) {
+            loop target in takens_by_arity.rows[taken_slot] {
                 if stamp[target] != cur_stamp {
                     stamp[target] = cur_stamp
                     a_edges.push(target)
@@ -16573,8 +16623,8 @@ effect_stack_seal: fn(frames: ^StackFrames, nodes: [shared3.EffectNode], arity: 
         }
         ^best_carried: 0
         ^best_carrier: -1
-        if lambdas_by_arity.get(a) == .Val(lrows) {
-            loop lrow in lrows {
+        if lambdas_by_arity.slots.get(a) == .Val(lambda_slot) {
+            loop lrow in lambdas_by_arity.rows[lambda_slot] {
                 lam: values.lambdas[lrow]
                 loop target in lam.edges {
                     if stamp[target] != cur_stamp {
@@ -17882,7 +17932,7 @@ EffectNodeCheckPart: struct {
     callbacks: [foundation.Diagnostic]{[foundation.Diagnostic]{}},
 }
 
-priv effect_check_one_node: fn(nodes: [shared3.EffectNode], node: shared3.EffectNode, node_solved: [String], inputs: [shared3.EffectModuleInput], solved: EffectSolved, secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], node_index: Int, dispatch_seen: ^[Bool], state_seen: ^[Bool], function_diagnostics: ^[foundation.Diagnostic], pure_reached: ^[String], state_over: ^[String]) {
+priv effect_check_one_node: fn(nodes: [shared3.EffectNode], node: shared3.EffectNode, node_solved: [String], inputs: [shared3.EffectModuleInput], solved: EffectSolved, secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], node_index: Int, names_state: Bool, dispatch_seen: ^[Bool], state_seen: ^[Bool], function_diagnostics: ^[foundation.Diagnostic], pure_reached: ^[String], state_over: ^[String]) {
     ^dispatch: foundation.Diagnostic?{None}
     if (node.has_declared_row || node.is_pure) && dispatch_reach[node_index] {
         ^visited: [Int]{}
@@ -17910,7 +17960,7 @@ priv effect_check_one_node: fn(nodes: [shared3.EffectNode], node: shared3.Effect
             // A row or denial that names a module variable (`State(score)`) is
             // checked against the variables the body reaches, not its bare
             // `State` leaves (sema_effect_state_needs).
-            if effect_row_names_state(node.declared) || effect_row_names_state(node.prohibited) {
+            if names_state {
                 ^reach_visited: [Int]{}
                 ^reach: EffectStateReach{}
                 effect_state_reach_add(nodes, node_index, false, ^state_seen, ^reach_visited, ^reach)
@@ -17939,12 +17989,17 @@ priv effect_check_one_node: fn(nodes: [shared3.EffectNode], node: shared3.Effect
 }
 
 effect_check_nodes_range: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], solved: EffectSolved, secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], from: Int, to: Int) -> EffectNodeCheckPart {
+    ^dispatch_seen: [Bool]{}
+    ^state_seen: [Bool]{}
+    effect_check_nodes_scratch(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, from, to, ^dispatch_seen, ^state_seen)
+}
+
+// Both searches clear their touched rows before returning. Reuse the dense
+// visit columns across all ranges claimed by one worker.
+priv effect_check_nodes_scratch: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], solved: EffectSolved, secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], from: Int, to: Int, dispatch_seen: ^[Bool], state_seen: ^[Bool]) -> EffectNodeCheckPart {
     ^diagnostics: [foundation.Diagnostic]{}
     ^pure_nodes: [Int]{}
     ^pure_rows: [[String]]{}
-    ^dispatch_seen: [Bool]{}
-    // Filled the first time a node's row reaches a `State` leaf to report.
-    ^state_seen: [Bool]{}
     arena: mem.Arena.new(capacity: 262144)
     loop node_index in from..<to {
         needs_node_check: nodes[node_index].has_declared_row || nodes[node_index].is_pure || nodes[node_index].prohibited.len() > 0 || nodes[node_index].memo_span != None || secret_reach[node_index]
@@ -17959,7 +18014,8 @@ effect_check_nodes_range: fn(nodes: [shared3.EffectNode], inputs: [shared3.Effec
         if (nodes[node_index].has_declared_row || nodes[node_index].is_pure) && dispatch_reach[node_index] && dispatch_seen.len() == 0 {
             dispatch_seen = [loop _ in nodes { false }]
         }
-        if needs_node_check && (effect_row_names_state(nodes[node_index].declared) || effect_row_names_state(nodes[node_index].prohibited)) && state_seen.len() == 0 {
+        names_state: needs_node_check && (effect_row_names_state(nodes[node_index].declared) || effect_row_names_state(nodes[node_index].prohibited))
+        if names_state && state_seen.len() == 0 {
             state_seen = [loop _ in nodes { false }]
         }
         ^had_output: false
@@ -17967,14 +18023,14 @@ effect_check_nodes_range: fn(nodes: [shared3.EffectNode], inputs: [shared3.Effec
             ^local_diags: [foundation.Diagnostic]{}
             ^local_pure: [String]{}
             ^local_state: [String]{}
-            effect_check_one_node(nodes, nodes[node_index], solved.rows[solved.slot[node_index]], inputs, solved, secret_reach, library_reach, dispatch_reach, node_index, ^dispatch_seen, ^state_seen, ^local_diags, ^local_pure, ^local_state)
+            effect_check_one_node(nodes, nodes[node_index], solved.rows[solved.slot[node_index]], inputs, solved, secret_reach, library_reach, dispatch_reach, node_index, names_state, ^dispatch_seen, ^state_seen, ^local_diags, ^local_pure, ^local_state)
             had_output = local_diags.len() > 0 || local_pure.len() > 0 || local_state.len() > 0
         }
         if had_output {
             ^function_diagnostics: [foundation.Diagnostic]{}
             ^pure_reached: [String]{}
             ^state_over: [String]{}
-            effect_check_one_node(nodes, nodes[node_index], solved.rows[solved.slot[node_index]], inputs, solved, secret_reach, library_reach, dispatch_reach, node_index, ^dispatch_seen, ^state_seen, ^function_diagnostics, ^pure_reached, ^state_over)
+            effect_check_one_node(nodes, nodes[node_index], solved.rows[solved.slot[node_index]], inputs, solved, secret_reach, library_reach, dispatch_reach, node_index, names_state, ^dispatch_seen, ^state_seen, ^function_diagnostics, ^pure_reached, ^state_over)
             if pure_reached.len() > 0 {
                 pure_nodes.push(node_index)
                 pure_rows.push(^^pure_reached)
@@ -17995,21 +18051,35 @@ effect_check_nodes_range: fn(nodes: [shared3.EffectNode], inputs: [shared3.Effec
 }
 
 priv effect_nodes_claimed_fast: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], solved: EffectSolved, secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], keys: shared3.EffectNodeKeys, bounds: [Int], queue: EffectCollectQueue) -> [EffectNodeCheckPart] {
+    ^dispatch_seen: [Bool]{}
+    ^state_seen: [Bool]{}
     ^claimed: [EffectNodeCheckPart]{}
     loop {
         rank: queue.next.add(1)
         if rank >= queue.order.len() { break }
         part: queue.order[rank]
-        ^done: effect_check_nodes_range(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, bounds[part], bounds[part + 1])
-        effect_check_repeatable_and_retries(nodes, inputs, keys, solved, bounds[part], bounds[part + 1], ^done.repeat)
-        effect_check_routes(nodes, inputs, keys, solved, bounds[part], bounds[part + 1], ^done.routes)
+        ^done: effect_check_nodes_scratch(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, bounds[part], bounds[part + 1], ^dispatch_seen, ^state_seen)
+        // Inspect rare metadata once. Keep a single visited set for the
+        // marked retry span and the separate output order for each category.
+        ^retry_from: -1
+        ^retry_to: -1
         loop index in bounds[part]..<bounds[part + 1] {
-            if nodes[index].rare == .Val(rare) && (rare.callback_bounds.len() > 0 || rare.lambda_bounds.len() > 0) {
-                ^reports: [foundation.Diagnostic]{}
-                effect_check_callback_bounds(nodes, keys, solved, library_reach, inputs[nodes[index].module_index].library_effects, index, ^reports)
-                shared3.effect_publish_diagnostics(^done.callbacks, inputs[nodes[index].module_index].source_segments, reports)
+            if nodes[index].rare == .Val(rare) {
+                if rare.repeatable != None || rare.job_retry != None || rare.retry_scopes.len() > 0 {
+                    if retry_from < 0 { retry_from = index }
+                    retry_to = index + 1
+                }
+                if rare.routes.len() > 0 {
+                    effect_check_routes(nodes, inputs, keys, solved, index, index + 1, ^done.routes)
+                }
+                if rare.callback_bounds.len() > 0 || rare.lambda_bounds.len() > 0 {
+                    ^reports: [foundation.Diagnostic]{}
+                    effect_check_callback_bounds(nodes, keys, solved, library_reach, inputs[nodes[index].module_index].library_effects, index, ^reports)
+                    shared3.effect_publish_diagnostics(^done.callbacks, inputs[nodes[index].module_index].source_segments, reports)
+                }
             }
         }
+        if retry_from >= 0 { effect_check_repeatable_and_retries(nodes, inputs, keys, solved, retry_from, retry_to, ^done.repeat) }
         done.part = part
         claimed.push(^^done)
     }
@@ -18059,7 +18129,7 @@ priv effect_provider_rows: fn(nodes: [shared3.EffectNode], callers: [[Int]], rea
 
 // All four closures borrow the same frozen edges and reverse index.
 priv effect_solve_reaches_fast: fn(nodes: [shared3.EffectNode], callers: [[Int]], inputs: [shared3.EffectModuleInput], threads: threads_mod.CompilerThreads) -> EffectReachesFast {
-    reach_workers: threads_mod.compiler_threads_admit(threads, 4, nodes.len(), 256, 0, 0)
+    reach_workers: threads_mod.compiler_threads_admit(threads, if nodes.len() >= 4096 { 5 } else { 4 }, nodes.len(), 256, 0, 0)
     if reach_workers <= 1 {
         library: shared3.effect_reach(nodes, callers, inputs)
         providers: effect_provider_rows(nodes, callers, library)
@@ -18071,7 +18141,7 @@ priv effect_solve_reaches_fast: fn(nodes: [shared3.EffectNode], callers: [[Int]]
     ^dispatch: [Bool]{}
     ^library_box: [shared3.EffectReach]{}
     sema_effect_reaches: #Task(.Group) {
-        solve_task: #Task effect_solve_bits(nodes, callers)
+        solve_task: #Task effect_solve_bits(nodes, callers, reach_workers >= 5)
         if reach_workers >= 4 {
             sema_effect_reach_pair: #Task(.Group) {
                 secret_task: #Task effect_secret_reach(nodes, callers)
@@ -18121,8 +18191,7 @@ priv effect_check_nodes_parallel: fn(nodes: [shared3.EffectNode], inputs: [share
     ^repeat: [foundation.Diagnostic]{}
     ^routes: [foundation.Diagnostic]{}
     ^callbacks: [foundation.Diagnostic]{}
-    parts.sort_by(fn(left: EffectNodeCheckPart, right: EffectNodeCheckPart) { left.part <=> right.part })
-    parts.reverse()
+    parts.sort_by(fn(left: EffectNodeCheckPart, right: EffectNodeCheckPart) { right.part <=> left.part })
     loop parts.len() > 0 {
         ^done: parts.pop() ?? break
         diagnostics.extend(replace(^done.diagnostics, [foundation.Diagnostic]{}))
@@ -18476,7 +18545,7 @@ priv effect_has_any_fn_constant: fn(type_table: foundation.Interner, type_delta:
     false
 }
 
-priv effect_run_node_checks_parallel: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, any_pass: Bool, secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], nominals: ^shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads, closed: Bool, need_stack_bounds: Bool, diagnostics: ^[foundation.Diagnostic], pure_nodes: ^[Int], pure_rows: ^[[String]]) -> StackBodies? Err! {
+priv effect_run_node_checks_parallel: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, any_pass: Bool, secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], nominals: ^shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads, closed: Bool, need_stack_bounds: Bool, any_fn_constant: Bool, diagnostics: ^[foundation.Diagnostic], pure_nodes: ^[Int], pure_rows: ^[[String]]) -> StackBodies? Err! {
     ^any_check_rules: false
     loop reg_mod in registration_modules {
         if reg_mod.check_rules.len() > 0 {
@@ -18484,7 +18553,6 @@ priv effect_run_node_checks_parallel: fn(type_table: foundation.Interner, type_d
             break
         }
     }
-    any_fn_constant: effect_has_any_fn_constant(type_table, type_delta, modules, inputs)
     if any_check_rules || any_fn_constant {
         effect_nominal_index_ensure(^nominals, modules, registration_modules, calls.symbols, threads: threads)
     }
@@ -18513,27 +18581,17 @@ priv effect_run_node_checks_parallel: fn(type_table: foundation.Interner, type_d
     ^node_out_box: [EffectCheckNodesOut]{}
     ^wave_out_box: [EffectNodeWaveOut]{}
     if !need_stack_bounds || limit < 8 || nodes.len() < 4096 {
-        // Two balanced full-width waves instead of 6 tiny static pools (2..5
-        // threads each): each heavy parallel scan gets half the cores while
-        // keeping sibling pools strictly <= limit.
-        half_a: limit /% 2
-        half_b: if limit > half_a { limit - half_a } else { 1 }
-        threads_a: threads_mod.compiler_threads_capped(threads, half_a)
-        threads_b: threads_mod.compiler_threads_capped(threads, half_b)
-        ^aux_out: [EffectNodeAuxDiags]{}
-        sema_effect_nodes_wave1: #Task(.Group) {
-            check_task: #Task effect_check_nodes_task(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, calls.node_by_key, threads_a)!
-            aux_out.push(effect_run_node_aux_checks(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, any_pass, any_fn_constant, library_reach, nominals, threads_b))
+        // Writer, key-path and auxiliary checks share frozen inputs with
+        // node checks. Use the same single join as the stack-bounds path.
+        check_cap: if limit >= 4 { limit /% 4 } else { 1 }
+        check_threads: threads_mod.compiler_threads_capped(threads, check_cap)
+        wave_threads: threads_mod.compiler_threads_capped(threads, limit - check_cap)
+        sema_effect_nodes_group: #Task(.Group) {
+            check_task: #Task effect_check_nodes_task(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, calls.node_by_key, check_threads)!
+            wave: effect_node_wave_run(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, any_pass, any_fn_constant, library_reach, nominals, wave_threads)
             node_out_box.push(threads_mod.compiler_threads_joined(check_task))
+            wave_out_box.push(^^wave)
         }
-        ^aux_done: threads_mod.compiler_threads_taken(^aux_out)
-        ^kp_scan_box: [KeyPathScanOut]{}
-        sema_effect_nodes_wave2: #Task(.Group) {
-            writer_task: #Task effect_run_writer_checks(type_table, type_delta, modules, inputs, function_nodes, nodes, calls, threads_a)
-            kp_scan_box.push(effect_kp_scan_only(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, nominals, threads_b, function_nodes: function_nodes))
-            aux_done.writer = threads_mod.compiler_threads_joined(writer_task)
-        }
-        wave_out_box.push(EffectNodeWaveOut{aux: ^^aux_done, kp_scan: threads_mod.compiler_threads_taken(^kp_scan_box)})
     } else {
         frames_cap: limit /% 3
         check_cap: limit /% 4
@@ -19424,29 +19482,37 @@ priv effect_compute_scan_flags: fn(tree: foundation.Tree) -> Int {
         }
     }
     loop wn in tree.wide_nodes {
-        if wn == .CoreClosureCall(ck) {
-            if ck == .Spawn(_, _, _, _) { flags = flags | shared3.EFFECT_SCAN_SPAWN }
-        } else if wn == .Lambda(lambda) {
-            if lambda.capture_facts.escapes { flags = flags | shared3.EFFECT_SCAN_ESCAPING_LAMBDA }
-            if !lambda.capture_facts.escapes && (lambda.capture_facts.mutable.len() > 0 || lambda.capture_facts.guards.len() > 0) {
-                flags = flags | shared3.EFFECT_SCAN_LENT_LAMBDA
+        if wn == {
+            .CoreClosureCall(ck) -> {
+                if ck == .Spawn(_, _, _, _) { flags = flags | shared3.EFFECT_SCAN_SPAWN }
             }
-            if lambda.capture_facts.mutable.len() > 0 || lambda.capture_facts.confined.len() > 0 {
-                flags = flags | shared3.EFFECT_SCAN_TASK_LAMBDA
+            .Lambda(lambda) -> {
+                if lambda.capture_facts.escapes { flags = flags | shared3.EFFECT_SCAN_ESCAPING_LAMBDA }
+                if !lambda.capture_facts.escapes && (lambda.capture_facts.mutable.len() > 0 || lambda.capture_facts.guards.len() > 0) {
+                    flags = flags | shared3.EFFECT_SCAN_LENT_LAMBDA
+                }
+                if lambda.capture_facts.mutable.len() > 0 || lambda.capture_facts.confined.len() > 0 {
+                    flags = flags | shared3.EFFECT_SCAN_TASK_LAMBDA
+                }
             }
-        } else if wn == .MethodCall(_, method, _, _) {
-            if method.trait_owner != None { flags = flags | shared3.EFFECT_SCAN_TRAIT_METHOD_CALL }
-            if method.name == "set" || method.name == "modify" { flags = flags | EFFECT_SCAN_CHECK_MUTATION }
-        } else if wn == .OptMethodCall(_, method, _, _) {
-            if method.name == "set" || method.name == "modify" { flags = flags | EFFECT_SCAN_CHECK_MUTATION }
-        } else if wn == .BuiltinMethod(receiver, op, _) {
-            if (flags & EFFECT_SCAN_CHECK_MUTATION) == 0 && shared3.builtin_receiver_access(op) == foundation.PlaceAccess.Write && effect_place_has_field(tree, receiver) {
-                flags = flags | EFFECT_SCAN_CHECK_MUTATION
+            .MethodCall(_, method, _, _) -> {
+                if method.trait_owner != None { flags = flags | shared3.EFFECT_SCAN_TRAIT_METHOD_CALL }
+                if method.name == "set" || method.name == "modify" { flags = flags | EFFECT_SCAN_CHECK_MUTATION }
             }
-        } else if wn == .HandleMethod(receiver, op, _) {
-            if (flags & EFFECT_SCAN_CHECK_MUTATION) == 0 && shared3.handle_receiver_access(op) == foundation.PlaceAccess.Write && effect_place_has_field(tree, receiver) {
-                flags = flags | EFFECT_SCAN_CHECK_MUTATION
+            .OptMethodCall(_, method, _, _) -> {
+                if method.name == "set" || method.name == "modify" { flags = flags | EFFECT_SCAN_CHECK_MUTATION }
             }
+            .BuiltinMethod(receiver, op, _) -> {
+                if (flags & EFFECT_SCAN_CHECK_MUTATION) == 0 && shared3.builtin_receiver_access(op) == foundation.PlaceAccess.Write && effect_place_has_field(tree, receiver) {
+                    flags = flags | EFFECT_SCAN_CHECK_MUTATION
+                }
+            }
+            .HandleMethod(receiver, op, _) -> {
+                if (flags & EFFECT_SCAN_CHECK_MUTATION) == 0 && shared3.handle_receiver_access(op) == foundation.PlaceAccess.Write && effect_place_has_field(tree, receiver) {
+                    flags = flags | EFFECT_SCAN_CHECK_MUTATION
+                }
+            }
+            #CatchAll else -> {}
         }
     }
     loop ws in tree.wide_stmts {
@@ -19503,10 +19569,16 @@ priv effect_collect_filed_with_calls: fn(nodes: ^[shared3.EffectNode], node_inde
         pos: calls.positions[at]
         callee: module_facts[pos].callee ?? skip
         target_opt: if !types_mod.symbol_is_local(callee) { shared3.effect_node_index_symbol(facts.node_by_key, callee) } else { None }
-        key: if target_opt == .Val(target_idx) { facts.node_by_key.keys[target_idx].copy() } else { types_mod.symbol_key(facts.symbols, function.tree.symbols, callee) }
-        shared3.effect_node_add_edge(^nodes, node_index, key)
-        has_node: target_opt != None || shared3.effect_node_index(facts.node_by_key, key) != None
-        effect_record_declared_row(^nodes, node_index, module_facts[pos], key, has_node, ^diagnostics)
+        if target_opt == .Val(target_idx) {
+            // The node table owns the spelling. Only stored edges need a copy.
+            shared3.effect_node_add_edge(^nodes, node_index, facts.node_by_key.keys[target_idx])
+            effect_record_declared_row(^nodes, node_index, module_facts[pos], facts.node_by_key.keys[target_idx], true, ^diagnostics)
+        } else {
+            key: types_mod.symbol_key(facts.symbols, function.tree.symbols, callee)
+            shared3.effect_node_add_edge(^nodes, node_index, key)
+            has_node: shared3.effect_node_index(facts.node_by_key, key) != None
+            effect_record_declared_row(^nodes, node_index, module_facts[pos], key, has_node, ^diagnostics)
+        }
     }
 }
 
@@ -19890,10 +19962,6 @@ effect_tables_parallel_init: fn(type_table: foundation.Interner, type_delta: [fo
         known: effect_build_no_fn_field_names(type_table, type_delta, modules, registration_modules)
         return EffectTablesPre{node_by_key: ^^node_by_key, impls: ^^impls, known_no_fn_field_names: ^^known, bases: ^^bases, node_by_decl: ^^node_by_decl, columns: ^^columns}
     }
-    trait_cap: if limit >= 4 { limit /% 2 } else { 1 }
-    col_cap: if limit > trait_cap + 1 { limit - trait_cap - 1 } else { 1 }
-    trait_threads: threads_mod.compiler_threads_capped(threads, trait_cap)
-    col_threads: threads_mod.compiler_threads_capped(threads, col_cap)
     ^impls_box: [EffectTraitImpls]{}
     ^known_box: [names_mod.NameTable]{}
     ^key_box: [shared3.EffectNodeKeys]{}
@@ -19901,12 +19969,17 @@ effect_tables_parallel_init: fn(type_table: foundation.Interner, type_delta: [fo
     ^bases_out: [Int]{}
     ^decl_out: [Int]{}
     sema_effect_tables_pre: #Task(.Group) {
-        traits_task: #Task effect_trait_table(type_table, type_delta, modules, inputs, source_indices, symbols, table, trait_threads)
+        traits_task: #Task effect_trait_table(type_table, type_delta, modules, inputs, source_indices, symbols, table, threads)
         known_task: #Task effect_build_no_fn_field_names(type_table, type_delta, modules, registration_modules)
         node_by_key: shared3.effect_node_key_table_built(^^node_keys, node_symbols, ^^node_key_hashes)
-        bases_out = effect_function_bases(modules, inputs)
-        decl_out = effect_nodes_by_decl(node_by_key, node_decls, decl_count)
-        columns_box.push(effect_table_columns(nodes, node_by_key, col_threads))
+        // Declaration winners and columns read the same canonical keys.
+        // Join both readers before transferring the key table.
+        effect_table_readers: #Task(.Group) {
+            decl_task: #Task effect_nodes_by_decl(node_by_key, node_decls, decl_count)
+            bases_out = effect_function_bases(modules, inputs)
+            columns_box.push(effect_table_columns(nodes, node_by_key, threads))
+            decl_out = threads_mod.compiler_threads_joined(decl_task)
+        }
         key_box.push(^^node_by_key)
         impls_box.push(threads_mod.compiler_threads_joined(traits_task))
         known_box.push(threads_mod.compiler_threads_joined(known_task))
@@ -19937,6 +20010,20 @@ effect_resolve_tail: fn(type_table: foundation.Interner, type_delta: ^[foundatio
         callers: effect_callers(nodes, table, threads)
         reflections_out = effect_type_reflections(type_table, ^type_delta, nodes)
         return callers
+    }
+    // With no reflection reads there is no interner writer. Borrow the
+    // original delta and let the caller graph use the remaining lanes.
+    has_reads: loop node in nodes { if effect_node_type_reads(node) > 0 { break true } } ?? false
+    if !has_reads {
+        reflections_out = [shared3.TypeReflection]{}
+        lanes: threads_mod.compiler_threads_beside(threads, 1)
+        ^graph: [[Int]]{}
+        sema_effect_read_only_tail: #Task(.Group) {
+            graph_task: #Task effect_callers(nodes, table, lanes)
+            effect_check_expanding_instances(type_table, type_delta, nodes, inputs, ^diagnostics, polymorph_depth)
+            graph = threads_mod.compiler_threads_joined(graph_task)
+        }
+        return graph
     }
     delta_snap: if type_delta.len() == 0 { [foundation.InternerDelta]{} } else { type_delta.copy() }
     beside: threads_mod.compiler_threads_beside(threads, if limit >= 3 { 2 } else { 1 })
@@ -19996,10 +20083,12 @@ effect_table_columns: fn(nodes: [shared3.EffectNode], keys: shared3.EffectNodeKe
 }
 
 EffectCollectLayout: struct {
+    units: Int{0},
     rows: [[Int]]{[[Int]]{}},
     shared_inputs: [Int]{[Int]{}},
     storage_weights: [Int]{[Int]{}},
-    weights: [[Int]]{[[Int]]{}},
+    weights: [Int]{[Int]{}},
+    job_inputs: [Int]{[Int]{}},
     bytes: Int{0},
 }
 
@@ -20062,14 +20151,19 @@ priv effect_collect_layout: fn(modules: [shared3.GraphModuleResult], inputs: [sh
     effect_layout_workers(modules, inputs, calls, bounds, queue, workers, ^slots)
     ^out: EffectCollectLayout{}
     out.rows.try_reserve(inputs.len()) !! ()
-    out.weights.try_reserve(inputs.len()) !! ()
+    jobs: calls.function_bases[inputs.len()]
+    out.weights.try_reserve(jobs) !! ()
+    out.job_inputs.try_reserve(jobs) !! ()
+    out.storage_weights.try_reserve(inputs.len()) !! ()
     loop p in 0..<slots.len() {
         part: threads_mod.compiler_threads_slot_taken(replace(^slots[p], EffectCollectLayout?{None}))
         out.bytes += part.bytes
+        out.units += part.units
         out.rows.extend(^^part.rows)
         out.shared_inputs.extend(^^part.shared_inputs)
         out.storage_weights.extend(^^part.storage_weights)
         out.weights.extend(^^part.weights)
+        out.job_inputs.extend(^^part.job_inputs)
     }
     out
 }
@@ -20081,29 +20175,37 @@ priv effect_layout_range: fn(modules: [shared3.GraphModuleResult], inputs: [shar
     span: to - from
     if span > 0 {
         out.rows.try_reserve(span) !! ()
-        out.weights.try_reserve(span) !! ()
+        jobs: calls.function_bases[to] - calls.function_bases[from]
+        out.weights.try_reserve(jobs) !! ()
+        out.job_inputs.try_reserve(jobs) !! ()
+        out.storage_weights.try_reserve(span) !! ()
     }
     loop input_index in from..<to {
         mod_idx: inputs[input_index].module_index
         fn_count: modules[mod_idx].functions.len()
         ^rows: [Int]{}
-        ^weights: [Int]{}
         if fn_count > 0 {
             rows.try_reserve(fn_count) !! ()
-            weights.try_reserve(fn_count) !! ()
         }
         ^storage_weight: 1
         loop (index, function) in modules[mod_idx].functions {
             row: effect_function_row(calls, input_index, index)
             rows.push(row)
+            if row == calls.function_bases[input_index] + index { out.units += 1 }
             if row >= 0 { out.bytes += function.source_span.end - function.source_span.start }
             size: function.tree.nodes.len() + function.tree.stmts.len()
             storage_weight += size
-            weights.push(1 + size)
+            // Stand-ins still replay filed calls. Charge their source span
+            // only to collection, leaving storage's tree weights intact.
+            span_bytes: function.source_span.end - function.source_span.start
+            filed: if function.stand_in && size == 0 && span_bytes > 0 { span_bytes /% 64 } else { 0 }
+            // Build the flat job columns on the layout workers. Include
+            // the per-node base weight for the unique-key fast path.
+            out.weights.push(2 + size + filed)
+            out.job_inputs.push(input_index)
         }
         out.storage_weights.push(storage_weight)
         out.rows.push(^^rows)
-        out.weights.push(^^weights)
         loop site in modules[mod_idx].call_facts {
             if site.detail == .Val(detail) && detail.shared_lifetime != None {
                 out.shared_inputs.push(input_index)
@@ -20132,51 +20234,49 @@ EFFECT_COLLECT_PARTS_PER_THREAD: 8
 // into the node itself. Partition in node order, including rows without a
 // job, and hand off owned ranges heaviest first. The join concatenates in
 // original order and publishes reports by job, independent of claim order.
-effect_collect_threads: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, weights: [[Int]], work: Int, diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) Err! {
-    // One job per function with a node, in module and function order; a
-    // unit's jobs chain through `job_next` from `unit_first`.
-    ^job_input: [Int]{}
-    ^job_function: [Int]{}
-    ^job_next: [Int]{}
-    job_input.try_reserve(nodes.len()) !! ()
-    job_function.try_reserve(nodes.len()) !! ()
-    job_next.try_reserve(nodes.len()) !! ()
-    ^unit_first: [loop _ in 0..<nodes.len() { -1 }]
-    ^unit_last: [loop _ in 0..<nodes.len() { -1 }]
-    ^unit_weights: [loop _ in 0..<nodes.len() { 1 }]
-    ^units: 0
-    loop (input_position, rows) in function_nodes {
-        loop (function_index, node_index) in rows {
-            if node_index < 0 { skip }
-            job: job_input.len()
-            job_input.push(input_position)
-            job_function.push(function_index)
-            job_next.push(-1)
-            // Admit by source bytes, but balance the actual checked trees:
-            // generated functions can share a short marker span.
-            weight: weights[input_position][function_index]
-            if unit_first[node_index] < 0 {
-                unit_first[node_index] = job
-                units += 1
-            } else {
-                job_next[unit_last[node_index]] = job
-            }
-            unit_last[node_index] = job
-            unit_weights[node_index] = unit_weights[node_index] + weight
-        }
-    }
+effect_collect_threads: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, weights: ^^[Int], job_input: ^^[Int], work: Int, units: Int, diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) Err! {
     workers: threads_mod.compiler_threads_admit(threads, units, work, EFFECT_COLLECT_MIN_BYTES_PER_THREAD, 0, nodes.len() * EFFECT_NODE_BYTES)
     if workers <= 1 {
         loop (input_position, module_row) in inputs {
             effect_collect_module(type_table, ^type_delta, modules[module_row.module_index].functions, modules[module_row.module_index].call_facts, function_nodes[input_position], module_row, input_position, calls, true, ^nodes, ^diagnostics)
         }
+        loop index in 0..<nodes.len() {
+            if nodes[index].memory_call_rows.len() > 0 { nodes[index].memory_call_rows = [Int:Bool]{} }
+        }
         return
     }
+    // Unique keys use flat positions directly. Only missing or repeated
+    // keys need chains, prepended backwards to preserve source order.
+    ^unit_weights: [Int]{}
+    ^job_next: [Int]{}
+    ^unit_first: [Int]{}
+    if units == nodes.len() {
+        unit_weights = ^^weights
+    } else {
+        job_next = [loop _ in 0..<nodes.len() { -1 }]
+        unit_first = [loop _ in 0..<nodes.len() { -1 }]
+        unit_weights = [loop _ in 0..<nodes.len() { 1 }]
+        ^input_end: function_nodes.len()
+        loop input_end > 0 {
+            input_end -= 1
+            base: calls.function_bases[input_end]
+            ^position: function_nodes[input_end].len()
+            loop position > 0 {
+                position -= 1
+                node_index: function_nodes[input_end][position]
+                if node_index < 0 { skip }
+                job: base + position
+                job_next[job] = unit_first[node_index]
+                unit_first[node_index] = job
+                unit_weights[node_index] += weights[job] - 1
+            }
+        }
+    }
     ^count: workers * EFFECT_COLLECT_PARTS_PER_THREAD
-    if count > unit_first.len() { count = unit_first.len() }
+    if count > nodes.len() { count = nodes.len() }
     bounds: threads_mod.compiler_threads_partition(unit_weights, count)
     module_rows: [loop module_row in inputs { module_row.module_index }]
-    jobs: EffectCollectJobs{module_rows: ^^module_rows, job_input: ^^job_input, job_function: ^^job_function, job_next: ^^job_next, unit_first: ^^unit_first}
+    jobs: EffectCollectJobs{module_rows: ^^module_rows, job_input: ^^job_input, job_next: ^^job_next, unit_first: ^^unit_first}
     // Start collecting as soon as the first range leaves the coordinator.
     // Capacity covers every range, so feeding never depends on a worker running.
     { sender: feed, receiver: claims }: channel<EffectCollectedPart>(capacity: count)
@@ -20205,12 +20305,11 @@ priv effect_part_order: fn(weights: [Int], bounds: [Int]) -> [Int] {
 }
 
 // What every collecting thread reads beside the modules and call index:
-// each input module's row, each job's input module, function and next job;
+// each input module's row, each flat job's input module and next job;
 // each node's first job (or -1 for an unreferenced row).
 EffectCollectJobs: struct {
     module_rows: [Int],
     job_input: [Int],
-    job_function: [Int],
     job_next: [Int],
     unit_first: [Int],
 }
@@ -20267,21 +20366,26 @@ effect_collect_claimed: fn(type_table: foundation.Interner, modules: [shared3.Gr
     ^claimed: [EffectCollectedPart]{}
     loop {
         ^chunk: claims.receive() !! break
-        // The lead popped each range backwards. Restore source order in
-        // parallel, outside the queue guard, before indexing its jobs.
+        // Restore source order outside the queue guard before indexing jobs.
         chunk.rows.reverse()
         first: bounds[chunk.part]
         loop offset in 0..<chunk.rows.len() {
-            ^job: jobs.unit_first[first + offset]
+            ^job: if jobs.unit_first.len() == 0 { first + offset } else { jobs.unit_first[first + offset] }
             loop job >= 0 {
                 ^function_diagnostics: [foundation.Diagnostic]{}
                 input_position: jobs.job_input[job]
                 module_row_index: jobs.module_rows[input_position]
-                effect_collect_one(type_table, ^type_delta, ^chunk.rows, offset, modules[module_row_index].functions[jobs.job_function[job]], calls, modules[module_row_index].call_facts, input_position, true, ^function_diagnostics)
+                effect_collect_one(type_table, ^type_delta, ^chunk.rows, offset, modules[module_row_index].functions[job - calls.function_bases[input_position]], calls, modules[module_row_index].call_facts, input_position, true, ^function_diagnostics)
                 if function_diagnostics.len() > 0 {
                     chunk.reports.push(EffectCollectReport{job: job, diagnostics: ^^function_diagnostics})
                 }
+                if jobs.job_next.len() == 0 { break }
                 job = jobs.job_next[job]
+            }
+            // The dedup index is private to collection. Keep the ordered
+            // memory calls, but release their hash storage on this worker.
+            if chunk.rows[offset].memory_call_rows.len() > 0 {
+                chunk.rows[offset].memory_call_rows = [Int:Bool]{}
             }
             effect_resolve_owned_targets(^chunk.rows[offset], calls.node_by_key)
         }
@@ -21174,18 +21278,17 @@ priv effect_walk_visit_wide_fast: fn(type_table: foundation.Interner, type_delta
 
 effect_walk_visit: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller, tree: foundation.Tree, expression: Int) {
     row: body_mod.node_index(tree, expression)
-    if tree.nodes[row].kind == .Wide(slot) {
-        // Region walks still delegate local entry checks to the full visitor.
-        if tree.wide_nodes[slot] == .Local(_) && !(walk == .Region(_, _, _)) { return }
-        span: tree.nodes[row].span
-        if effect_walk_visit_wide_fast(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, expression, row, span, tree.wide_nodes[slot]) {
+    if tree.nodes[row].kind == {
+        .Wide(slot) -> {
+            // Region walks still delegate local entry checks to the full visitor.
+            if tree.wide_nodes[slot] == .Local(_) && !(walk == .Region(_, _, _)) { return }
+            span: tree.nodes[row].span
+            if effect_walk_visit_wide_fast(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, expression, row, span, tree.wide_nodes[slot]) {
+                return
+            }
+            effect_walk_visit_in(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, expression, body_mod.node_at(tree, row))
             return
         }
-        effect_walk_visit_in(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, expression, body_mod.node_at(tree, row))
-        return
-    }
-    // These leaves have neither child visits nor entry work in any walk.
-    if tree.nodes[row].kind == {
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .Uninit | .Absent | .NumberParam(_) | .TypePath(_) | .CopyPhase(_, _, _, _) -> return
         #CatchAll else -> {}
     }
@@ -26020,6 +26123,9 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     node_keys: replace(^owned_prepared.node_keys, [String]{})
     node_key_hashes: replace(^owned_prepared.node_key_hashes, [Int]{})
     pre_tables: effect_tables_parallel_init(type_table, type_delta, modules, registration_modules, inputs, source_indices, symbols, table, nodes, ^^node_keys, owned_prepared.node_symbols, ^^node_key_hashes, owned_prepared.node_decls, decls.rows.len(), threads)
+    // Only table construction needs these parallel preparation columns.
+    owned_prepared.node_symbols = [U32]{}
+    owned_prepared.node_decls = [Int]{}
     node_by_key: ^^pre_tables.node_by_key
     bases: ^^pre_tables.bases
     impls: ^^pre_tables.impls
@@ -26049,11 +26155,14 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     special_calls: replace(^columns.special_calls, [U8]{})
     ^calls: EffectCallIndex{modules: replace(^owned_prepared.calls, [EffectModuleCalls]{}), node_by_key: node_by_key, impls: impls, trait_caps: trait_caps.copy(), type_caps: type_caps, close_method_names: close_method_names, close_method_rows: close_method_rows, close_method_lists: close_method_lists, unsafe_rows: unsafe_rows, unsafe_name_texts: unsafe_name_texts, node_by_decl: node_by_decl, decl_symbols: decls.rows.symbol.copy(), node_modules: replace(^columns.modules, [names_mod.ModuleID]{}), function_bases: bases, published_rows: published_rows, published_texts: published_texts, known_no_fn_field_names: ^^known_no_fn_field_names, pass_field_filter_ready: true, special_calls: ^^special_calls, symbols: symbols}
     effect_trace_step(trace_sink, "sema.effects.tables", "sema.effects.collect")
-    layout: effect_collect_layout(modules, inputs, calls, threads)
-    function_nodes: ^^layout.rows
-    effect_collect_threads(type_table, ^type_delta, modules, inputs, function_nodes, ^nodes, calls, layout.weights, layout.bytes, ^diagnostics, threads)!
+    ^layout: effect_collect_layout(modules, inputs, calls, threads)
+    function_nodes: replace(^layout.rows, [[Int]]{})
+    effect_collect_threads(type_table, ^type_delta, modules, inputs, function_nodes, ^nodes, calls, ^^layout.weights, ^^layout.job_inputs, layout.bytes, layout.units, ^diagnostics, threads)!
     effect_trace_step(trace_sink, "sema.effects.collect", "sema.effects.resolve")
     effect_resolve_pass_through(type_table, ^type_delta, modules, inputs, function_nodes, ^nodes, calls, file_caps, threads: threads)
+    // Only the pass-through scan reads this nominal field filter.
+    calls.known_no_fn_field_names = names_mod.name_table_sized(4)
+    calls.pass_field_filter_ready = false
     effect_resolve_type_params(type_table, type_delta, ^nodes, calls, threads)
     effect_resolve_edges(^nodes, calls, threads)
     // Overlap `effect_check_expanding_instances` and parallel `effect_callers`
@@ -26110,7 +26219,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
         effect_publish_diagnostics(^diagnostics, inputs[module_index].source_segments, site_diagnostics)
     }
     secret_reach: replace(^reaches.secret, [Bool]{})
-    library_reach: replace(^reaches.library, EffectReach{reached: [[String]]{}, ancestry: library_mod.EffectAncestry{}, trait_tokens: names_mod.name_column_table()})
+    ^library_reach: replace(^reaches.library, EffectReach{reached: [[String]]{}, ancestry: library_mod.EffectAncestry{}, trait_tokens: names_mod.name_column_table()})
     effect_stamp_library_reached(^nodes, inputs, library_reach)
     dispatch_reach: replace(^reaches.dispatch, [Bool]{})
     ^any_dispatch: false
@@ -26144,26 +26253,38 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
         }
         if any_eval_answers && any_l0207 { break }
     }
-    need_legacy_solved: any_eval_answers || any_l0207
-    legacy_solved: if need_legacy_solved {
-        mat_lanes: threads_mod.compiler_threads_admit(threads, threads_mod.compiler_threads_limit(threads), nodes.len(), 512, 0, 0)
-        effect_materialize_solved(solved, mat_lanes)
-    } else {
-        [[String]]{}
-    }
     ^pure_nodes: [Int]{}
     ^pure_rows: [[String]]{}
     if any_dispatch {
         effect_prepare_dispatch_diagnostics(type_table, ^type_delta, modules, inputs, ^nodes, calls, solved.rows, solved_slot: solved.slot)
     }
     effect_trace_step(trace_sink, "sema.effects.solve", "sema.effects.nodes.parallel")
-    need_stack_bounds: effect_has_any_stack_bound(nodes, file_caps, calls.trait_caps, package_denials, organization_denials, package_policies, main_package, co_root_packages)
+    bound_workers: threads_mod.compiler_threads_admit(threads, nodes.len(), nodes.len(), 2048, 0, 0)
+    ^any_fn_constant: false
+    ^need_stack_bounds: false
+    if bound_workers > 1 {
+        sema_effect_node_inputs: #Task(.Group) {
+            constants: #Task effect_has_any_fn_constant(type_table, type_delta, modules, inputs)
+            need_stack_bounds = effect_stack_bound_scan_width(nodes, file_caps, calls.trait_caps, package_denials, organization_denials, package_policies, main_package, co_root_packages, bound_workers - 1)
+            any_fn_constant = threads_mod.compiler_threads_joined(constants)
+        }
+    } else {
+        need_stack_bounds = effect_has_any_stack_bound(nodes, file_caps, calls.trait_caps, package_denials, organization_denials, package_policies, main_package, co_root_packages)
+        any_fn_constant = effect_has_any_fn_constant(type_table, type_delta, modules, inputs)
+    }
     ^shared_nominals: effect_nominal_index_unbuilt()
-    early_bodies: effect_run_node_checks_parallel(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, any_pass_restrictions, secret_reach, library_reach, dispatch_reach, ^shared_nominals, threads, closed, need_stack_bounds, ^diagnostics, ^pure_nodes, ^pure_rows)!
+    early_bodies: effect_run_node_checks_parallel(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, any_pass_restrictions, secret_reach, library_reach, dispatch_reach, ^shared_nominals, threads, closed, need_stack_bounds, any_fn_constant, ^diagnostics, ^pure_nodes, ^pure_rows)!
+    library_reach = EffectReach{reached: [[String]]{}, ancestry: library_mod.EffectAncestry{}, trait_tokens: names_mod.name_column_table()}
     effect_trace_step(trace_sink, "sema.effects.nodes.parallel", "sema.effects.nodes.judge")
     // The debugger's probe answers take their verdicts from the solved rows.
-    if any_eval_answers { judge_effects(^modules, nodes, calls, legacy_solved) }
-    if any_l0207 { effect_check_wait_under_lock(type_table, type_delta, ^modules, inputs, calls, legacy_solved) }
+    // The probe and lock checks alone require dense rows. Materialize
+    // after worker buffers have gone and release before storage analysis.
+    if any_eval_answers || any_l0207 {
+        mat_lanes: threads_mod.compiler_threads_admit(threads, threads_mod.compiler_threads_limit(threads), nodes.len(), 512, 0, 0)
+        legacy_solved: effect_materialize_solved(solved, mat_lanes)
+        if any_eval_answers { judge_effects(^modules, nodes, calls, legacy_solved) }
+        if any_l0207 { effect_check_wait_under_lock(type_table, type_delta, ^modules, inputs, calls, legacy_solved) }
+    }
     effect_trace_step(trace_sink, "sema.effects.nodes.judge", "sema.effects.nodes.hooks")
     effect_check_compiler_hooks(type_table, type_delta, table, modules, inputs, nodes, calls, solved, ^diagnostics, threads: threads)
     effect_trace_step(trace_sink, "sema.effects.nodes.hooks", "sema.effects.nodes.storage")
@@ -26186,6 +26307,11 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
         input_paths = effect_storage_touches_wave(modules, inputs, function_nodes, layout.storage_weights, nodes, calls, callers, prep_functions, table, any_comptime_inputs, ^solved_touches, ^solved_unknown, ^diagnostics, threads)
         effect_trace_step(trace_sink, "sema.effects.nodes.storage_touches", "sema.effects.nodes.storage")
     }
+    // Storage is the last consumer of reverse edges. Free them before
+    // allocating stack, capability and stamping buffers.
+    callers = [[Int]]{}
+    shared_nominals = effect_nominal_index_unbuilt()
+    layout.storage_weights = [Int]{}
     // No function a runtime entry reaches may make a comptime input.
     if any_comptime_inputs {
         if input_paths.len() == 0 { input_paths.push(effect_input_paths(nodes, modules, inputs, prep_functions, calls.symbols, threads)) }
@@ -26199,6 +26325,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
             }
         }
     }
+    input_paths = [[[[Int]]]]{}
     // No function compile-time code reaches may call a foreign binding
     // outside Core.
     if any_bound_foreign {
@@ -26501,7 +26628,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     core_seal: if seal {
         effect_core_seal_rows(^^nodes, solved, table)
     } else {
-        effect_release_bag(EffectDropBag{nodes: ^^nodes, calls: ^^calls, callers: ^^callers, solved: ^^solved, solved_touches: ^^solved_touches, shared_nominals: ^^shared_nominals, provider_solved: ^^provider_solved, stack: ^^stack, library_reach: ^^library_reach, legacy_solved: ^^legacy_solved, frames: ^^frames, source_indices: ^^source_indices, old_effects: ^^old_effects_bag}, threads)
+        effect_release_bag(EffectDropBag{nodes: ^^nodes, calls: ^^calls, solved: ^^solved, solved_touches: ^^solved_touches, provider_solved: ^^provider_solved, stack: ^^stack, frames: ^^frames, source_indices: ^^source_indices, old_effects: ^^old_effects_bag}, threads)
         [Effects]{}
     }
     effect_trace_step(trace_sink, "sema.effects.pure", "")
@@ -26519,6 +26646,10 @@ priv effect_cap_has_stack_bound: fn(cap: foundation.ModuleCap) -> Bool {
 }
 
 priv effect_has_any_stack_bound: fn(nodes: [EffectNode], file_caps: [[EffectModuleCap]], trait_caps: [U32:EffectTypeCap], package_denials: [String], organization_denials: [String], package_policies: [RegistrationPackagePolicy], main_package: String, co_root_packages: [String]) -> Bool {
+    effect_stack_bound_scan_width(nodes, file_caps, trait_caps, package_denials, organization_denials, package_policies, main_package, co_root_packages, 1)
+}
+
+priv effect_stack_bound_scan_width: fn(nodes: [EffectNode], file_caps: [[EffectModuleCap]], trait_caps: [U32:EffectTypeCap], package_denials: [String], organization_denials: [String], package_policies: [RegistrationPackagePolicy], main_package: String, co_root_packages: [String], workers: Int) -> Bool {
     loop name in package_denials {
         if effect_stack_bound(name) != None { return true }
     }
@@ -26537,7 +26668,25 @@ priv effect_has_any_stack_bound: fn(nodes: [EffectNode], file_caps: [[EffectModu
             if effect_cap_has_stack_bound(cap.cap) { return true }
         }
     }
-    loop node in nodes {
+    effect_stack_bound_parts(nodes, trait_caps, workers, 0)
+}
+
+priv effect_stack_bound_parts: fn(nodes: [EffectNode], trait_caps: [U32:EffectTypeCap], workers: Int, part: Int) -> Bool {
+    start: part * nodes.len() /% workers
+    end: (part + 1) * nodes.len() /% workers
+    if part + 1 == workers { return effect_stack_bound_range(nodes, trait_caps, start, end) }
+    ^found: false
+    sema_effect_stack_bound_parts: #Task(.Group) {
+        head: #Task effect_stack_bound_range(nodes, trait_caps, start, end)
+        rest: effect_stack_bound_parts(nodes, trait_caps, workers, part + 1)
+        found = threads_mod.compiler_threads_joined(head) || rest
+    }
+    found
+}
+
+priv effect_stack_bound_range: fn(nodes: [EffectNode], trait_caps: [U32:EffectTypeCap], start: Int, end: Int) -> Bool {
+    loop row in start..<end {
+        node: nodes[row]
         if node.type_cap == .Val(cap) && effect_cap_has_stack_bound(cap.cap) { return true }
         if node.trait_symbol == .Val(trait_id) && trait_caps.len() > 0 {
             if trait_caps.get(trait_id.id) == .Val(found) && effect_cap_has_stack_bound(found.cap.cap) {
@@ -26757,14 +26906,10 @@ priv effect_check_expanding_instances_out: fn(type_table: foundation.Interner, t
 priv EffectDropBag: struct {
     nodes: [EffectNode],
     calls: EffectCallIndex,
-    callers: [[Int]],
     solved: EffectSolved,
     solved_touches: EffectSolvedTouches,
-    shared_nominals: EffectNominalIndex,
     provider_solved: [[String]],
     stack: StackWalk,
-    library_reach: EffectReach,
-    legacy_solved: [[String]],
     frames: StackFrames,
     source_indices: [EffectSourceIndex],
     old_effects: [foundation.TEffectFacts],

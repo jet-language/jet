@@ -86,7 +86,19 @@ edges3: fn(compiled: x64_module.IRX64Result) -> [[Int]] {
     count: compiled.functions.len()
     ^taken: [Int]{}
     ^seen: ([loop _ in 0..<count { false }])
-    loop f in compiled.program.functions {
+    // Retained Direct bodies may not have a FunctionAddress instruction.
+    // Include their address-taken rows and static dispatch tables too.
+    loop reloc in compiled.program.relocs {
+        target: reloc.target
+        if reloc.kind != .Function || target < 0 || target >= count || seen[target] { skip }
+        seen[target] = true
+        taken.push(target)
+    }
+    loop (id, f) in compiled.program.functions {
+        if id < count && f.address_taken && !seen[id] {
+            seen[id] = true
+            taken.push(id)
+        }
         loop at in 0..<f.op.len() {
             if f.op[at] != .FunctionAddress { skip }
             target: f.a[at]

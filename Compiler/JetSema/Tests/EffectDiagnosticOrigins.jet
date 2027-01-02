@@ -58,7 +58,7 @@ effect_origin_input: fn(module_index: Int, file: String) -> shared3.EffectModule
     caller.call_targets = [Int]{1}
     ^helper: effect_origin_node("worker.inspect", 1)
     helper.dispatches = [declarations_mod.TEffectSpan]{declarations_mod.TEffectSpan{name: "Shape.area", span: foundation.Span{start: 30, end: 34}}}
-    nodes: [shared3.EffectNode]{caller.copy(), helper.copy()}
+    ^nodes: [shared3.EffectNode]{caller.copy(), helper.copy()}
     // callers[i] lists the nodes that call node i.
     reach: checks.effect_dispatch_reach(nodes, [[Int]]{[Int]{}, [Int]{0}})
     if !reach[0] || !reach[1] { panic("dispatch reach lost the calling ceiling") }
@@ -79,7 +79,15 @@ effect_origin_input: fn(module_index: Int, file: String) -> shared3.EffectModule
     ^batch: [foundation.Diagnostic]{}
     ^pure_reached: [String]{}
     ^state_over: [String]{}
-    checks.effect_check_node(caller, [String]{"IO"}, false, Val(located), [String]{}, None, [checks.EffectInstanceNote]{}, ^pure_reached, ^state_over, ^batch)
+    // Both nodes reach IO. Use the solver's uncompressed row representation.
+    solved: checks.EffectSolved{
+        fast: false, bits: [Int]{}, slot: [Int]{0, 1},
+        rows: [[String]]{[String]{"IO"}, [String]{"IO"}},
+        ordered_masks: [Int]{}, ordered_names: [String]{},
+        non_outcome_mask: 0, shared_pure_mask: 0, deny_only_mask: 0,
+        exec_mask: 0, net_mask: 0,
+    }
+    ^_: checks.effect_check_node(nodes, solved, 0, nodes[0], solved.rows[solved.slot[0]], false, Val(located), [String]{}, None, [checks.EffectInstanceNote]{}, ^pure_reached, ^state_over, ^batch)
     ^all: [foundation.Diagnostic]{}
     shared3.effect_publish_diagnostics(^all, inputs[0].source_segments, batch)
     if all.len() != 1 || all[0].code != "E0743" || all[0].source_path != Val("worker.jet") {
@@ -102,7 +110,8 @@ effect_origin_input: fn(module_index: Int, file: String) -> shared3.EffectModule
     bounded.declared = [String]{"Net"}
     bounded.has_declared_row = true
     ^boundary: [foundation.Diagnostic]{}
-    checks.effect_check_node(bounded, [String]{"IO"}, false, None, [String]{}, None, [checks.EffectInstanceNote]{}, ^pure_reached, ^state_over, ^boundary)
+    nodes[1] = ^^bounded
+    ^_: checks.effect_check_node(nodes, solved, 1, nodes[1], solved.rows[solved.slot[1]], false, None, [String]{}, None, [checks.EffectInstanceNote]{}, ^pure_reached, ^state_over, ^boundary)
     inputs[1] = effect_origin_input(1, "worker.jet")
     ^boundary_all: [foundation.Diagnostic]{}
     shared3.effect_publish_diagnostics(^boundary_all, inputs[1].source_segments, boundary)

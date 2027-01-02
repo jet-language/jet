@@ -1,0 +1,115 @@
+use {
+    checked_mod: jet_foundation.checked_mod
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+}
+
+#Test("slice cursor stages agree with a scalar loop across terminals") {
+    xs: [Int]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+    ^expected: [Int]{}
+    ^taken: 0
+    ^sum: 0
+    ^digits: 0
+    loop x in xs {
+        doubled: x * 2
+        if doubled % 4 != 0 { skip }
+        taken += 1
+        if taken > 4 { break }
+        if taken == 1 { skip }
+        value: doubled + 1
+        expected.push(value)
+        sum += value
+        digits = digits * 100 + value
+    }
+    // SliceIter yields a one-item view. Read it before the next pull.
+    pipeline: fn() -> Iter<Int> {
+        xs.iter().map(fn(item: View<Int>) { item[0] * 2 }).filter(fn(n) { n % 4 == 0 }).take(4).skip(1).map(fn(n) { n + 1 })
+    }
+    assert_eq(pipeline().sum(), sum)
+    assert_eq(pipeline().len(), expected.len())
+    assert_eq(pipeline().fold(0, fn(acc, n) { acc * 100 + n }), digits)
+    assert(pipeline().any(fn(n) { n == 13 }))
+    assert(!pipeline().all(fn(n) { n < 17 }))
+    assert_eq(pipeline().find(fn(n) { n > 9 }), Val(expected[1]))
+    assert_eq(pipeline().collect(), expected)
+}
+
+#Test("identity range collectors preserve inclusive and exclusive endpoints") {
+    loop n in [Int]{0, 1, 2, 9, 32} {
+        ^sum: 0
+        ^expected: [Int]{}
+        loop i in 0..<n {
+            if i % 2 == 0 { sum += i * 3 }
+        }
+        loop i in 0..n { expected.push(i + 1) }
+        assert_eq([loop i in 0..<n { i }].lazy().filter(fn(i) { i % 2 == 0 }).map(fn(i) { i * 3 }).sum(), sum)
+        assert_eq([loop i in 0..n { i }].lazy().map(fn(i) { i + 1 }).collect(), expected)
+    }
+}
+
+#Test("nested flat maps zip in pull order and stop at the shorter input") {
+    xs: [Int]{1, 2, 3}
+    ys: [Int]{10, 20, 30, 40, 50}
+    ^expected: [Int]{}
+    loop x in xs {
+        loop y in [Int]{x, x + 1} {
+            loop z in [Int]{y, y * 2} {
+                at: expected.len()
+                if at < ys.len() { expected.push(z + ys[at]) }
+            }
+        }
+    }
+    actual: xs.lazy().flat_map(fn(x: Int) -> [Int] { [x, x + 1] }).flat_map(fn(y: Int) -> [Int] { [y, y * 2] }).zip_short(ys).map(fn(pair) { pair.a + pair.b }).collect()
+    assert_eq(actual, expected)
+}
+
+#Test("short circuit terminals stop producing owned strings at the match") {
+    words: fn() -> Iter<String> {
+        [1, 2, 3, 4].lazy().map(fn(n: Int) -> String {
+            assert(n <= 2)
+            "owned string long enough to require storage {n}"
+        })
+    }
+    target: "owned string long enough to require storage 2"
+    assert(words().any(fn(word) { word == target }))
+    assert(!words().all(fn(word) { word != target }))
+    assert_eq(words().find(fn(word) { word == target }) ?? "", target)
+}
+
+#Test("checked identity collectors enter the range pull without materializing the source list") {
+    p: shared3.program_standalone()
+    ^m: shared3.module_new()
+    m.stop_points = false
+    span: foundation.Span{start: 0, end: 1}
+    int: foundation.TYPE_ID_INT
+    list: shared3.type_make2(^m, p, foundation.TypeView.List{element: int})
+    loop exclusive in [Bool]{false, true} {
+        ^b: shared3.builder_new(shared3.function_new(^m, "range", "test:range", "", "fusion.jet", 1))
+        lo: shared3.node2(^m, p, ^b, int, foundation.NodeKind.IntLit{value: 0, width: None}, span)
+        hi: shared3.node2(^m, p, ^b, int, foundation.NodeKind.IntLit{value: 7, width: None}, span)
+        ^counter: foundation.user_local("i", span, int)
+        counter.symbol_id = Val(foundation.SymbolID{id: U32{1}})
+        ^out: checked_mod.generated_local("__jet_collect_0", span, list)
+        out.mutable = true
+        empty: shared3.node2(^m, p, ^b, list, foundation.NodeKind.List{values: [Int]{}, trait_coercion: foundation.type_none()}, span)
+        made: shared3.stmt_node(^b, foundation.StmtKind.Let{local: out.copy(), let_ty: foundation.TLetTy.Inferred, init: empty, span: span})
+        dest: shared3.node2(^m, p, ^b, list, foundation.NodeKind.Local{local: out.copy()}, span)
+        item: shared3.node2(^m, p, ^b, int, foundation.NodeKind.Local{local: counter.copy()}, span)
+        push: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.BuiltinMethod{receiver: dest, operation: foundation.TBuiltinOp.Push, args: [Int]{item}}, span)
+        emit: shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: push, span: span})
+        walk: shared3.stmt_node(^b, foundation.StmtKind.ForRange{label: None, local: ^^counter, start: lo, end: hi, step: None, exclusive: exclusive, body: [Int]{emit}, vectorization: None, span: span})
+        result: shared3.node2(^m, p, ^b, list, foundation.NodeKind.Local{local: ^^out}, span)
+        tail: shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: result, span: span})
+        source: shared3.node2(^m, p, ^b, list, foundation.NodeKind.InlineBlock{body: [Int]{made, walk, tail}}, span)
+        iter: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{int}})
+        receiver: shared3.node2(^m, p, ^b, iter, foundation.NodeKind.BuiltinMethod{receiver: source, operation: foundation.TBuiltinOp.ListLazy, args: [Int]{}}, span)
+        // A bare collect fuses only when the source is a recognized range.
+        // The output list grows inside the loop, so its runtime calls are expected.
+        fused: shared3.lazy_pull(^m, p, ^b, list, receiver, None, [Int]{}, span) ?? panic("range declined")
+        assert_eq(b.error, "")
+        assert(fused >= 0)
+        assert_eq(b.f.op.count(shared3.Op2.Loop), 1)
+        assert_eq(b.f.op.count(shared3.Op2.Le), if exclusive { 0 } else { 2 })
+        assert(!b.f.op.contains(shared3.Op2.CallIndirect))
+    }
+}

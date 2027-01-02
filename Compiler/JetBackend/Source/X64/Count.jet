@@ -92,7 +92,6 @@ x64_count_leaf: fn(stride: Int, exact: Bool) -> encoder.X64SimdLeaf {
     avx2_entry: code.bytes.len()
     encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx2, avx2_entry)
     if stride == 1 { x64_count_bytes_avx2(^code) } else { x64_count_words_avx2(^code) }
-    encoder.x64_vzeroupper(^code)
     avx2_done: encoder.x64_jmp_rel32(^code)
 
     // --- AVX-512 + POPCNT path ---
@@ -103,13 +102,18 @@ x64_count_leaf: fn(stride: Int, exact: Bool) -> encoder.X64SimdLeaf {
     avx512_short: encoder.x64_jcc_rel32(^code, encoder.X64Cond.L)
     encoder.x64_patch_rel32(^code.bytes, avx512_short, avx2_entry)
     if stride == 1 { x64_count_bytes_avx512(^code) } else { x64_count_words_avx512(^code) }
+    // Both vector paths leave the needle broadcast in register 7.
+    // A ZMM remainder can still contain one full YMM. Both paths can
+    // then consume an XMM without reading any byte beyond the run.
+    count_vector_tail(^code, stride, true)
+    encoder.x64_patch_rel32(^code.bytes, avx2_done, code.bytes.len())
+    count_vector_tail(^code, stride, false)
     encoder.x64_vzeroupper(^code)
 
     // --- Scalar tail (remaining elements, one at a time: r10 += (element == value)) ---
     tail: code.bytes.len()
     encoder.x64_patch_rel32(^code.bytes, short_to_tail, tail)
     encoder.x64_patch_rel32(^code.bytes, sse2_done, tail)
-    encoder.x64_patch_rel32(^code.bytes, avx2_done, tail)
     encoder.x64_test_rr(^code, encoder.X64_R9, encoder.X64_R9)
     to_finish: encoder.x64_jcc_rel32(^code, encoder.X64Cond.E)
     single: code.bytes.len()
@@ -137,6 +141,26 @@ x64_count_leaf: fn(stride: Int, exact: Bool) -> encoder.X64SimdLeaf {
     encoder.x64_patch_rel32(^code.bytes, to_end, end)
     loop site in declines { encoder.x64_patch_rel32(^code.bytes, site, end) }
     encoder.X64SimdLeaf{bytes: ^^code.bytes, simd_sites: [Int]{dispatch.simd_site, probe_simd_site}}
+}
+
+priv count_vector_tail: fn(code: ^encoder.X64Code, stride: Int, wide: Bool) {
+    bytes: if wide { 32 } else { 16 }
+    lanes: bytes /% stride
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R9, lanes)
+    short: encoder.x64_jcc_rel32(^code, encoder.X64Cond.L)
+    encoder.x64_vmovdqu_load(^code, wide, 0, encoder.X64_RDI, 0)
+    if stride == 1 {
+        encoder.x64_vex_rr(^code, 1, 1, wide, 0x74, 0, 0, 7)
+        encoder.x64_vpmovmskb(^code, wide, encoder.X64_RDX, 0)
+    } else {
+        encoder.x64_vex_rr(^code, 1, 2, wide, 0x29, 0, 0, 7)
+        encoder.x64_vmovmskpd(^code, wide, encoder.X64_RDX, 0)
+    }
+    encoder.x64_popcnt(^code, encoder.X64_RDX, encoder.X64_RDX)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_R10, encoder.X64_RDX)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDI, bytes)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_R9, lanes)
+    encoder.x64_patch_rel32(^code.bytes, short, code.bytes.len())
 }
 
 // How many words of a run lie in a band, as an asm leaf's body: the count
@@ -486,4 +510,66 @@ x64_count_words: fn(code: ^encoder.X64Code) {
     encoder.x64_patch_rel32(^code.bytes, again, body)
     encoder.x64_patch_rel32(^code.bytes, to_tail, code.bytes.len())
     encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_R9, 4)
+}
+
+// Each ABI for a byte equality exit. Return the first matching index,
+// or the start of the scalar tail. The original loop performs the actual
+// exit so its result, cleanup and callback order stay unchanged.
+x64_find_byte_leaf: fn() -> encoder.X64SimdLeaf {
+    ^code: encoder.x64_code()
+    ^leave: [Int]{}
+    encoder.x64_test_rr(^code, encoder.X64_RDI, encoder.X64_RDI)
+    leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.S))
+    encoder.x64_mov_rr(^code, encoder.X64_R9, encoder.X64_RSI)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_R9, encoder.X64_R9)
+    leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.O))
+    encoder.x64_mov_rr(^code, encoder.X64_R9, encoder.X64_RSI)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Sub, encoder.X64_R9, encoder.X64_RDI)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R9, 32)
+    leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.L))
+    dispatch: encoder.x64_simd_dispatch_head(^code)
+    leave.push(encoder.x64_jmp_rel32(^code))
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx2, code.bytes.len())
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx512, code.bytes.len())
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_RDX, encoder.X64_RDI)
+    encoder.x64_vmovq_to_xmm(^code, 1, encoder.X64_RCX)
+    encoder.x64_vpbroadcastb(^code, true, 1, 1)
+    body: code.bytes.len()
+    encoder.x64_vmovdqu_load(^code, true, 0, encoder.X64_RDX, 0)
+    encoder.x64_vex_rr(^code, 1, 1, true, 0x74, 0, 0, 1)
+    encoder.x64_vpmovmskb(^code, true, encoder.X64_RAX, 0)
+    encoder.x64_test_rr(^code, encoder.X64_RAX, encoder.X64_RAX)
+    hit: encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDI, 32)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDX, 32)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_R9, 32)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R9, 32)
+    again: encoder.x64_jcc_rel32(^code, encoder.X64Cond.GE)
+    encoder.x64_patch_rel32(^code.bytes, again, body)
+    tail: encoder.x64_jmp_rel32(^code)
+    encoder.x64_patch_rel32(^code.bytes, hit, code.bytes.len())
+    // TZCNT decodes as REP BSF on pre-BMI1 CPUs. The mask is nonzero
+    // and no following instruction consumes the flags.
+    code.bytes.extend([U8]{0xf3, 0x0f, 0xbc, 0xc0})
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_RDI, encoder.X64_RAX)
+    encoder.x64_patch_rel32(^code.bytes, tail, code.bytes.len())
+    encoder.x64_vzeroupper(^code)
+    loop site in leave { encoder.x64_patch_rel32(^code.bytes, site, code.bytes.len()) }
+    encoder.x64_mov_rr(^code, encoder.X64_RAX, encoder.X64_RDI)
+    done: encoder.x64_jmp_rel32(^code)
+    probe: encoder.x64_simd_dispatch_probe(^code, dispatch)
+    encoder.x64_patch_rel32(^code.bytes, done, code.bytes.len())
+    encoder.X64SimdLeaf{bytes: ^^code.bytes, simd_sites: [Int]{dispatch.simd_site, probe}}
+}
+
+#Test("byte search tests the mask before locating the first lane") {
+    leaf: x64_find_byte_leaf()
+    assert_eq(leaf.simd_sites.len(), 2)
+    ^mask: -1
+    ^first: -1
+    loop i in 0..<(leaf.bytes.len() - 4) {
+        if leaf.bytes[i] == 0xc4 && leaf.bytes[i + 1] == 0xe1 && leaf.bytes[i + 2] == 0x7d && leaf.bytes[i + 3] == 0xd7 && leaf.bytes[i + 4] == 0xc0 { mask = i }
+        if leaf.bytes[i] == 0xf3 && leaf.bytes[i + 1] == 0x0f && leaf.bytes[i + 2] == 0xbc && leaf.bytes[i + 3] == 0xc0 { first = i }
+    }
+    assert(mask >= 0 && first > mask + 5)
 }

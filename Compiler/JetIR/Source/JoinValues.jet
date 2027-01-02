@@ -3,7 +3,13 @@
 // kept body names and for what these share with another.
 use {
     final_bytes
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    sha256: jet_foundation.sha256
     shared3_mod: jet_sema.shared3
+    threads_mod: jet_foundation.threads
+    trace: jet_foundation.trace
+    walk: jet_sema.shared5
 }
 
 shared3: module {
@@ -15,51 +21,515 @@ JoinedValues: struct {
     default_number: [Int]{[Int]{}},
 }
 
-join_values: fn(m: ^Module, kept: [shared3_mod.CoreKept]) -> JoinedValues {
+// Prefix weights keep runs contiguous. Count actual run words and literal
+// children, so a long list does not cost the same as a missing default.
+priv encode_weights: fn(one: shared3_mod.CoreKept, body: walk.Body) -> [Int] {
+    ^weights: [Int]{0}
+    weights.try_reserve(one.values.ty.len() + 1) !! ()
+    ^total: 0
+    loop row in 0..<one.values.ty.len() {
+        node: one.values.node[row]
+        if row < one.values.constants && one.values.has_run[row] {
+            total += 1 + one.values.ran[row].len()
+        } else if node >= 0 {
+            total += 1
+            kind: body.node_kind[node]
+            if kind == walk.NODE_LIST || kind == walk.NODE_VALUE { total += Int{body.node_b[node]} }
+        }
+        weights.push(total)
+    }
+    weights
+}
+
+// Split a single large inline payload across its share of the workers.
+// A chunk has no addresses outside its slice. References, wide Int boxes,
+// and unsupported expressions retry through the ordinary dependency walk.
+priv FlatRun: struct {
+    row: Int,
+    item: U32,
+    step: Int,
+    start: Int,
+    ran: Bool,
+}
+
+priv flat_chunks: fn(one: shared3_mod.CoreKept, run: FlatRun, lo: Int, hi: Int, lanes: Int) -> [final_bytes.FinalValue] {
+    if lanes > 1 {
+        first: lanes /% 2
+        mid: lo + (hi - lo) * first /% lanes
+        ^left: [final_bytes.FinalValue]{}
+        ^right: [final_bytes.FinalValue]{}
+        flat_group: #Task(.Group) {
+            head: #Task flat_chunks(one, run, lo, mid, first)
+            right = flat_chunks(one, run, mid, hi, lanes - first)
+            left = threads_mod.compiler_threads_joined(head)
+        }
+        if left.is_empty() || right.is_empty() { return [final_bytes.FinalValue]{} }
+        left.extend(^^right)
+        return left
+    }
+    ^part: feed.Written{defaults: one.values.constants, why: feed.WRITTEN_DONE}
+    part.v.bytes.try_reserve((hi - lo) * run.step) !! ()
+    if run.ran {
+        loop k in lo..<hi {
+            number: one.values.ran[run.row][k]
+            if !feed.in_reach(run.item, number) { return [final_bytes.FinalValue]{} }
+            if run.item == walk.TYPE_INT && (number < -final_bytes.INT_COUNT || number >= final_bytes.INT_COUNT) { return [final_bytes.FinalValue]{} }
+            loop byte in 0..<run.step { part.v.bytes.push(U8{(number >> (byte * 8)) & 255}) }
+        }
+        return [final_bytes.FinalValue]{^^part.v}
+    }
+    flat_literal(one.values.body[0], one.values.program[0], one.values.trees[one.values.tree[run.row]], one.names, one.values.ty.len(), run, lo, hi, ^^part)
+}
+
+// Borrow the checked tables once per chunk. A record can use the normal
+// writer when all its storage fits inside the list's inline item area.
+priv flat_literal: fn(body: walk.Body, program: walk.Program, tables: foundation.ASTTables, names: [String], rows: Int, run: FlatRun, lo: Int, hi: Int, incoming: ^^feed.Written) -> [final_bytes.FinalValue] {
+    ^part: ^^incoming
+    ^local: feed.feed_new()
+    record: program.type_kind[Int{run.item}] == walk.KIND_STRUCT
+    if record || run.item == walk.TYPE_STRING {
+        part.state = [loop _ in 0..<rows { feed.WRITTEN_OPEN }]
+    }
+    if record {
+        size: (hi - lo) * run.step
+        _: final_bytes.room(^part.v, 1, size)
+        loop k in lo..<hi {
+            child: Int{body.list[run.start + k]}
+            if !feed.value_put(^part, ^local, body, program, names, tables, child, run.item, (k - lo) * run.step) { return [final_bytes.FinalValue]{} }
+            if part.v.bytes.len() != size || part.v.fix_at.len() != 0 { return [final_bytes.FinalValue]{} }
+        }
+        return [final_bytes.FinalValue]{^^part.v}
+    }
+    if run.item == walk.TYPE_STRING {
+        loop k in lo..<hi {
+            child: Int{body.list[run.start + k]}
+            if body.node_kind[child] != walk.NODE_TEXT { return [final_bytes.FinalValue]{} }
+            at: final_bytes.room(^part.v, 1, run.step)
+            start: part.v.texts.len()
+            if !feed.text_of(^part, local, body, program, names, tables, child) { return [final_bytes.FinalValue]{} }
+            final_bytes.text_done(^part.v, at, start)
+        }
+        return [final_bytes.FinalValue]{^^part.v}
+    }
+    loop k in lo..<hi {
+        child: Int{body.list[run.start + k]}
+        // Only composed expressions can visit a named row. Plain
+        // numeric and character tokens need no dependency directory.
+        kind: body.node_kind[child]
+        if kind != walk.NODE_LITERAL && kind != walk.NODE_CHAR && part.state.len() == 0 {
+            part.state = [loop _ in 0..<rows { feed.WRITTEN_OPEN }]
+        }
+        number: feed.number_at(^part, local, body, program, tables, child) ?? return [final_bytes.FinalValue]{}
+        if run.item == walk.TYPE_INT && (number < -final_bytes.INT_COUNT || number >= final_bytes.INT_COUNT) { return [final_bytes.FinalValue]{} }
+        loop byte in 0..<run.step { part.v.bytes.push(U8{(number >> (byte * 8)) & 255}) }
+    }
+    [final_bytes.FinalValue]{^^part.v}
+}
+
+priv flat_list: fn(one: shared3_mod.CoreKept, body: walk.Body, program: walk.Program, row: Int, lanes: Int, o: ^feed.Written, f: ^feed.Feed) -> Bool {
+    ty: one.values.ty[row]
+    if Int{ty} >= program.type_kind.len() || program.type_kind[Int{ty}] != walk.KIND_LIST { return false }
+    item: program.type_row[Int{ty}]
+    ran: row < one.values.constants && one.values.has_run[row]
+    if Int{item} >= program.type_kind.len() || (!feed.simple(item) && (ran || (item != walk.TYPE_STRING && program.type_kind[Int{item}] != walk.KIND_STRUCT))) { return false }
+    ^start: 0
+    ^count: 0
+    if ran { count = one.values.ran[row].len() } else {
+        node: one.values.node[row]
+        if node < 0 || body.node_kind[node] != walk.NODE_LIST { return false }
+        start = Int{body.node_a[node]}
+        count = Int{body.node_b[node]}
+    }
+    if count < 4096 || !feed.lay(^f.lay, program, ty) || !feed.lay(^f.lay, program, item) { return false }
+    step: feed.stride(f.lay, item)
+    run: FlatRun{row: row, item: item, step: step, start: start, ran: ran}
+    limit: count /% 2048
+    ^chunks: flat_chunks(one, run, 0, count, if lanes < limit { lanes } else { limit })
+    if chunks.is_empty() { return false }
+    o.v.bytes.try_reserve(count * step + 32) !! ()
+    at: final_bytes.room(^o.v, 16, f.lay.size[Int{ty}])
+    items: final_bytes.room(^o.v, 8, 0)
+    o.at[row] = at
+    o.fix[row] = o.v.fix_at.len()
+    o.text[row] = o.v.text_at.len()
+    final_bytes.word_put(^o.v.bytes, at, count)
+    final_bytes.point(^o.v, at + 16, items)
+    chunks.reverse()
+    loop chunks.len() > 0 {
+        chunk: chunks.pop() ?? break
+        base: o.v.bytes.len()
+        text_base: o.v.texts.len()
+        loop k in 0..<chunk.text_at.len() {
+            o.v.text_at.push(base + chunk.text_at[k])
+            o.v.text_start.push(text_base + chunk.text_start[k])
+            o.v.text_end.push(text_base + chunk.text_end[k])
+        }
+        o.v.bytes.extend(^^chunk.bytes)
+        o.v.texts.extend(^^chunk.texts)
+    }
+    o.order.push(row)
+    o.end[row] = o.v.bytes.len()
+    o.fix_end[row] = o.v.fix_at.len()
+    o.text_end[row] = o.v.text_at.len()
+    o.state[row] = feed.WRITTEN_DONE
+    true
+}
+
+// Each lane owns a complete row directory so a reference outside its
+// interval yields WRITTEN_WAITS. Only finished rows cross the join.
+// The ordinary dependency walk then resolves forward and cross-lane edges.
+priv encode_roots: fn(one: shared3_mod.CoreKept, weights: [Int], start: Int, end: Int, lanes: Int) -> [feed.Written] {
+    work: weights[end] - weights[start]
+    if work == 0 { return [feed.Written]{} }
+    if lanes > 1 && work > 1 && end - start > 1 {
+        target: weights[start] + work /% 2
+        ^mid: start + 1
+        ^high: end - 1
+        loop mid < high {
+            probe: mid + (high - mid) /% 2
+            if weights[probe] < target { mid = probe + 1 } else { high = probe }
+        }
+        if mid > start + 1 && weights[mid] - target > target - weights[mid - 1] { mid -= 1 }
+        // Allocate by the actual split, including a row larger than half
+        // the input. Empty prefixes and suffixes cost no worker.
+        if weights[mid] == weights[start] { return encode_roots(one, weights, mid, end, lanes) }
+        if weights[mid] == weights[end] { return encode_roots(one, weights, start, mid, lanes) }
+        share: ((weights[mid] - weights[start]) * lanes + work /% 2) /% work
+        first: if share < 1 { 1 } else if share >= lanes { lanes - 1 } else { share }
+        ^left: [feed.Written]{}
+        ^right: [feed.Written]{}
+        encode_group: #Task(.Group) {
+            head: #Task encode_roots(one, weights, start, mid, first)
+            right = encode_roots(one, weights, mid, end, lanes - first)
+            left = threads_mod.compiler_threads_joined(head)
+        }
+        left.extend(^^right)
+        return left
+    }
+    count: one.values.constants
+    // Allocate each dense directory once. Only completed rows need
+    // offsets. A cross-lane dependency reads state and stops at OPEN
+    // before reading offsets, so their columns end at the lane boundary.
+    rows: one.values.ty.len()
+    ^part: feed.Written{
+        defaults: count,
+        state: [loop _ in 0..<rows { feed.WRITTEN_OPEN }],
+        at: [loop _ in 0..<end { 0 }],
+        end: [loop _ in 0..<end { 0 }],
+        fix: [loop _ in 0..<end { 0 }],
+        fix_end: [loop _ in 0..<end { 0 }],
+        text: [loop _ in 0..<end { 0 }],
+        text_end: [loop _ in 0..<end { 0 }],
+    }
+    part.order.try_reserve(end - start) !! ()
+    ^local: feed.feed_new()
+    loop row in start..<end {
+        if lanes > 1 && weights[row + 1] - weights[row] >= 4096 && flat_list(one, one.values.body[0], one.values.program[0], row, lanes, ^part, ^local) { skip }
+        ty: one.values.ty[row]
+        if row < count && one.values.has_run[row] {
+            feed.numbers_write(^part, ^local, one.values.program[0], row, ty, one.values.ran[row])
+        }
+        node: one.values.node[row]
+        if node < 0 || part.state[row] == feed.WRITTEN_DONE { skip }
+        _: feed.constant_write(^part, ^local, one.values.body[0], one.values.program[0], one.names, one.values.trees[one.values.tree[row]], row, node, ty)
+    }
+    [feed.Written]{^^part}
+}
+
+// Keep each lane's relative addresses intact. The base is a multiple
+// of every local alignment, including the 16-byte box header. Adding it
+// to a tagged fixup preserves the large-Int tag.
+priv rebase_encoded: fn(incoming: ^^feed.Written, base: Int, text_base: Int) -> feed.Written {
+    ^part: ^^incoming
+    if base != 0 {
+        loop k in 0..<part.v.fix_at.len() {
+            part.v.fix_at[k] += base
+            part.v.fix_to[k] += base
+        }
+        loop k in 0..<part.v.text_at.len() { part.v.text_at[k] += base }
+    }
+    if text_base != 0 {
+        loop k in 0..<part.v.text_start.len() {
+            part.v.text_start[k] += text_base
+            part.v.text_end[k] += text_base
+        }
+    }
+    part
+}
+
+// Prefixes are known before launching tasks. Drain the last lane first
+// and commit on unwind so every row sees exactly the original order.
+priv merge_encoded: fn(out: ^feed.Written, parts: ^[feed.Written], bases: [Int], text_bases: [Int]) {
+    part: parts.pop() ?? return
+    index: parts.len()
+    base: bases[index]
+    text_base: text_bases[index]
+    if index > 0 && part.v.fix_at.len() + part.v.text_at.len() >= 512 {
+        rebase_group: #Task(.Group) {
+            lane: #Task ^^part { rebase_encoded(^^part, base, text_base) }
+            merge_encoded(^out, ^parts, bases, text_bases)
+            append_encoded(^out, threads_mod.compiler_threads_joined(lane))
+        }
+    } else {
+        if index > 0 { merge_encoded(^out, ^parts, bases, text_bases) }
+        append_encoded(^out, rebase_encoded(^^part, base, text_base))
+    }
+}
+
+priv append_encoded: fn(out: ^feed.Written, incoming: ^^feed.Written) {
+    part: ^^incoming
+    if part.order.len() == 0 { return }
+    base: final_bytes.room(^out.v, 16, 0)
+    fixes: out.v.fix_at.len()
+    texts: out.v.text_at.len()
+    loop row in part.order {
+        out.state[row] = feed.WRITTEN_DONE
+        out.at[row] = base + part.at[row]
+        out.end[row] = base + part.end[row]
+        out.fix[row] = fixes + part.fix[row]
+        out.fix_end[row] = fixes + part.fix_end[row]
+        out.text[row] = texts + part.text[row]
+        out.text_end[row] = texts + part.text_end[row]
+        out.order.push(row)
+    }
+    out.v.fix_at.extend(^^part.v.fix_at)
+    out.v.fix_to.extend(^^part.v.fix_to)
+    out.v.text_at.extend(^^part.v.text_at)
+    out.v.text_start.extend(^^part.v.text_start)
+    out.v.text_end.extend(^^part.v.text_end)
+    out.v.bytes.extend(^^part.v.bytes)
+    out.v.texts.extend(^^part.v.texts)
+}
+
+// The packet borrows no compiler state. Its row IDs belong to kept[0]
+// and must be committed against that same checked input.
+PreEncodedValues: struct {
+    written: feed.Written,
+    keys: [String],
+}
+
+join_values_preencode: fn(kept: [shared3_mod.CoreKept], threads: threads_mod.CompilerThreads) -> [PreEncodedValues] {
+    if kept.is_empty() || kept[0].values.ty.is_empty() { return [PreEncodedValues]{} }
+    if kept[0].values.body.is_empty() || kept[0].values.program.is_empty() { return [PreEncodedValues]{} }
+    count: kept[0].values.constants
+    if count < 0 || count > kept[0].values.ty.len() || count > kept[0].constant.len() { return [PreEncodedValues]{} }
+    [PreEncodedValues]{encode_values(kept, threads, None)}
+}
+
+priv encode_values: fn(kept: [shared3_mod.CoreKept], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) -> PreEncodedValues {
+    count: kept[0].values.constants
+    fields: kept[0].values.ty.len() - count
+    if trace_sink == .Val(sink) { sink.begin("ir.x64.join_encode", "", -1, -1) }
+    ^f: feed.feed_new()
+    ^o: feed.written_new(count, fields)
+    total: count + fields
+    weights: encode_weights(kept[0], kept[0].values.body[0])
+    lanes: threads_mod.compiler_threads_admit(threads, total + weights[total] /% 1024, weights[total], 32, total * 56, 0)
+    if trace_sink == .Val(sink) { sink.progress("counters.ir.x64.encode_lanes", lanes, total) }
+    if lanes > 1 {
+        if trace_sink == .Val(sink) { sink.begin("ir.x64.encode_roots", "", -1, -1) }
+        ^parts: encode_roots(kept[0], weights, 0, total, lanes)
+        if trace_sink == .Val(sink) {
+            sink.end("ir.x64.encode_roots", parts.len())
+            sink.begin("ir.x64.encode_merge", "", -1, -1)
+        }
+        ^bytes: 0
+        ^texts: 0
+        ^fixes: 0
+        ^refs: 0
+        ^bases: [Int]{}
+        ^text_bases: [Int]{}
+        loop part in parts {
+            if part.order.len() > 0 { bytes = ((bytes + 15) >> 4) << 4 }
+            bases.push(bytes)
+            text_bases.push(texts)
+            bytes += part.v.bytes.len()
+            texts += part.v.texts.len()
+            fixes += part.v.fix_at.len()
+            refs += part.v.text_at.len()
+        }
+        o.v.bytes.try_reserve(bytes) !! ()
+        o.v.texts.try_reserve(texts) !! ()
+        o.v.fix_at.try_reserve(fixes) !! ()
+        o.v.fix_to.try_reserve(fixes) !! ()
+        o.v.text_at.try_reserve(refs) !! ()
+        o.v.text_start.try_reserve(refs) !! ()
+        o.v.text_end.try_reserve(refs) !! ()
+        o.order.try_reserve(total) !! ()
+        merge_encoded(^o, ^parts, bases, text_bases)
+        if trace_sink == .Val(sink) { sink.end("ir.x64.encode_merge", o.order.len()) }
+        // Dependency reads through number_in need the parent layout cache.
+        loop row in o.order { ^_: feed.lay(^f.lay, kept[0].values.program[0], kept[0].values.ty[row]) }
+    } else {
+        loop row in 0..<count { if kept[0].values.has_run[row] { feed.numbers_write(^o, ^f, kept[0].values.program[0], row, kept[0].values.ty[row], kept[0].values.ran[row]) } }
+    }
+    if trace_sink == .Val(sink) { sink.begin("ir.x64.encode_dependencies", "", -1, -1) }
+    feed.values_write(^o, ^f, kept[0].values.body[0], kept[0].values.program[0], kept[0].names, kept[0].values.trees, feed.Values{ty: kept[0].values.ty.copy(), node: kept[0].values.node.copy(), tree: kept[0].values.tree.copy()})
+    if trace_sink == .Val(sink) {
+        sink.end("ir.x64.encode_dependencies", o.order.len())
+        sink.end("ir.x64.join_encode", o.v.bytes.len())
+        sink.begin("ir.x64.join_text_keys", "", -1, -1)
+    }
+    // Written is one dependency graph. Hash independent text payloads in
+    // parallel, then assign data IDs in the original depth-first order.
+    keys: joined_text_keys(o, 0, o.v.text_at.len(), threads_mod.compiler_threads_limit(threads))
+    if trace_sink == .Val(sink) {
+        sink.end("ir.x64.join_text_keys", keys.len())
+    }
+    PreEncodedValues{written: ^^o, keys: ^^keys}
+}
+
+join_values: fn(m: ^Module, kept: [shared3_mod.CoreKept], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, pre_encoded: [PreEncodedValues]{[PreEncodedValues]{}}) -> JoinedValues {
     ^out: JoinedValues{}
     if kept.len() == 0 { return out }
     out.data = [loop _ in kept[0].constant { -1 }]
     if kept[0].values.body.len() == 0 || kept[0].values.program.len() == 0 { return out }
-    program: kept[0].values.program[0]
     count: kept[0].values.constants
     if count < 0 || count > kept[0].values.ty.len() || count > out.data.len() { return out }
-    fields: kept[0].values.ty.len() - count
-    ^f: feed.feed_new()
-    ^o: feed.written_new(count, fields)
-    loop row in 0..<count { if kept[0].values.has_run[row] { feed.numbers_write(^o, ^f, program, row, kept[0].values.ty[row], kept[0].values.ran[row]) } }
-    feed.values_write(^o, ^f, kept[0].values.body[0], program, kept[0].names, kept[0].values.trees, feed.Values{ty: kept[0].values.ty.copy(), node: kept[0].values.node.copy(), tree: kept[0].values.tree.copy()})
+    if !pre_encoded.is_empty() {
+        return commit_values(^m, kept[0], pre_encoded[0], threads, trace_sink, ^^out)
+    }
+    packet: encode_values(kept, threads, trace_sink)
+    commit_values(^m, kept[0], packet, threads, trace_sink, ^^out)
+}
+
+priv commit_values: fn(m: ^Module, one: shared3_mod.CoreKept, packet: PreEncodedValues, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, incoming: ^^JoinedValues) -> JoinedValues {
+    ^out: ^^incoming
+    count: one.values.constants
+    fields: one.values.ty.len() - count
+    lanes: threads_mod.compiler_threads_limit(threads)
+    if trace_sink == .Val(sink) { sink.begin("ir.x64.join_commit", "", -1, -1) }
     // A default's own row is data only where a constant shares its list.
+    rows_hint: count + packet.keys.len()
+    m.data_bytes.try_reserve(packet.written.v.bytes.len() + packet.written.v.texts.len()) !! ()
+    m.data_start.try_reserve(rows_hint) !! ()
+    m.data_len.try_reserve(rows_hint) !! ()
+    m.reloc_start.try_reserve(rows_hint) !! ()
+    m.reloc_count.try_reserve(rows_hint) !! ()
+    m.relocs.try_reserve(packet.written.v.fix_at.len() + packet.keys.len()) !! ()
+    m.data_rows.try_reserve(packet.keys.len()) !! ()
     ^rows: [loop _ in 0..<count + fields { -1 }]
-    loop row in 0..<count { constant_data(^m, o, ^rows, row) }
+    result: join_commit_rows(^m, packet.written, one, packet.keys, ^rows, fields, lanes)
+    out.default_kind = ^^result.default_kind
+    out.default_number = ^^result.default_number
     loop row in 0..<count { out.data[row] = rows[row] }
-    loop field in 0..<fields {
-        default: feed.default_of(o, f, program, count + field, kept[0].values.ty[count + field])
+    if trace_sink == .Val(sink) { sink.end("ir.x64.join_commit", count) }
+    out
+}
+
+// Borrow the completed graph across both readers. Only the depth-first
+// traversal assigns module data IDs.
+priv join_commit_rows: fn(m: ^Module, o: feed.Written, one: shared3_mod.CoreKept, keys: [String], rows: ^[Int], fields: Int, lanes: Int) -> JoinedValues {
+    if lanes <= 1 || fields < 512 {
+        loop row in 0..<one.values.constants { constant_data(^m, o, keys, ^rows, row) }
+        return joined_defaults(o, one, fields)
+    }
+    ^results: [JoinedValues]{}
+    commit_group: #Task(.Group) {
+        defaults: #Task join_default_range(o, one, 0, fields, lanes - 1)
+        loop row in 0..<one.values.constants { constant_data(^m, o, keys, ^rows, row) }
+        results.push(threads_mod.compiler_threads_joined(defaults))
+    }
+    threads_mod.compiler_threads_taken(^results)
+}
+
+priv joined_defaults: fn(o: feed.Written, one: shared3_mod.CoreKept, fields: Int) -> JoinedValues {
+    join_default_range(o, one, 0, fields, 1)
+}
+
+priv join_default_range: fn(o: feed.Written, one: shared3_mod.CoreKept, start: Int, end: Int, workers: Int) -> JoinedValues {
+    fields: end - start
+    ^out: JoinedValues{}
+    if workers > 1 && fields >= 1024 {
+        first: workers /% 2
+        mid: start + fields * first /% workers
+        default_group: #Task(.Group) {
+            head: #Task join_default_range(o, one, start, mid, first)
+            tail: join_default_range(o, one, mid, end, workers - first)
+            out = threads_mod.compiler_threads_joined(head)
+            out.default_kind.extend(^^tail.default_kind)
+            out.default_number.extend(^^tail.default_number)
+        }
+        return out
+    }
+    ^f: feed.feed_new()
+    out.default_kind.try_reserve(fields) !! ()
+    out.default_number.try_reserve(fields) !! ()
+    loop field in start..<end {
+        row: one.values.constants + field
+        if o.state[row] == feed.WRITTEN_DONE { ^_: feed.lay(^f.lay, one.values.program[0], one.values.ty[row]) }
+        default: feed.default_of(o, f, one.values.program[0], row, one.values.ty[row])
         out.default_kind.push(default.kind)
         out.default_number.push(default.number)
     }
     out
 }
 
+priv joined_text_keys: fn(o: feed.Written, start: Int, end: Int, workers: Int) -> [String] {
+    count: end - start
+    ^left: [String]{}
+    if workers <= 1 || count <= 64 {
+        left.try_reserve(count) !! ()
+        loop k in start..<end {
+            bytes: o.v.texts[o.v.text_start[k]..<o.v.text_end[k]]
+            left.push("bytes:{bytes.len()}:{sha256.hex_bytes(sha256.bytes2(bytes))}")
+        }
+        return left
+    }
+    first: workers /% 2
+    mid: start + count * first /% workers
+    ^right: [String]{}
+    joined_keys: #Task(.Group) {
+        head: #Task joined_text_keys(o, start, mid, first)
+        right = joined_text_keys(o, mid, end, workers - first)
+        left = threads_mod.compiler_threads_joined(head)
+    }
+    left.extend(^^right)
+    left
+}
+
+// Same row layout as data_add. Copy the encoded byte interval in bulk.
+priv join_data_range: fn(m: ^Module, bytes: [U8], start: Int, end: Int) -> Int {
+    id: m.data_start.len()
+    m.data_start.push(m.data_bytes.len())
+    m.data_len.push(end - start)
+    if end > start { m.data_bytes.extend(bytes[start..<end]) }
+    m.reloc_start.push(-1)
+    m.reloc_count.push(0)
+    id
+}
+
 // Fills `rows[c]`, the data row of value `c`, for `c` and all it points at.
-constant_data: fn(m: ^Module, o: feed.Written, rows: ^[Int], c: Int) {
+constant_data: fn(m: ^Module, o: feed.Written, keys: [String], rows: ^[Int], c: Int) {
     if rows[c] >= 0 || o.state[c] != feed.WRITTEN_DONE { return }
     at: o.at[c]
-    row: data_add(^m, o.v.bytes[at..<o.end[c]])
+    row: join_data_range(^m, o.v.bytes, at, o.end[c])
     rows[c] = row
+    // Nested objects finish before their parent. Keep only those fixes
+    // pending. Text rows cannot recurse and append directly after them.
     ^relocs: [DataReloc]{}
+    if o.fix_end[c] > o.fix[c] { relocs.try_reserve(o.fix_end[c] - o.fix[c]) !! () }
     loop k in o.fix[c]..<o.fix_end[c] {
         // a large Int's address carries its tag
         tag: if o.v.fix_to[k] >= final_bytes.INT_COUNT { final_bytes.INT_COUNT } else { 0 }
         place: o.v.fix_to[k] - tag
         of: feed.constant_of(o, place)
-        constant_data(^m, o, ^rows, of)
+        constant_data(^m, o, keys, ^rows, of)
         relocs.push(DataReloc{offset: o.v.fix_at[k] - at, target: rows[of], addend: place - o.at[of] + tag})
     }
+    m.reloc_start[row] = m.relocs.len()
+    m.reloc_count[row] = relocs.len() + o.text_end[c] - o.text[c]
+    if !relocs.is_empty() { m.relocs.extend(^^relocs) }
     loop k in o.text[c]..<o.text_end[c] {
-        text: intern_bytes(^m, o.v.texts[o.v.text_start[k]..<o.v.text_end[k]])
-        relocs.push(DataReloc{offset: o.v.text_at[k] - at, target: text, addend: 0})
+        slot: Int{names_mod.name_intern(^m.data_rows_keys, keys[k]).id}
+        loop m.data_rows.len() <= slot { m.data_rows.push(names_mod.NAME_COLUMN_UNBOUND) }
+        if m.data_rows[slot] < 0 {
+            id: join_data_range(^m, o.v.texts, o.v.text_start[k], o.v.text_end[k])
+            m.data_rows[slot] = id
+        }
+        text: m.data_rows[slot]
+        m.relocs.push(DataReloc{offset: o.v.text_at[k] - at, target: text, addend: 0})
     }
-    data_object(^m, row, relocs)
 }
 }
 

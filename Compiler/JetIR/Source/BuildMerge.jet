@@ -43,6 +43,8 @@ use {
 // One part's rows under the merged numbering (-1: not reached).
 MergeSide: struct {
     function_new: [Int],
+    symbols: [U64],
+    keys: [Int],
     // Only the chosen definitions, in merged id order (not referring stubs).
     kept: [Int]{[Int]{}},
     fixes: MergeFixes{MergeFixes{}},
@@ -106,7 +108,7 @@ MergeSeen: struct {
 // The merged rows (each one's part and row there); each part row's sharing
 // group (`*_group[part][row]`; data: -1 for a row only its part holds); per
 // group its key and merged row (-1: not reached yet). `function_job` is the
-// first root whose function is in the group (-1: none). The data groups
+// defining helper for an unrooted group (-1: none). The data groups
 // below `data_texts` are text or bytes keys, the rest constants' static
 // objects. Per part, its functions' uses (IRMergePrep), read by the walk.
 Merge: struct {
@@ -191,6 +193,43 @@ priv merge_index_names: fn(table: ^names_mod.NameTable) {
     names_mod.name_table_grow(^table)
 }
 
+// Both callers start with id zero, the empty spelling. Only the byte
+// offsets depend on earlier runs. The hash index needs neither column.
+priv merge_spellings: fn(input: ^^[MergeNames]) -> MergeNames {
+    ^runs: ^^input
+    ^spelling: MergeNames{}
+    ^bytes: 0
+    ^count: 1
+    loop run in runs {
+        bytes += run.bytes.len()
+        count += run.ends.len()
+    }
+    spelling.bytes.try_reserve(bytes) !! ()
+    spelling.ends.try_reserve(count) !! ()
+    spelling.ends.push(0)
+    loop i in 0..<runs.len() {
+        base: spelling.bytes.len()
+        loop offset in runs[i].ends { spelling.ends.push(base + offset) }
+        spelling.bytes.extend(foundation.compiler_take_rows<U8>(^runs[i].bytes))
+    }
+    spelling
+}
+
+priv merge_commit_runs: fn(names: ^names_mod.NameTable, runs: ^[MergeNames]) {
+    loop i in 0..<runs.len() {
+        names.texts.extend(foundation.compiler_take_rows<String>(^runs[i].texts))
+        names.hashes.extend(foundation.compiler_take_rows<Int>(^runs[i].hashes))
+    }
+    remaining: foundation.compiler_take_rows<MergeNames>(^runs)
+    ir_merge_spelling_group: #Task(.Group) {
+        packing: #Task ^^remaining { merge_spellings(^^remaining) }
+        merge_index_names(^names)
+        spelling: threads.compiler_threads_joined(packing)
+        names.bytes = ^^spelling.bytes
+        names.ends = ^^spelling.ends
+    }
+}
+
 priv merge_name_run: fn(parts: [shared3.Module], g: Merge, start: Int, end: Int) -> MergeNames {
     ^run: MergeNames{}
     count: end - start
@@ -214,7 +253,12 @@ priv merge_name_run: fn(parts: [shared3.Module], g: Merge, start: Int, end: Int)
     run
 }
 
-priv merge_name_runs: fn(parts: [shared3.Module], g: Merge, workers: Int, count: Int, names: ^names_mod.NameTable) {
+priv merge_run_workers: fn(count: Int, parts: Int) -> Int {
+    lanes: 1 + (count - 1).div_nonneg(2048)
+    if lanes < parts { lanes } else { parts }
+}
+
+priv merge_name_runs: fn(parts: [shared3.Module], g: Merge, workers: Int, count: Int, runs: ^[MergeNames]) {
     start: g.name_part.len() * (count - 1) /% workers
     end: g.name_part.len() * count /% workers
     ^run: MergeNames{}
@@ -223,15 +267,11 @@ priv merge_name_runs: fn(parts: [shared3.Module], g: Merge, workers: Int, count:
     } else {
         ir_merge_names_group: #Task(.Group) {
             last: #Task merge_name_run(parts, g, start, end)
-            merge_name_runs(parts, g, workers, count - 1, ^names)
+            merge_name_runs(parts, g, workers, count - 1, ^runs)
             run = threads.compiler_threads_joined(last)
         }
     }
-    base: names.bytes.len()
-    loop offset in run.ends { names.ends.push(base + offset) }
-    foundation.compiler_transfer_rows<String>(^names.texts, ^run.texts)
-    foundation.compiler_transfer_rows<U8>(^names.bytes, ^run.bytes)
-    foundation.compiler_transfer_rows<Int>(^names.hashes, ^run.hashes)
+    runs.push(^^run)
 }
 
 priv MergeTypeKeysOut: struct {
@@ -277,7 +317,7 @@ priv merge_type_key_run: fn(parts: [shared3.Module], g: Merge, start: Int, end: 
     run
 }
 
-priv merge_type_key_runs: fn(parts: [shared3.Module], g: Merge, workers: Int, count: Int, names: ^names_mod.NameTable) {
+priv merge_type_key_runs: fn(parts: [shared3.Module], g: Merge, workers: Int, count: Int, runs: ^[MergeNames]) {
     start: g.type_part.len() * (count - 1) /% workers
     end: g.type_part.len() * count /% workers
     ^run: MergeNames{}
@@ -286,15 +326,11 @@ priv merge_type_key_runs: fn(parts: [shared3.Module], g: Merge, workers: Int, co
     } else {
         ir_merge_type_keys_group: #Task(.Group) {
             last: #Task merge_type_key_run(parts, g, start, end)
-            merge_type_key_runs(parts, g, workers, count - 1, ^names)
+            merge_type_key_runs(parts, g, workers, count - 1, ^runs)
             run = threads.compiler_threads_joined(last)
         }
     }
-    base: names.bytes.len()
-    loop offset in run.ends { names.ends.push(base + offset) }
-    foundation.compiler_transfer_rows<String>(^names.texts, ^run.texts)
-    foundation.compiler_transfer_rows<U8>(^names.bytes, ^run.bytes)
-    foundation.compiler_transfer_rows<Int>(^names.hashes, ^run.hashes)
+    runs.push(^^run)
 }
 
 priv merge_type_keys_build: fn(parts: [shared3.Module], g: Merge) -> MergeTypeKeysOut {
@@ -312,13 +348,14 @@ priv merge_type_keys_build: fn(parts: [shared3.Module], g: Merge) -> MergeTypeKe
             }
         }
         if all_nonzero {
-            tk_workers: if parts.len() >= 8 { 8 } else if parts.len() >= 4 { 4 } else { parts.len() }
+            tk_workers: merge_run_workers(type_count, parts.len())
             out.type_rows_keys = names_mod.name_table_sized(4)
             out.type_rows_keys.texts.try_reserve(type_count) !! ()
-            out.type_rows_keys.ends.try_reserve(type_count) !! ()
             out.type_rows_keys.hashes.try_reserve(type_count) !! ()
-            merge_type_key_runs(parts, g, tk_workers, tk_workers, ^out.type_rows_keys)
-            merge_index_names(^out.type_rows_keys)
+            ^runs: [MergeNames]{}
+            runs.try_reserve(tk_workers) !! ()
+            merge_type_key_runs(parts, g, tk_workers, tk_workers, ^runs)
+            merge_commit_runs(^out.type_rows_keys, ^runs)
             out.type_rows = [Int]{-1}
             out.type_rows.try_reserve(type_count) !! ()
             loop row in 0..<type_count {
@@ -430,19 +467,105 @@ priv merge_data_build: fn(parts: [shared3.Module], g: Merge) -> MergeDataOut {
     out
 }
 
-priv merge_rows_main: fn(out: ^shared3.Module, parts: [shared3.Module], g: Merge, roots: [shared3.MergeRoot], entry: Int, part_remaps: [foundation.InternerRemap], base_types: Int) {
+// Remap immutable type identities independently. Names that escaped
+// the walk still require ordered interning on the committing lane.
+priv MergeTypeRun: struct {
+    rows: [shared3.Type2]{[shared3.Type2]{}},
+    unresolved: [Int]{[Int]{}},
+}
+
+priv merge_type_run: fn(parts: [shared3.Module], g: Merge, remaps: [foundation.InternerRemap], start: Int, end: Int) -> MergeTypeRun {
+    ^run: MergeTypeRun{}
+    run.rows.try_reserve(end - start) !! ()
+    loop row in start..<end {
+        part: g.type_part[row]
+        ^ty: parts[part].types[g.type_local[row]].copy()
+        ty.ty = foundation.type_id_remap(ty.ty, remaps[part])
+        drop: if ty.drop.id == U32{0} { 0 } else { g.sides[part].name_new[Int{ty.drop.id}] }
+        clone: if ty.clone.id == U32{0} { 0 } else { g.sides[part].name_new[Int{ty.clone.id}] }
+        if drop < 0 || clone < 0 {
+            run.unresolved.push(row)
+        } else {
+            ty.drop = names_mod.Name{id: U32{drop}}
+            ty.clone = names_mod.Name{id: U32{clone}}
+        }
+        run.rows.push(ty)
+    }
+    run
+}
+
+priv merge_type_runs: fn(parts: [shared3.Module], g: Merge, remaps: [foundation.InternerRemap], lanes: Int, count: Int, out: ^[MergeTypeRun]) {
+    start: g.type_part.len() * (count - 1) /% lanes
+    end: g.type_part.len() * count /% lanes
+    if count == 1 {
+        out.push(merge_type_run(parts, g, remaps, start, end))
+        return
+    }
+    ir_merge_type_rows: #Task(.Group) {
+        last: #Task merge_type_run(parts, g, remaps, start, end)
+        merge_type_runs(parts, g, remaps, lanes, count - 1, ^out)
+        out.push(threads.compiler_threads_joined(last))
+    }
+}
+
+priv merge_names_and_types: fn(out: ^shared3.Module, parts: [shared3.Module], g: Merge, roots: [shared3.MergeRoot], entry: Int, part_remaps: [foundation.InternerRemap]) {
     if entry >= 0 { out.entry = g.sides[roots[entry].part].function_new[roots[entry].local] }
+    type_count: g.type_part.len()
+    out.types.try_reserve(type_count) !! ()
+    if parts.len() > 1 && type_count >= 8192 {
+        // Type workers read completed remaps only. Resolve missing names
+        // after both runs join, in the same first-use order as before.
+        ^type_runs: [MergeTypeRun]{}
+        ir_merge_names_types: #Task(.Group) {
+            building: #Task merge_collect_types(parts, g, part_remaps)
+            merge_walked_names(^out, parts, g)
+            type_runs = threads.compiler_threads_joined(building)
+        }
+        loop i in 0..<type_runs.len() {
+            out.types.extend(foundation.compiler_take_rows<shared3.Type2>(^type_runs[i].rows))
+            loop row in type_runs[i].unresolved {
+                part: g.type_part[row]
+                local: g.type_local[row]
+                drop: merge_named_in(^out, g, parts[part], part, parts[part].types[local].drop)
+                clone: merge_named_in(^out, g, parts[part], part, parts[part].types[local].clone)
+                out.types[row].drop = drop
+                out.types[row].clone = clone
+            }
+        }
+        return
+    }
+    merge_walked_names(^out, parts, g)
+    loop (row, part) in g.type_part {
+        local: g.type_local[row]
+        ^ty_row: parts[part].types[local].copy()
+        ty_row.ty = foundation.type_id_remap(ty_row.ty, part_remaps[part])
+        ty_row.drop = merge_named_in(^out, g, parts[part], part, ty_row.drop)
+        ty_row.clone = merge_named_in(^out, g, parts[part], part, ty_row.clone)
+        out.types.push(ty_row)
+    }
+}
+
+priv merge_collect_types: fn(parts: [shared3.Module], g: Merge, part_remaps: [foundation.InternerRemap]) -> [MergeTypeRun] {
+    lanes: merge_run_workers(g.type_part.len(), parts.len())
+    ^runs: [MergeTypeRun]{}
+    runs.try_reserve(lanes) !! ()
+    merge_type_runs(parts, g, part_remaps, lanes, lanes, ^runs)
+    runs
+}
+
+priv merge_walked_names: fn(out: ^shared3.Module, parts: [shared3.Module], g: Merge) {
     // The walked names first, in walk order: walk name number `n` is id
     // `n + 1`, which the rewritten functions already hold (ir_merge_name).
     if parts.len() > 1 && g.name_part.len() >= MERGE_MIN_ROWS_FOR_THREADS {
         count: g.name_part.len()
-        name_workers: if count >= 32768 && parts.len() >= 12 { 12 } else if count >= 16384 && parts.len() >= 8 { 8 } else if parts.len() > 4 { 4 } else { parts.len() }
+        name_workers: merge_run_workers(count, parts.len())
         out.names = names_mod.name_table_sized(4)
         out.names.texts.try_reserve(count) !! ()
-        out.names.ends.try_reserve(count) !! ()
         out.names.hashes.try_reserve(count) !! ()
-        merge_name_runs(parts, g, name_workers, name_workers, ^out.names)
-        merge_index_names(^out.names)
+        ^runs: [MergeNames]{}
+        runs.try_reserve(name_workers) !! ()
+        merge_name_runs(parts, g, name_workers, name_workers, ^runs)
+        merge_commit_runs(^out.names, ^runs)
     } else {
         if g.name_part.len() > 0 {
             out.names = names_mod.name_table_sized(g.name_part.len() * 2 + 2)
@@ -452,16 +575,23 @@ priv merge_rows_main: fn(out: ^shared3.Module, parts: [shared3.Module], g: Merge
             _: names_mod.name_intern_hashed(^out.names, parts[part].names.texts[local], parts[part].names.hashes[local])
         }
     }
+}
+
+priv MergeMetadata: struct {
+    member_part: [Int],
+    member_list: [Int],
+    variant_part: [Int],
+    variant_list: [Int],
+    list_elem: [Int],
+    fixed_cnt: [Int],
+    alloc_h: [Int],
+    ranges: [shared3.PredicateFieldRange],
+    c_abi_texts: [String],
+    host_entries: [{key: String, hash: Int, part: Int, row: Int}],
+}
+
+priv merge_metadata: fn(parts: [shared3.Module], g: Merge, base_types: Int) -> MergeMetadata {
     type_count: g.type_part.len()
-    out.types.try_reserve(type_count) !! ()
-    loop (row, part) in g.type_part {
-        local: g.type_local[row]
-        ^ty_row: parts[part].types[local].copy()
-        ty_row.ty = foundation.type_id_remap(ty_row.ty, part_remaps[part])
-        ty_row.drop = merge_named_in(^out, g, parts[part], part, ty_row.drop)
-        ty_row.clone = merge_named_in(^out, g, parts[part], part, ty_row.clone)
-        out.types.push(ty_row)
-    }
     // Collect per-merged-row owners for DWARF metadata and field ranges across
     // parts, skipping base rows on parts[1..] (part 0 owns all base rows), then
     // emit everything in deterministic merged row order (`0..<type_count`) so
@@ -473,6 +603,7 @@ priv merge_rows_main: fn(out: ^shared3.Module, parts: [shared3.Module], g: Merge
     ^list_elem: merge_unset(type_count)
     ^fixed_cnt: merge_unset(type_count)
     ^alloc_h: merge_unset(type_count)
+    ^ranges: [shared3.PredicateFieldRange]{}
     ^field_range_part: merge_unset(type_count)
     ^c_abi_texts: [String]{}
     ^host_entries: [{key: String, hash: Int, part: Int, row: Int}]{}
@@ -491,7 +622,7 @@ priv merge_rows_main: fn(out: ^shared3.Module, parts: [shared3.Module], g: Merge
             from: field_range_part[row]
             if from >= 0 && from != part { skip }
             field_range_part[row] = part
-            out.field_ranges.push(shared3.PredicateFieldRange{row: row, offset: fr_entry.offset, lo: fr_entry.lo, hi: fr_entry.hi, inline: fr_entry.inline})
+            ranges.push(shared3.PredicateFieldRange{row: row, offset: fr_entry.offset, lo: fr_entry.lo, hi: fr_entry.hi, inline: fr_entry.inline})
         }
         loop (local, element) in parts[part].list_elements {
             if skip_base && local < base_types { skip }
@@ -533,19 +664,58 @@ priv merge_rows_main: fn(out: ^shared3.Module, parts: [shared3.Module], g: Merge
             }
         }
     }
-    loop row in 0..<type_count {
-        mp: member_part[row]
-        if mp >= 0 {
-            out.debug_members[row] = merge_members(^out, g, parts[mp], mp, member_list[row])
+    if ranges.len() > 1 {
+        ranges.sort_by(fn(left: shared3.PredicateFieldRange, right: shared3.PredicateFieldRange) {
+            (left.row <=> right.row).then(left.offset <=> right.offset)
+        })
+    }
+    if c_abi_texts.len() > 1 { c_abi_texts.sort_by(fn(left: String, right: String) { left <=> right }) }
+    if host_entries.len() > 1 {
+        host_entries.sort_by(fn(left: {key: String, hash: Int, part: Int, row: Int}, right: {key: String, hash: Int, part: Int, row: Int}) { left.key <=> right.key })
+    }
+    MergeMetadata{
+        member_part: ^^member_part,
+        member_list: ^^member_list,
+        variant_part: ^^variant_part,
+        variant_list: ^^variant_list,
+        list_elem: ^^list_elem,
+        fixed_cnt: ^^fixed_cnt,
+        alloc_h: ^^alloc_h,
+        ranges: ^^ranges,
+        c_abi_texts: ^^c_abi_texts,
+        host_entries: ^^host_entries,
+    }
+}
+
+priv merge_rows_main: fn(out: ^shared3.Module, parts: [shared3.Module], g: Merge, roots: [shared3.MergeRoot], entry: Int, part_remaps: [foundation.InternerRemap], base_types: Int) {
+    type_count: g.type_part.len()
+    // Owner discovery reads only the source parts and the completed remaps.
+    // Keep all interning on the original lane, in first-use order.
+    metadata: if parts.len() > 1 && type_count >= MERGE_MIN_ROWS_FOR_THREADS {
+        ^result: [MergeMetadata]{}
+        ir_metadata_group: #Task(.Group) {
+            gathering: #Task merge_metadata(parts, g, base_types)
+            merge_names_and_types(^out, parts, g, roots, entry, part_remaps)
+            result.push(threads.compiler_threads_joined(gathering))
         }
-        if list_elem[row] >= 0 { out.list_elements[row] = list_elem[row] }
-        if fixed_cnt[row] >= 0 { out.fixed_counts[row] = fixed_cnt[row] }
-        if alloc_h[row] >= 0 { out.alloc_held[row] = alloc_h[row] }
+        threads.compiler_threads_taken(^result)
+    } else {
+        merge_names_and_types(^out, parts, g, roots, entry, part_remaps)
+        merge_metadata(parts, g, base_types)
     }
     loop row in 0..<type_count {
-        vp: variant_part[row]
+        mp: metadata.member_part[row]
+        if mp >= 0 {
+            out.debug_members[row] = merge_members(^out, g, parts[mp], mp, metadata.member_list[row])
+        }
+        if metadata.list_elem[row] >= 0 { out.list_elements[row] = metadata.list_elem[row] }
+        if metadata.fixed_cnt[row] >= 0 { out.fixed_counts[row] = metadata.fixed_cnt[row] }
+        if metadata.alloc_h[row] >= 0 { out.alloc_held[row] = metadata.alloc_h[row] }
+    }
+    loop row in 0..<type_count {
+        vp: metadata.variant_part[row]
         if vp < 0 { skip }
-        found: parts[vp].variant_lists[variant_list[row]]
+        found: parts[vp].variant_lists[metadata.variant_list[row]]
         first: out.variants.len()
         loop at in found.first..<(found.first + found.count) {
             variant: parts[vp].variants[at]
@@ -556,27 +726,19 @@ priv merge_rows_main: fn(out: ^shared3.Module, parts: [shared3.Module], g: Merge
         out.debug_variants[row] = out.variant_lists.len()
         out.variant_lists.push(shared3.DebugVariants{selector: found.selector.copy(), first: first, count: found.count})
     }
-    if out.field_ranges.len() > 1 {
-        out.field_ranges.sort_by(fn(left: shared3.PredicateFieldRange, right: shared3.PredicateFieldRange) {
-            (left.row <=> right.row).then(left.offset <=> right.offset)
-        })
-    }
-    if c_abi_texts.len() > 0 {
-        if c_abi_texts.len() > 1 { c_abi_texts.sort_by(fn(left: String, right: String) { left <=> right }) }
-        loop text in c_abi_texts {
+    if metadata.c_abi_texts.len() > 0 {
+        loop text in metadata.c_abi_texts {
             _: names_mod.name_intern_hashed(^out.c_abi_returns, text, names_mod.name_text_hash(text))
         }
     }
-    if host_entries.len() > 0 {
-        if host_entries.len() > 1 {
-            host_entries.sort_by(fn(left: {key: String, hash: Int, part: Int, row: Int}, right: {key: String, hash: Int, part: Int, row: Int}) { left.key <=> right.key })
-        }
-        loop entry_h in host_entries {
+    if metadata.host_entries.len() > 0 {
+        loop entry_h in metadata.host_entries {
             if names_mod.name_column_get_hashed(out.host_literals_keys, out.host_literals, entry_h.key, entry_h.hash) != None { skip }
             names_mod.name_column_set_hashed(^out.host_literals_keys, ^out.host_literals, entry_h.key, entry_h.hash, out.host_literal_values.len())
             out.host_literal_values.push(parts[entry_h.part].host_literal_values[entry_h.row].copy())
         }
     }
+    out.field_ranges = ^^metadata.ranges
 }
 
 priv merge_rows_read: fn(out: ^shared3.Module, parts: [shared3.Module], g: Merge, roots: [shared3.MergeRoot], entry: Int, part_remaps: [foundation.InternerRemap], base_types: Int) {
@@ -613,6 +775,14 @@ priv merge_rows_read: fn(out: ^shared3.Module, parts: [shared3.Module], g: Merge
 
 merge_rows: fn(out: ^shared3.Module, parts: ^[shared3.Module], g: Merge, roots: [shared3.MergeRoot], entry: Int, part_remaps: [foundation.InternerRemap], base_types: Int{0}) {
     // Move pool marks out before opening the read-only parallel merge lanes.
+    ^marks: 0
+    ^pins: 0
+    loop part in parts {
+        marks += part.pool_marks.len()
+        pins += part.pool_pins.len()
+    }
+    out.pool_marks.try_reserve(marks) !! ()
+    out.pool_pins.try_reserve(pins) !! ()
     loop part in 0..<parts.len() {
         out.pool_marks.extend(foundation.compiler_take_rows<shared3.PoolMark>(^parts[part].pool_marks))
         out.pool_pins.extend(foundation.compiler_take_rows<shared3.PoolMark>(^parts[part].pool_pins))
@@ -657,38 +827,113 @@ merge_members: fn(out: ^shared3.Module, g: Merge, from: shared3.Module, part: In
 // Fills `out`'s key maps from the merged function ids, and resolves any
 // 64-bit symbol hash collision deterministically.
 merge_key_rows_ids: fn(out: ^shared3.Module, function_ids: [Int]) {
-    out.function_rows.try_reserve(names_mod.name_count(out.names)) !! ()
-    loop id in function_ids {
-        if id >= 0 { shared3.function_bind_name(^out, names_mod.Name{id: out.functions[id].key.id}, id) }
+    if out.functions.len() >= MERGE_MIN_ROWS_FOR_THREADS {
+        columns: merge_key_columns(out.functions, out.function_rows, names_mod.name_count(out.names))
+        out.function_rows = ^^columns.rows
+        merge_disambiguate(^out, columns.duplicates)
+    } else {
+        loop id in function_ids {
+            if id >= 0 { shared3.function_bind_name(^out, names_mod.Name{id: out.functions[id].key.id}, id) }
+        }
+        duplicates: merge_duplicate_symbols(out.functions)
+        merge_disambiguate(^out, duplicates)
     }
+}
+
+// Each kept definition has a distinct key. Build both columns from
+// compact preparation rows while the seats own the wide function records.
+// Hash collisions retain the first ID and are renamed in merged order.
+priv merge_prepared_keys: fn(g: Merge) -> MergeKeyColumns {
+    ^rows: names_mod.name_column()
+    rows.try_reserve(g.name_part.len() + 1) !! ()
+    ^capacity: 16
+    loop capacity < 2 * g.function_part.len() { capacity *= 2 }
+    mask: U64{capacity - 1}
+    ^hashes: [loop _ in 0..<capacity { U64{0} }]
+    ^duplicates: [Int]{}
+    loop (id, part) in g.function_part {
+        local: g.function_local[id]
+        key: g.sides[part].name_new[g.sides[part].keys[local]]
+        loop rows.len() <= key { rows.push(names_mod.NAME_COLUMN_UNBOUND) }
+        rows[key] = id
+        hash: g.sides[part].symbols[local]
+        if (hash == U64{0}) { skip }
+        ^slot: Int{hash & mask}
+        loop hashes[slot] != U64{0} && hashes[slot] != hash {
+            slot = (slot + 1) & (capacity - 1)
+        }
+        if hashes[slot] == hash { duplicates.push(id) } else { hashes[slot] = hash }
+    }
+    MergeKeyColumns{rows: ^^rows, duplicates: ^^duplicates}
+}
+
+priv MergeKeyColumns: struct {
+    rows: [Int],
+    duplicates: [Int],
+}
+
+priv merge_key_columns: fn(functions: [shared3.Function], initial: [Int], count: Int) -> MergeKeyColumns {
+    ^rows: [Int]{}
+    ^duplicates: [Int]{}
+    merge_key_group: #Task(.Group) {
+        bindings: #Task merge_bindings(functions, initial, count)
+        duplicates = merge_duplicate_symbols(functions)
+        rows = threads.compiler_threads_joined(bindings)
+    }
+    MergeKeyColumns{rows: ^^rows, duplicates: ^^duplicates}
+}
+
+priv merge_bindings: fn(functions: [shared3.Function], initial: [Int], count: Int) -> [Int] {
+    ^rows: initial.copy()
+    rows.try_reserve(count) !! ()
+    // Each output row already represents exactly one merged key. Walk
+    // contiguous headers instead of probing them in part discovery order.
+    loop id in 0..<functions.len() {
+        key: Int{functions[id].key.id}
+        loop rows.len() <= key { rows.push(names_mod.NAME_COLUMN_UNBOUND) }
+        rows[key] = id
+    }
+    rows
+}
+
+priv merge_duplicate_symbols: fn(functions: [shared3.Function]) -> [Int] {
     // A hashed symbol ends with its key's 64-bit stable id (IR.jet
     // ir_hashed_function). If two distinct keys ever hash alike, append a
     // deterministic ordinal so every merged function keeps a unique symbol.
     // Store only the first row for each hash. A probe verifies the full
     // hash in that row before treating a bucket match as a collision.
     ^capacity: 16
-    loop capacity < 2 * out.functions.len() { capacity *= 2 }
+    loop capacity < 2 * functions.len() { capacity *= 2 }
     mask: U64{capacity - 1}
     ^first: merge_unset(capacity)
-    ^collisions: [U64:Int]{}
-    loop id in 0..<out.functions.len() {
-        hash: out.functions[id].symbol_hash
+    ^duplicates: [Int]{}
+    loop id in 0..<functions.len() {
+        hash: functions[id].symbol_hash
         if (hash == U64{0}) { skip }
         ^slot: Int{hash & mask}
-        loop first[slot] >= 0 && out.functions[first[slot]].symbol_hash != hash {
+        loop first[slot] >= 0 && functions[first[slot]].symbol_hash != hash {
             slot = (slot + 1) & (capacity - 1)
         }
         other: first[slot]
         if other >= 0 {
-            if out.functions[other].key != out.functions[id].key {
-                ordinal: (collisions.get(hash) ?? 0) + 1
-                collisions[hash] = ordinal
-                symbol: "{shared3.name2(out, out.functions[id].symbol)}_{ordinal}"
-                out.functions[id].symbol = shared3.name_of(^out, symbol)
+            if functions[other].key != functions[id].key {
+                duplicates.push(id)
             }
             skip
         }
         first[slot] = id
+    }
+    duplicates
+}
+
+priv merge_disambiguate: fn(out: ^shared3.Module, duplicates: [Int]) {
+    ^collisions: [U64:Int]{}
+    loop id in duplicates {
+        hash: out.functions[id].symbol_hash
+        ordinal: (collisions.get(hash) ?? 0) + 1
+        collisions[hash] = ordinal
+        symbol: "{shared3.name2(out, out.functions[id].symbol)}_{ordinal}"
+        out.functions[id].symbol = shared3.name_of(^out, symbol)
     }
 }
 
@@ -745,6 +990,30 @@ merge_release: fn(parts: ^^[shared3.Module]) -> Int {
     dropped
 }
 
+// Function groups depend only on name groups. Preserve first occurrence
+// order while the type and data tasks finish their own remaps.
+priv merge_function_groups: fn(name_groups: MergeGroups, function_group: ^[[Int]]) -> Int {
+    ^by_name: merge_unset(name_groups.count)
+    ^function_count: 0
+    loop part in 0..<function_group.len() {
+        loop local in 0..<function_group[part].len() {
+            name: name_groups.groups[part][function_group[part][local]]
+            if by_name[name] < 0 {
+                by_name[name] = function_count
+                function_count += 1
+            }
+            function_group[part][local] = by_name[name]
+        }
+    }
+    function_count
+}
+
+priv MergeDataInputs: struct {
+    texts: [[MergeKeyEntry]],
+    constants: [[MergeKeyEntry]],
+    counts: [Int],
+}
+
 // Group type, name and data keys independently. Base types (`0..<base_types`)
 // and base names (`0..<base_names`) are already identical across every part, so
 // they map directly to identity groups with zero hashing; remaining types and
@@ -759,7 +1028,6 @@ merge_new: fn(parts: [shared3.Module], prepared: ^^[shared3.MergePrep], roots: [
     data_counts.try_reserve(parts.len()) !! ()
 
     loop m in parts {
-        sides.push(MergeSide{function_new: merge_unset(m.functions.len()), type_new: merge_unset(m.types.len()), name_new: merge_unset(names_mod.name_count(m.names)), data_new: merge_unset(m.data_start.len())})
         data_counts.push(m.data_start.len())
     }
     ^preps: ^^prepared
@@ -780,7 +1048,8 @@ merge_new: fn(parts: [shared3.Module], prepared: ^^[shared3.MergePrep], roots: [
     loop {
         ^prep: preps.pop() ?? break
         loop local in prep.helper_bodies { helpers.push(shared3.MergeRoot{part: preps.len(), local: local}) }
-        sides[preps.len()].fixes = ^^prep.fixes
+        sides.push(^^prep.side)
+        sides[sides.len() - 1].fixes = ^^prep.fixes
         function_group.push(foundation.compiler_take_rows<Int>(^prep.function_names))
         texts.push(^^prep.texts)
         constants.push(^^prep.constants)
@@ -792,6 +1061,7 @@ merge_new: fn(parts: [shared3.Module], prepared: ^^[shared3.MergePrep], roots: [
         addrs.push(^^prep.addrs)
         if prep.has_entry_check { has_entry_check = true }
     }
+    sides.reverse()
     function_group.reverse()
     texts.reverse()
     constants.reverse()
@@ -802,60 +1072,59 @@ merge_new: fn(parts: [shared3.Module], prepared: ^^[shared3.MergePrep], roots: [
     addr_starts.reverse()
     addrs.reverse()
     ^grouped: [MergeGroups]{}
+    ^function_count: 0
     if {
         merge_row_count(parts) < MERGE_MIN_ROWS_FOR_THREADS -> {
-            grouped.push(merge_group_types(parts, base_types, false))
             grouped.push(merge_group_names(parts, base_names, false))
+            function_count = merge_function_groups(grouped[0], ^function_group)
+            grouped.push(merge_group_types(parts, base_types, false))
             grouped.push(merge_grouped(texts, constants, data_counts))
         }
         else -> {
             ir_merge_groups: #Task(.Group) {
                 typed: #Task merge_group_types(parts, base_types, true)
                 named: #Task merge_group_names(parts, base_names, true)
-                data: #Task merge_grouped(texts, constants, data_counts)
-                grouped.push(threads.compiler_threads_joined(typed))
+                data_inputs: MergeDataInputs{texts: ^^texts, constants: ^^constants, counts: ^^data_counts}
+                data: #Task merge_grouped_inputs(^^data_inputs)
                 grouped.push(threads.compiler_threads_joined(named))
+                function_count = merge_function_groups(grouped[0], ^function_group)
+                grouped.push(threads.compiler_threads_joined(typed))
                 grouped.push(threads.compiler_threads_joined(data))
             }
         }
     }
     ^data_groups: threads.compiler_threads_taken(^grouped)
-    ^name_groups: threads.compiler_threads_taken(^grouped)
     ^type_groups: threads.compiler_threads_taken(^grouped)
-    ^by_name: merge_unset(name_groups.count)
-    ^function_count: 0
-    loop part in 0..<function_group.len() {
-        loop local in 0..<function_group[part].len() {
-            name: name_groups.groups[part][function_group[part][local]]
-            if by_name[name] < 0 {
-                by_name[name] = function_count
-                function_count += 1
-            }
-            function_group[part][local] = by_name[name]
-        }
-    }
-    ^function_job: merge_unset(function_count)
-    loop (index, root) in roots {
+    ^name_groups: threads.compiler_threads_taken(^grouped)
+    // Roots are the fixed prefix of the walk. Assign them once in input
+    // order, including aliases, without copying them into a second queue.
+    ^function_ids: merge_unset(function_count)
+    ^function_part: [Int]{}
+    ^function_local: [Int]{}
+    function_part.try_reserve(function_count) !! ()
+    function_local.try_reserve(function_count) !! ()
+    loop root in roots {
         group: function_group[root.part][root.local]
-        if function_job[group] < 0 { function_job[group] = index }
+        if function_ids[group] < 0 {
+            function_ids[group] = function_part.len()
+            function_part.push(root.part)
+            function_local.push(root.local)
+            sides[root.part].kept.push(root.local)
+        }
+        sides[root.part].function_new[root.local] = function_ids[group]
     }
-    // Remote helper references participate in the ordinary first-use walk
-    // but do not root their bodies. Resolve each through its defining part,
-    // just like a call to a checked job built by another worker.
-    ^definitions: roots.copy()
-    loop helper in helpers {
+    // Only unrooted remote references still need a defining location.
+    ^function_job: merge_unset(function_count)
+    loop (index, helper) in helpers {
         group: function_group[helper.part][helper.local]
-        if function_job[group] >= 0 { skip }
-        function_job[group] = definitions.len()
-        definitions.push(helper)
+        if function_ids[group] < 0 && function_job[group] < 0 { function_job[group] = index }
     }
-    function_ids: merge_unset(function_count)
     type_ids: merge_unset(type_groups.count)
     name_ids: merge_unset(name_groups.count)
     data_ids: merge_unset(data_groups.count)
     Merge{
-        sides: sides, roots: ^^definitions,
-        function_part: [Int]{}, function_local: [Int]{}, function_group: function_group, function_ids: function_ids, function_job: function_job,
+        sides: sides, roots: ^^helpers,
+        function_part: ^^function_part, function_local: ^^function_local, function_group: function_group, function_ids: function_ids, function_job: function_job,
         type_part: [Int]{}, type_local: [Int]{}, type_group: foundation.compiler_take_rows<[Int]>(^type_groups.groups),
         type_keys: foundation.compiler_take_rows<String>(^type_groups.keys), type_ids: type_ids,
         name_part: [Int]{}, name_local: [Int]{}, name_group: foundation.compiler_take_rows<[Int]>(^name_groups.groups),
@@ -885,10 +1154,35 @@ priv merge_column_entries: fn(names: names_mod.NameTable, rows: [Int]) -> [Merge
 // numbers them so): its own names (name, key, symbol, source file, host
 // symbol, loop proof names), its slot types and names, its result type,
 // then its instructions' operands (IR.jet's operand table), each row once,
-// as (kind, row) pairs on `uses`. `seen` holds per row the function that last
+// with kind in the low two bits of each entry on `uses`. `seen` holds per row the function that last
 // used it. Also records deduplicated direct-call targets (plus -1 for
 // CallIndirect) on `calls` and FunctionAddress targets on `addrs`.
-merge_uses: fn(f: shared3.Function, local: Int, seen: ^MergeSeen, uses: ^[Int], calls: ^[Int], addrs: ^[Int], sites: ^[Int]) {
+merge_uses: fn(f: shared3.Function, local: Int, anchors: shared3.RetainedTypes, seen: ^MergeSeen, uses: ^[Int], calls: ^[Int], addrs: ^[Int], sites: ^[Int]) {
+    // Retained bodies contribute only signatures and layout anchors.
+    // The merge walk already checks each remap before first use. Emit
+    // duplicate references directly instead of probing per-part stamps.
+    if f.retained_walk && f.op.is_empty() && f.loop_proofs.is_empty() {
+        // Name IDs and type IDs are numbered independently. Store both
+        // streams contiguously so the type lane skips all names in O(1).
+        // The negative header encodes -(name_count + 2).
+        header: uses.len()
+        uses.push(-2)
+        if f.name.id != U32{0} { uses.push(Int{f.name.id}) }
+        if f.key.id != U32{0} { uses.push(Int{f.key.id}) }
+        if f.symbol.id != U32{0} { uses.push(Int{f.symbol.id}) }
+        if f.source_file.id != U32{0} { uses.push(Int{f.source_file.id}) }
+        if f.host_symbol.id != U32{0} { uses.push(Int{f.host_symbol.id}) }
+        loop slot in 0..<f.slot_type.len() {
+            if f.slot_name[slot] > 0 { uses.push(f.slot_name[slot]) }
+        }
+        uses[header] = header - uses.len() - 1
+        uses.extend(f.slot_type[0..<f.slot_type.len()])
+        if local < anchors.start.len() && anchors.start[local] < anchors.end[local] {
+            uses.extend(anchors.rows[anchors.start[local]..<anchors.end[local]])
+        }
+        if f.result >= 0 { uses.push(f.result) }
+        return
+    }
     merge_use(^seen.names, MERGE_USE_NAME, Int{f.name.id}, local, ^uses)
     merge_use(^seen.names, MERGE_USE_NAME, Int{f.key.id}, local, ^uses)
     merge_use(^seen.names, MERGE_USE_NAME, Int{f.symbol.id}, local, ^uses)
@@ -900,9 +1194,15 @@ merge_uses: fn(f: shared3.Function, local: Int, seen: ^MergeSeen, uses: ^[Int], 
     }
     loop slot in 0..<f.slot_type.len() {
         merge_use(^seen.types, MERGE_USE_TYPE, f.slot_type[slot], local, ^uses)
-        merge_use(^seen.names, MERGE_USE_NAME, f.slot_name[slot], local, ^uses)
+        if f.slot_name[slot] >= 0 { merge_use(^seen.names, MERGE_USE_NAME, f.slot_name[slot], local, ^uses) }
+    }
+    if local < anchors.start.len() {
+        loop i in anchors.start[local]..<anchors.end[local] {
+            merge_use(^seen.types, MERGE_USE_TYPE, anchors.rows[i], local, ^uses)
+        }
     }
     merge_use(^seen.types, MERGE_USE_TYPE, f.result, local, ^uses)
+    if f.retained_walk && f.op.len() == 0 { return }
     ^indirect: false
     loop at in 0..<f.op.len() {
         op: f.op[at]
@@ -951,8 +1251,7 @@ merge_use: fn(seen: ^[Int], kind: Int, row: Int, local: Int, uses: ^[Int]) {
         return
     }
     seen[row] = local
-    uses.push(kind)
-    uses.push(row)
+    uses.push((row << 2) | kind)
 }
 
 // One kind's sharing groups (ir_merge_group): per part row its group, per
@@ -968,9 +1267,44 @@ MergeGroups: struct {
 
 priv KeyShardOut: struct {
     count: Int{0},
-    hits_part: [Int]{[Int]{}},
+    starts_by_part: [Int]{[Int]{}},
     hits_local: [Int]{[Int]{}},
     hits_group: [Int]{[Int]{}},
+}
+
+// Shards visit parts monotonically. Their boundaries let each seat fill
+// its own remap without a per-hit part column or shared mutable writes.
+// Initialize each remap on the lane that fills it. Scatter writes only
+// this lane's parts. Joining ranges in part order preserves group IDs.
+priv merge_shard_rows: fn(counts: [Int], prefix: Int, shards: [KeyShardOut], offsets: [Int], first: Int, past: Int, workers: Int) -> [[Int]] {
+    ^rows: [[Int]]{}
+    lanes: if workers < past - first { workers } else { past - first }
+    if lanes > 1 {
+        left: lanes /% 2
+        mid: first + (past - first) * left /% lanes
+        scatter_groups: #Task(.Group) {
+            tail: #Task merge_shard_rows(counts, prefix, shards, offsets, mid, past, lanes - left)
+            rows = merge_shard_rows(counts, prefix, shards, offsets, first, mid, left)
+            rows.extend(threads.compiler_threads_joined(tail))
+        }
+        return rows
+    }
+    rows.try_reserve(past - first) !! ()
+    loop part in first..<past {
+        n: counts[part]
+        bound: if prefix < n { prefix } else { n }
+        ^row: [Int]{}
+        row.try_reserve(n) !! ()
+        loop id in 0..<bound { row.push(id) }
+        loop _ in bound..<n { row.push(-1) }
+        loop (s, sh) in shards {
+            loop k in sh.starts_by_part[part]..<sh.starts_by_part[part + 1] {
+                row[sh.hits_local[k]] = offsets[s] + sh.hits_group[k]
+            }
+        }
+        rows.push(^^row)
+    }
+    rows
 }
 
 priv merge_shard_rehash: fn(slots: ^[I64], hashes: [Int], mask: ^I64) {
@@ -990,14 +1324,13 @@ priv merge_shard_rehash: fn(slots: ^[I64], hashes: [Int], mask: ^I64) {
 }
 
 priv merge_name_shard: fn(parts: [shared3.Module], base_names: Int, shard: Int, shard_mask: Int, est: Int) -> KeyShardOut {
-    ^hits_part: [Int]{}
+    ^starts_by_part: [Int]{}
     ^hits_local: [Int]{}
     ^hits_group: [Int]{}
     ^rep_part: [Int]{}
     ^rep_local: [Int]{}
     ^rep_hash: [Int]{}
     if est > 0 {
-        hits_part.try_reserve(est) !! ()
         hits_local.try_reserve(est) !! ()
         hits_group.try_reserve(est) !! ()
         rep_part.try_reserve(est) !! ()
@@ -1013,6 +1346,7 @@ priv merge_name_shard: fn(parts: [shared3.Module], base_names: Int, shard: Int, 
     loop _ in 0..<cap { slots.push(I64{0}) }
     ^used: 0
     loop part in 0..<parts.len() {
+        starts_by_part.push(hits_local.len())
         n: names_mod.name_count(parts[part].names)
         start: if base_names < n { base_names } else { n }
         loop id in start..<n {
@@ -1044,12 +1378,12 @@ priv merge_name_shard: fn(parts: [shared3.Module], base_names: Int, shard: Int, 
                 }
                 slot = (slot + I64{1}) & mask
             }
-            hits_part.push(part)
             hits_local.push(id)
             hits_group.push(found)
         }
     }
-    KeyShardOut{count: rep_part.len(), hits_part: ^^hits_part, hits_local: ^^hits_local, hits_group: ^^hits_group}
+    starts_by_part.push(hits_local.len())
+    KeyShardOut{count: rep_part.len(), starts_by_part: ^^starts_by_part, hits_local: ^^hits_local, hits_group: ^^hits_group}
 }
 
 priv merge_name_shards: fn(parts: [shared3.Module], base_names: Int, shard_mask: Int, est: Int, count: Int, out: ^[KeyShardOut]) {
@@ -1067,28 +1401,18 @@ priv merge_name_shards: fn(parts: [shared3.Module], base_names: Int, shard_mask:
 
 priv merge_group_names: fn(parts: [shared3.Module], base_names: Int, parallel: Bool) -> MergeGroups {
     nparts: parts.len()
-    ^grouped: [[Int]]{}
-    grouped.try_reserve(nparts) !! ()
+    ^counts: [Int]{}
+    counts.try_reserve(nparts) !! ()
     ^total: 0
     loop part in 0..<nparts {
         n: names_mod.name_count(parts[part].names)
-        if nparts == 1 {
-            ^row: [Int]{}
-            row.try_reserve(n) !! ()
-            loop id in 0..<n { row.push(id) }
-            grouped.push(^^row)
-            return MergeGroups{groups: grouped, keys: [String]{}, hashes: [Int]{}, texts: n, count: n}
-        }
-        prefix: if base_names < n { base_names } else { n }
-        ^row: [Int]{}
-        row.try_reserve(n) !! ()
-        loop id in 0..<prefix { row.push(id) }
-        loop _ in prefix..<n { row.push(-1) }
-        grouped.push(^^row)
-        total += n - prefix
+        counts.push(n)
+        if n > base_names { total += n - base_names }
     }
-    if total == 0 {
-        return MergeGroups{groups: grouped, keys: [String]{}, hashes: [Int]{}, texts: base_names, count: base_names}
+    if nparts == 1 || total == 0 {
+        limit: if nparts == 1 { counts[0] } else { base_names }
+        grouped: merge_shard_rows(counts, limit, [KeyShardOut]{}, [Int]{}, 0, nparts, 1)
+        return MergeGroups{groups: grouped, keys: [String]{}, hashes: [Int]{}, texts: limit, count: limit}
     }
     shard_count: if !parallel || total < MERGE_MIN_ROWS_FOR_THREADS { 1 } else if total < 32768 { 4 } else { 8 }
     shard_mask: shard_count - 1
@@ -1101,25 +1425,23 @@ priv merge_group_names: fn(parts: [shared3.Module], base_names: Int, parallel: B
         merge_name_shards(parts, base_names, shard_mask, est, shard_count, ^shards)
     }
     ^offset: base_names
-    loop s in 0..<shards.len() {
-        sh: shards[s]
-        loop k in 0..<sh.hits_part.len() {
-            grouped[sh.hits_part[k]][sh.hits_local[k]] = offset + sh.hits_group[k]
-        }
+    ^offsets: [Int]{}
+    loop sh in shards {
+        offsets.push(offset)
         offset += sh.count
     }
+    grouped: merge_shard_rows(counts, base_names, shards, offsets, 0, nparts, shard_count)
     MergeGroups{groups: grouped, keys: [String]{}, hashes: [Int]{}, texts: offset, count: offset}
 }
 
 priv merge_type_shard: fn(parts: [shared3.Module], base_types: Int, shard: Int, shard_mask: Int, est: Int) -> KeyShardOut {
-    ^hits_part: [Int]{}
+    ^starts_by_part: [Int]{}
     ^hits_local: [Int]{}
     ^hits_group: [Int]{}
     ^rep_part: [Int]{}
     ^rep_key: [Int]{}
     ^rep_hash: [Int]{}
     if est > 0 {
-        hits_part.try_reserve(est) !! ()
         hits_local.try_reserve(est) !! ()
         hits_group.try_reserve(est) !! ()
         rep_part.try_reserve(est) !! ()
@@ -1135,6 +1457,7 @@ priv merge_type_shard: fn(parts: [shared3.Module], base_types: Int, shard: Int, 
     loop _ in 0..<cap { slots.push(I64{0}) }
     ^used: 0
     loop part in 0..<parts.len() {
+        starts_by_part.push(hits_local.len())
         n: parts[part].types.len()
         start: if base_types < n { base_types } else { n }
         loop local in start..<n {
@@ -1168,12 +1491,12 @@ priv merge_type_shard: fn(parts: [shared3.Module], base_types: Int, shard: Int, 
                 }
                 slot = (slot + I64{1}) & mask
             }
-            hits_part.push(part)
             hits_local.push(local)
             hits_group.push(found)
         }
     }
-    KeyShardOut{count: rep_part.len(), hits_part: ^^hits_part, hits_local: ^^hits_local, hits_group: ^^hits_group}
+    starts_by_part.push(hits_local.len())
+    KeyShardOut{count: rep_part.len(), starts_by_part: ^^starts_by_part, hits_local: ^^hits_local, hits_group: ^^hits_group}
 }
 
 priv merge_type_shards: fn(parts: [shared3.Module], base_types: Int, shard_mask: Int, est: Int, count: Int, out: ^[KeyShardOut]) {
@@ -1191,28 +1514,18 @@ priv merge_type_shards: fn(parts: [shared3.Module], base_types: Int, shard_mask:
 
 priv merge_group_types: fn(parts: [shared3.Module], base_types: Int, parallel: Bool) -> MergeGroups {
     nparts: parts.len()
-    ^grouped: [[Int]]{}
-    grouped.try_reserve(nparts) !! ()
+    ^counts: [Int]{}
+    counts.try_reserve(nparts) !! ()
     ^total: 0
     loop part in 0..<nparts {
         n: parts[part].types.len()
-        if nparts == 1 {
-            ^row: [Int]{}
-            row.try_reserve(n) !! ()
-            loop local in 0..<n { row.push(local) }
-            grouped.push(^^row)
-            return MergeGroups{groups: grouped, keys: [String]{}, hashes: [Int]{}, texts: n, count: n}
-        }
-        prefix: if base_types < n { base_types } else { n }
-        ^row: [Int]{}
-        row.try_reserve(n) !! ()
-        loop local in 0..<prefix { row.push(local) }
-        loop _ in prefix..<n { row.push(-1) }
-        grouped.push(^^row)
-        total += n - prefix
+        counts.push(n)
+        if n > base_types { total += n - base_types }
     }
-    if total == 0 {
-        return MergeGroups{groups: grouped, keys: [String]{}, hashes: [Int]{}, texts: base_types, count: base_types}
+    if nparts == 1 || total == 0 {
+        limit: if nparts == 1 { counts[0] } else { base_types }
+        grouped: merge_shard_rows(counts, limit, [KeyShardOut]{}, [Int]{}, 0, nparts, 1)
+        return MergeGroups{groups: grouped, keys: [String]{}, hashes: [Int]{}, texts: limit, count: limit}
     }
     shard_count: if !parallel || total < MERGE_MIN_ROWS_FOR_THREADS { 1 } else if total >= 16384 { 8 } else { 4 }
     shard_mask: shard_count - 1
@@ -1225,13 +1538,12 @@ priv merge_group_types: fn(parts: [shared3.Module], base_types: Int, parallel: B
         merge_type_shards(parts, base_types, shard_mask, est, shard_count, ^shards)
     }
     ^offset: base_types
-    loop s in 0..<shards.len() {
-        sh: shards[s]
-        loop k in 0..<sh.hits_part.len() {
-            grouped[sh.hits_part[k]][sh.hits_local[k]] = offset + sh.hits_group[k]
-        }
+    ^offsets: [Int]{}
+    loop sh in shards {
+        offsets.push(offset)
         offset += sh.count
     }
+    grouped: merge_shard_rows(counts, base_types, shards, offsets, 0, nparts, shard_count)
     MergeGroups{groups: grouped, keys: [String]{}, hashes: [Int]{}, texts: offset, count: offset}
 }
 
@@ -1249,6 +1561,14 @@ priv merge_group_single: fn(runs_in: ^^[[MergeKeyEntry]], counts: [Int]) -> Merg
     ^hashes: [Int]{}
     merge_group(^runs, ^grouped, ^keys, ^hashes)
     MergeGroupSingleOut{groups: ^^grouped, keys: ^^keys, hashes: ^^hashes}
+}
+
+priv merge_grouped_inputs: fn(inputs: ^^MergeDataInputs) -> MergeGroups {
+    ^owned: ^^inputs
+    texts: replace(^owned.texts, [[MergeKeyEntry]]{})
+    constants: replace(^owned.constants, [[MergeKeyEntry]]{})
+    counts: replace(^owned.counts, [Int]{})
+    merge_grouped(^^texts, ^^constants, ^^counts)
 }
 
 merge_grouped: fn(runs: ^^[[MergeKeyEntry]], later: ^^[[MergeKeyEntry]], counts: ^^[Int]) -> MergeGroups {
@@ -1414,14 +1734,14 @@ merge_function: fn(g: ^Merge, parts: [shared3.Module], part: Int, local: Int) ->
 
 // The merged row of type row `row` of part `part`. Parts that interned the
 // same key must agree on its layout and ownership.
-merge_type: fn(g: ^Merge, parts: [shared3.Module], part: Int, row: Int) -> Int {
+merge_type: fn(g: ^Merge, groups: [[Int]], parts: [shared3.Module], part: Int, row: Int) -> Int {
     if row < 0 { return row }
     known: g.sides[part].type_new[row]
     if known >= 0 { return known }
     group: g.type_group[part][row]
     id: g.type_ids[group]
     if id >= 0 {
-        if !merge_same_type(g, g.type_part[id], parts[g.type_part[id]].types[g.type_local[id]], part, parts[part].types[row]) {
+        if !merge_same_type(groups, g.type_part[id], parts[g.type_part[id]].types[g.type_local[id]], part, parts[part].types[row]) {
             panic("type {shared3.row_key2(parts[part], row)} differs between build parts")
         }
         g.sides[part].type_new[row] = id
@@ -1443,12 +1763,12 @@ merge_type: fn(g: ^Merge, parts: [shared3.Module], part: Int, row: Int) -> Int {
 // Whether type row `a` of part `a_part` and row `b` of part `b_part` lay out
 // and own alike: their drop and clone names spell alike when they share a
 // name group.
-merge_same_type: fn(g: Merge, a_part: Int, a: shared3.Type2, b_part: Int, b: shared3.Type2) -> Bool {
-    a.kind == b.kind && a.size == b.size && a.align == b.align && a.class == b.class && a.bits == b.bits && a.signed == b.signed && merge_same_name(g, a_part, a.drop, b_part, b.drop) && merge_same_name(g, a_part, a.clone, b_part, b.clone)
+merge_same_type: fn(groups: [[Int]], a_part: Int, a: shared3.Type2, b_part: Int, b: shared3.Type2) -> Bool {
+    a.kind == b.kind && a.size == b.size && a.align == b.align && a.class == b.class && a.bits == b.bits && a.signed == b.signed && merge_same_name(groups, a_part, a.drop, b_part, b.drop) && merge_same_name(groups, a_part, a.clone, b_part, b.clone)
 }
 
-merge_same_name: fn(g: Merge, a_part: Int, a: names_mod.Name, b_part: Int, b: names_mod.Name) -> Bool {
-    g.name_group[a_part][Int{a.id}] == g.name_group[b_part][Int{b.id}]
+merge_same_name: fn(groups: [[Int]], a_part: Int, a: names_mod.Name, b_part: Int, b: names_mod.Name) -> Bool {
+    groups[a_part][Int{a.id}] == groups[b_part][Int{b.id}]
 }
 
 // The merged row of type row `local` of part `part`: its sharing group's,
@@ -1463,24 +1783,24 @@ merge_reached_type: fn(g: Merge, part: Int, local: Int) -> Int {
 
 // The merged id of name `name` of part `part`: walk name number `n` is id
 // `n + 1`, and the empty spelling stays id 0.
-merge_name: fn(g: ^Merge, parts: [shared3.Module], part: Int, name: Int) -> Int {
-    if name < 0 { return name }
-    known: g.sides[part].name_new[name]
-    if known >= 0 { return known }
-    if name == 0 {
-        g.sides[part].name_new[0] = 0
-        return 0
-    }
-    group: g.name_group[part][name]
-    ^id: g.name_ids[group]
+priv WalkNames: struct {
+    ids: [Int],
+    remaps: [[Int]]{[[Int]]{}},
+    parts: [Int]{[Int]{}},
+    locals: [Int]{[Int]{}},
+}
+
+priv merge_name: fn(names: ^WalkNames, groups: [[Int]], part: Int, name: Int) {
+    if name <= 0 || names.remaps[part][name] >= 0 { return }
+    group: groups[part][name]
+    ^id: names.ids[group]
     if id < 0 {
-        id = g.name_part.len() + 1
-        g.name_part.push(part)
-        g.name_local.push(name)
-        g.name_ids[group] = id
+        id = names.parts.len() + 1
+        names.parts.push(part)
+        names.locals.push(name)
+        names.ids[group] = id
     }
-    g.sides[part].name_new[name] = id
-    id
+    names.remaps[part][name] = id
 }
 
 merge_data: fn(g: ^Merge, parts: [shared3.Module], part: Int, row: Int) -> Int {
@@ -1509,19 +1829,34 @@ merge_data: fn(g: ^Merge, parts: [shared3.Module], part: Int, row: Int) -> Int {
 
 // Numbers what function `local` of part `part` uses, in order, from its
 // uses (ir_merge_uses).
-merge_scan: fn(g: ^Merge, parts: [shared3.Module], part: Int, local: Int) {
-    ^at: g.use_starts[part][local]
-    end: g.use_starts[part][local + 1]
+priv merge_scan: fn(g: ^Merge, groups: [[Int]], parts: [shared3.Module], part: Int, local: Int, names: ^WalkNames, number_names: Bool, starts: [[Int]], uses: [[Int]]) {
+    ^at: starts[part][local]
+    end: starts[part][local + 1]
     loop at < end {
-        kind: g.uses[part][at]
-        row: g.uses[part][at + 1]
-        at += 2
+        use_row: uses[part][at]
+        if use_row < 0 {
+            first_type: at - use_row - 1
+            if number_names {
+                loop index in (at + 1)..<first_type { merge_name(^names, groups, part, uses[part][index]) }
+            }
+            loop index in first_type..<end {
+                ty: uses[part][index]
+                if ty >= 0 && g.sides[part].type_new[ty] < 0 {
+                    _: merge_type(^g, groups, parts, part, ty)
+                }
+            }
+            return
+        }
+        kind: use_row & 3
+        row: use_row >> 2
+        at += 1
         if kind == MERGE_USE_TYPE {
-            _: merge_type(^g, parts, part, row)
+            if g.sides[part].type_new[row] >= 0 { skip }
+            _: merge_type(^g, groups, parts, part, row)
             skip
         }
         if kind == MERGE_USE_NAME {
-            _: merge_name(^g, parts, part, row)
+            if number_names { merge_name(^names, groups, part, row) }
             skip
         }
         if kind == MERGE_USE_DATA {
@@ -1530,6 +1865,65 @@ merge_scan: fn(g: ^Merge, parts: [shared3.Module], part: Int, local: Int) {
         }
         _: merge_function(^g, parts, part, row)
     }
+}
+
+// The root prefix is immutable. Name numbering cannot discover functions,
+// so it can run beside type, data and function discovery. A shell header
+// gives the length of its raw name prefix. Newly discovered functions follow the
+// prefix in exactly the same order on both lanes.
+priv merge_root_names: fn(input: ^^WalkNames, groups: [[Int]], starts: [[Int]], uses: [[Int]], owners: [Int], locals: [Int]) -> WalkNames {
+    ^names: ^^input
+    loop (index, part) in owners {
+        local: locals[index]
+        start: starts[part][local]
+        end: starts[part][local + 1]
+        if start < end && uses[part][start] < 0 {
+            first_type: start - uses[part][start] - 1
+            loop at in (start + 1)..<first_type { merge_name(^names, groups, part, uses[part][at]) }
+            skip
+        }
+        loop at in start..<end {
+            item: uses[part][at]
+            if (item & 3) == MERGE_USE_NAME { merge_name(^names, groups, part, item >> 2) }
+        }
+    }
+    names
+}
+
+priv merge_walk_rows: fn(g: ^Merge, parts: [shared3.Module], groups: [[Int]], starts: [[Int]], uses: [[Int]]) -> Int {
+    ^names: WalkNames{ids: foundation.compiler_take_rows<Int>(^g.name_ids)}
+    names.parts.try_reserve(names.ids.len()) !! ()
+    names.locals.try_reserve(names.ids.len()) !! ()
+    loop part in 0..<g.sides.len() {
+        names.remaps.push(foundation.compiler_take_rows<Int>(^g.sides[part].name_new))
+    }
+    ^cursor: 0
+    if parts.len() > 1 && g.function_part.len() >= MERGE_MIN_ROWS_FOR_THREADS {
+        owners: g.function_part.copy()
+        locals: g.function_local.copy()
+        input: replace(^names, WalkNames{ids: [Int]{}})
+        ir_merge_walk_group: #Task(.Group) {
+            naming: #Task ^^input { merge_root_names(^^input, groups, starts, uses, owners, locals) }
+            loop cursor < owners.len() {
+                merge_scan(^g, groups, parts, owners[cursor], locals[cursor], ^names, false, starts, uses)
+                cursor += 1
+            }
+            names = threads.compiler_threads_joined(naming)
+        }
+    }
+    loop cursor < g.function_part.len() {
+        part: g.function_part[cursor]
+        local: g.function_local[cursor]
+        merge_scan(^g, groups, parts, part, local, ^names, true, starts, uses)
+        cursor += 1
+    }
+    loop part in 0..<g.sides.len() {
+        g.sides[part].name_new = foundation.compiler_take_rows<Int>(^names.remaps[part])
+    }
+    g.name_ids = ^^names.ids
+    g.name_part = ^^names.parts
+    g.name_local = ^^names.locals
+    cursor
 }
 
 // Rewrites a merged function's operands and names from its part's rows to
@@ -1544,16 +1938,21 @@ merge_rewrite: fn(side: MergeSide, fixes: MergeFixes, local: Int, f: ^shared3.Fu
         f.loop_proofs[at].local = merge_renamed(side, f.loop_proofs[at].local)
         f.loop_proofs[at].element = merge_renamed(side, f.loop_proofs[at].element)
     }
+    if f.result >= 0 {
+        result: side.type_new[f.result]
+        f.result = result
+    }
+    // The walk already consumed wave anchors. Remap the remaining
+    // signature slots before skipping the absent operand fixups.
+    shell: f.retained_walk && f.op.len() == 0
+    if shell && f.slot_type.len() == 0 { return }
     loop slot in 0..<f.slot_type.len() {
         ty: f.slot_type[slot]
         if ty >= 0 { f.slot_type[slot] = side.type_new[ty] }
         name: f.slot_name[slot]
         if name >= 0 { f.slot_name[slot] = side.name_new[name] }
     }
-    if f.result >= 0 {
-        result: side.type_new[f.result]
-        f.result = result
-    }
+    if shell { return }
     loop index in fixes.starts[local]..<fixes.starts[local + 1] {
         site: fixes.sites[index]
         at: site >> 2
@@ -1625,8 +2024,9 @@ merge_recursive: fn(g: Merge) -> [Bool] {
     loop _ in 0..<count { taken_seen.push(false) }
     loop id in 0..<count {
         part: g.function_part[id]
-        local: g.function_local[id]
         calls.start.push(calls.to.len())
+        if g.calls[part].is_empty() && g.addrs[part].is_empty() { skip }
+        local: g.function_local[id]
         c_start: g.call_starts[part][local]
         c_end: g.call_starts[part][local + 1]
         loop k in c_start..<c_end {
@@ -1661,6 +2061,12 @@ MergeRewriteWork: struct {
 merge_rewrite_owned_work: fn(work: ^^MergeRewriteWork, sides: [MergeSide], recursive: [Bool], stop_points: Bool, order: [Int]) -> [shared3.Function] {
     ^owned: ^^work
     ^sources: merge_rewrite_parts(^owned.parts, sides, recursive, stop_points)
+    // A single source already owns the complete output allocation.
+    if sources.len() == 1 {
+        ^only: threads.compiler_threads_taken(^sources)
+        only.reverse()
+        return only
+    }
     // Each worker returned its definitions in reverse first-use order.
     // Drain them directly into the one final allocation.
     ^rows: [shared3.Function]{}
@@ -1668,8 +2074,7 @@ merge_rewrite_owned_work: fn(work: ^^MergeRewriteWork, sides: [MergeSide], recur
     // variant can relocate the entire array of wide function headers.
     rows.try_reserve(order.len() + order.len() /% 8) !! ()
     loop part in order {
-        row: sources[part].pop() ?? panic("a merged function has no rewritten row")
-        rows.push(^^row)
+        rows.push(sources[part].pop() ?? panic("a merged function has no rewritten row"))
     }
     rows
 }
@@ -1681,19 +2086,28 @@ merge_take_functions_and_rows: fn(out: ^shared3.Module, parts: ^[shared3.Module]
     stops: out.stop_points
     if parts.len() > 1 {
         ir_merge_take_group: #Task(.Group) {
-            dropping: #Task ^^dead { merge_drop_dead(^^dead) }
             rewriting: #Task ^^work {
                 merge_rewrite_owned_work(^^work, g.sides, recursive, stops, g.function_part)
             }
+            keys: #Task merge_prepared_keys(g)
+            dropping: #Task ^^dead { merge_drop_dead(^^dead) }
             if trace_sink == .Val(sink) { sink.begin("ir.merge.rows", "", -1, -1) }
             merge_rows(^out, ^parts, g, roots, entry, part_remaps, base_types: base_types)
             if trace_sink == .Val(sink) {
                 sink.end("ir.merge.rows", out.types.len())
                 sink.begin("ir.merge.rewrite_wait", "", -1, -1)
             }
+            // The part modules no longer own their function lists. Drop
+            // their remaining tables during the ordered function drain.
+            retired: foundation.compiler_take_rows<shared3.Module>(^parts)
+            releasing: #Task ^^retired { merge_release(^^retired) }
             out.functions = threads.compiler_threads_joined(rewriting)
             if trace_sink == .Val(sink) { sink.end("ir.merge.rewrite_wait", out.functions.len()) }
+            columns: threads.compiler_threads_joined(keys)
+            out.function_rows = ^^columns.rows
+            merge_disambiguate(^out, columns.duplicates)
             _: threads.compiler_threads_joined(dropping)
+            _: threads.compiler_threads_joined(releasing)
         }
     } else {
         out.functions = merge_rewrite_owned_work(^^work, g.sides, recursive, stops, g.function_part)
@@ -1751,17 +2165,19 @@ merge_rewrite_owned_part: fn(part: ^^MergePart, side: MergeSide, recursive: [Boo
     ^owned: ^^part
     ^rows: foundation.compiler_take_rows<shared3.Function>(^owned.functions)
     ^places: [loop local in 0..<rows.len() { local }]
-    ^locals: [loop local in 0..<rows.len() { local }]
+    // Below next, places maps displaced originals to their positions.
+    // At and above next it maps positions back to originals. An unpicked
+    // original >= next still occupies its own position.
     ^next: 0
     ^at: side.kept.len()
     loop at > 0 {
         at -= 1
         local: side.kept[at]
-        pos: places[local]
+        pos: if local < next { places[local] } else { local }
         if pos != next {
             rows.swap(pos, next)
-            moved: locals[next]
-            locals[pos] = moved
+            moved: places[next]
+            places[pos] = moved
             places[moved] = pos
         }
         merge_rewrite(side, owned.fixes, local, ^rows[next])
@@ -1807,10 +2223,11 @@ MergeRoot: struct {
 
 // A part's merge input, made on its build thread (ir_merge_prepare): its
 // hashed key entries (no sorting required), and per function `local` the
-// rows it uses, in walk order and each row once, as (kind, row) pairs
-// `uses[use_starts[local]..<use_starts[local + 1]]` (kinds: IR_MERGE_USE_*).
+// rows it uses in walk order. Ordinary uses are tagged. A negative
+// shell header precedes raw names followed by raw types.
 MergePrep: struct {
     function_names: [Int],
+    side: MergeSide,
     helper_bodies: [Int]{[Int]{}},
     fixes: MergeFixes,
     types: [MergeKeyEntry],
@@ -1852,7 +2269,7 @@ merge_serial: fn(built: ^^Module) -> Module {
 // `trace_sink` each step is a span: `ir.merge.group` (ir_merge_new),
 // `ir.merge.walk` and `ir.merge.functions` (including `ir.merge.deltas_graph`
 // and the `ir.merge.rows` work concurrent with function rewrite) and
-// `ir.merge.keys` (the key maps, while the parts drop).
+// `ir.merge.keys` (single-part bindings and final remap release).
 merge2: fn(built: ^^[Module], prepared: ^^[MergePrep], roots: [MergeRoot], entry: Int, base_interner: ^^foundation.Interner, trace_sink: trace.CompilerTraceSink?) -> Module {
     merge_with(built, prepared, roots, entry, ^^base_interner, false, trace_sink)
 }
@@ -1863,24 +2280,29 @@ merge_with: fn(built: ^^[Module], prepared: ^^[MergePrep], roots: [MergeRoot], e
     ^g: merge_new(parts, prepared, roots, base_types: base_types, base_names: base_names)
     if trace_sink == .Val(sink) { sink.end("ir.merge.group", g.function_ids.len()) }
     if trace_sink == .Val(sink) { sink.begin("ir.merge.walk", "", -1, -1) }
-    g.function_part.try_reserve(g.function_ids.len()) !! ()
-    g.function_local.try_reserve(g.function_ids.len()) !! ()
-    g.name_part.try_reserve(g.name_ids.len()) !! ()
-    g.name_local.try_reserve(g.name_ids.len()) !! ()
     g.type_part.try_reserve(g.type_ids.len()) !! ()
     g.type_local.try_reserve(g.type_ids.len()) !! ()
     g.data_part.try_reserve(g.data_ids.len()) !! ()
     g.data_local.try_reserve(g.data_ids.len()) !! ()
-    loop root in roots { _: merge_function(^g, parts, root.part, root.local) }
-    ^cursor: 0
-    loop cursor < g.function_part.len() {
-        part: g.function_part[cursor]
-        local: g.function_local[cursor]
-        merge_scan(^g, parts, part, local)
-        cursor += 1
-    }
+    groups: foundation.compiler_take_rows<[Int]>(^g.name_group)
+    starts: foundation.compiler_take_rows<[Int]>(^g.use_starts)
+    uses: foundation.compiler_take_rows<[Int]>(^g.uses)
+    cursor: merge_walk_rows(^g, parts, groups, starts, uses)
     if trace_sink == .Val(sink) { sink.end("ir.merge.walk", cursor) }
     if trace_sink == .Val(sink) { sink.begin("ir.merge.functions", "", -1, -1) }
+    // Address sites can point to a local stub. Mark the body selected by
+    // the merge, even when the referencing worker did not build it.
+    loop part in 0..<g.addrs.len() {
+        if g.addrs[part].len() == 0 { skip }
+        loop source in g.sides[part].kept {
+            loop edge in g.addr_starts[part][source]..<g.addr_starts[part][source + 1] {
+                local: g.addrs[part][edge]
+                target: g.sides[part].function_new[local]
+                if target < 0 { skip }
+                parts[g.function_part[target]].functions[g.function_local[target]].address_taken = true
+            }
+        }
+    }
     work: MergeRewriteWork{parts: merge_function_lists(^parts, ^g.sides)}
     ^out: module_new()
     if interner_live(base_interner) { out.interner.push(^^base_interner) }
@@ -1902,37 +2324,25 @@ merge_with: fn(built: ^^[Module], prepared: ^^[MergePrep], roots: [MergeRoot], e
     }
     if trace_sink == .Val(sink) { sink.end("ir.merge.deltas_graph", part_remaps.len()) }
     dead: MergeDead{
-        use_starts: foundation.compiler_take_rows<[Int]>(^g.use_starts),
-        uses: foundation.compiler_take_rows<[Int]>(^g.uses),
+        use_starts: ^^starts,
+        uses: ^^uses,
         function_group: foundation.compiler_take_rows<[Int]>(^g.function_group),
         function_job: foundation.compiler_take_rows<Int>(^g.function_job),
-        name_group: foundation.compiler_take_rows<[Int]>(^g.name_group),
+        name_group: ^^groups,
         data_group: foundation.compiler_take_rows<[Int]>(^g.data_group),
         call_starts: foundation.compiler_take_rows<[Int]>(^g.call_starts),
         calls: foundation.compiler_take_rows<[Int]>(^g.calls),
         addr_starts: foundation.compiler_take_rows<[Int]>(^g.addr_starts),
         addrs: foundation.compiler_take_rows<[Int]>(^g.addrs),
     }
+    multiple: parts.len() > 1
+    large: merge_row_count(parts) >= MERGE_MIN_ROWS_FOR_THREADS
     merge_take_functions_and_rows(^out, ^parts, g, roots, entry, recursive, ^^dead, part_remaps, ^^work, trace_sink, base_types: base_types)
     if trace_sink == .Val(sink) { sink.end("ir.merge.functions", out.functions.len()) }
-    // The parts are read no more. Past IR_MERGE_MIN_ROWS_FOR_THREADS they drop
-    // on threads of their own while this one fills the merged key maps; a
-    // smaller merge fills them here and its parts drop as it returns. The
-    // parts move into the dropping thread, so none is shared with this one.
+    // Multi-part bindings and part retirement joined alongside rewrite.
     if trace_sink == .Val(sink) { sink.begin("ir.merge.keys", "", -1, -1) }
-    if merge_row_count(parts) < MERGE_MIN_ROWS_FOR_THREADS {
-        merge_key_rows(^out, g)
-        if trace_sink == .Val(sink) { sink.end("ir.merge.keys", -1) }
-        return out
-    }
-    fn_ids: foundation.compiler_take_rows<Int>(^g.function_ids)
-    ir_merge_release_group: #Task(.Group) {
-        dropped: #Task ^^parts { merge_release(parts) }
-        dropped_g: #Task ^^g { merge_release_merge(^^g) }
-        merge_key_rows_ids(^out, fn_ids)
-        _: threads.compiler_threads_joined(dropped)
-        _: threads.compiler_threads_joined(dropped_g)
-    }
+    if !multiple { merge_key_rows(^out, g) }
+    if large { _: merge_release_merge(^^g) }
     if trace_sink == .Val(sink) { sink.end("ir.merge.keys", -1) }
     out
 }
@@ -1940,26 +2350,38 @@ merge_with: fn(built: ^^[Module], prepared: ^^[MergePrep], roots: [MergeRoot], e
 // Part `m`'s merge input (IRMergePrep), made on the thread that built it:
 // its data key entries (types and names are grouped directly from `parts`
 // with zero string copies in `merge_new`), and per function `local` the
-// rows it uses, in walk order and each row once, as (kind, row) pairs
-// `uses[use_starts[local]..<use_starts[local + 1]]` (kinds: IR_MERGE_USE_*).
-merge_prepare: fn(m: Module) -> MergePrep {
+// rows it uses in walk order. Ordinary uses are tagged. A negative
+// shell header precedes raw names followed by raw types.
+merge_prepare: fn(m: Module, anchors: RetainedTypes{RetainedTypes{}}) -> MergePrep {
     fn_count: m.functions.len()
     ^function_names: [Int]{}
+    ^symbols: [U64]{}
+    symbols.try_reserve(fn_count) !! ()
     ^helper_bodies: [Int]{}
     function_names.try_reserve(fn_count) !! ()
     name_rows: names_mod.name_count(m.names)
-    ^seen: MergeSeen{types: merge_unset(m.types.len()), names: merge_unset(name_rows), data: merge_unset(m.data_start.len()), functions: merge_unset(fn_count), calls: merge_unset(fn_count), addrs: merge_unset(fn_count)}
+    // Reuse the initial remaps as bulk-fill templates. Stamps are
+    // independent copies, mutated only by this part's dependency walk.
+    ^side: MergeSide{function_new: merge_unset(fn_count), type_new: merge_unset(m.types.len()), name_new: merge_unset(name_rows), data_new: merge_unset(m.data_start.len()), symbols: [U64]{}, keys: [Int]{}}
+    ^seen: MergeSeen{types: side.type_new.copy(), names: side.name_new.copy(), data: side.data_new.copy(), functions: side.function_new.copy(), calls: side.function_new.copy(), addrs: side.function_new.copy()}
     ^use_starts: [Int]{}
     ^uses: [Int]{}
     ^call_starts: [Int]{}
     ^calls: [Int]{}
     ^addr_starts: [Int]{}
     ^addrs: [Int]{}
+    // Every signature contributes one boundary per column. Reserve the
+    // common header uses before walking the variable-length dependencies.
+    use_starts.try_reserve(fn_count + 1) !! ()
+    call_starts.try_reserve(fn_count + 1) !! ()
+    addr_starts.try_reserve(fn_count + 1) !! ()
+    uses.try_reserve(fn_count * 8 + anchors.rows.len()) !! ()
     ^has_entry_check: false
     ^fixes: MergeFixes{}
     fixes.starts.try_reserve(fn_count + 1) !! ()
     loop (local, f) in m.functions {
         function_names.push(Int{f.key.id})
+        symbols.push(f.symbol_hash)
         if f.op.len() > 0 {
             key: m.names.texts[Int{f.key.id}]
             if (key.starts_with("#drop<") || wave_copy_key(key)) && (named_function(m, f.key) ?? -1) == local {
@@ -1971,12 +2393,18 @@ merge_prepare: fn(m: Module) -> MergePrep {
         call_starts.push(calls.len())
         addr_starts.push(addrs.len())
         fixes.starts.push(fixes.sites.len())
-        merge_uses(f, local, ^seen, ^uses, ^calls, ^addrs, ^fixes.sites)
+        merge_uses(f, local, anchors, ^seen, ^uses, ^calls, ^addrs, ^fixes.sites)
     }
     use_starts.push(uses.len())
     call_starts.push(calls.len())
     addr_starts.push(addrs.len())
     fixes.starts.push(fixes.sites.len())
-    MergePrep{function_names: function_names, helper_bodies: ^^helper_bodies, fixes: ^^fixes, types: [MergeKeyEntry]{}, names: [MergeKeyEntry]{}, texts: merge_column_entries(m.data_rows_keys, m.data_rows), constants: merge_column_entries(m.constant_rows_keys, m.constant_rows), use_starts: use_starts, uses: uses, call_starts: call_starts, calls: calls, addr_starts: addr_starts, addrs: addrs, has_entry_check: has_entry_check}
+    // Allocate the remaps on the owning build seat. Empty names never
+    // consume a first-use ID, including in a retained signature.
+    side.symbols = ^^symbols
+    side.keys = function_names.copy()
+    side.kept.try_reserve(fn_count) !! ()
+    if name_rows > 0 { side.name_new[0] = 0 }
+    MergePrep{side: ^^side, function_names: function_names, helper_bodies: ^^helper_bodies, fixes: ^^fixes, types: [MergeKeyEntry]{}, names: [MergeKeyEntry]{}, texts: merge_column_entries(m.data_rows_keys, m.data_rows), constants: merge_column_entries(m.constant_rows_keys, m.constant_rows), use_starts: use_starts, uses: uses, call_starts: call_starts, calls: calls, addr_starts: addr_starts, addrs: addrs, has_entry_check: has_entry_check}
 }
 }

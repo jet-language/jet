@@ -374,6 +374,11 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         return rule_expr_node(^type_delta, tables, foundation.ast_over_expr_copy(tables, own, expression).value, known, ^scope, program, environment, check, allow_fn_ref: allow_fn_ref)
     }
     if kind == .Lambda {
+        // Splices identify the original expression by span. FunctionInfo
+        // carries the signature separately. Checking still sees the full AST.
+        if scope.skips_bodies {
+            return rule_expr_built(^type_delta, program, environment, "Lambda", "", known, span, scope.file, ^args)
+        }
         lambda: foundation.ast_over_expr_lambda(tables, own, expression).lambda
         ^param_types: [foundation.TypeID]{}
         ^result: foundation.type_none()
@@ -1145,22 +1150,23 @@ priv RuleNominalIndex: struct {
     }
 }
 
+// Compare the live registry in place. Only an invalidation needs an owned
+// snapshot of every module name, marker list and settlement bit.
+priv rule_registry_matches: fn(graph: shared3.RegistrationGraph, previous: RuleRegistryStamp) -> Bool {
+    if previous.package_identity != graph.package_identity || previous.modules.len() != graph.modules.len() || previous.declarations != graph.decls.rows.len() || previous.complete != graph.complete || previous.settled != graph.settled_modules || previous.failure_solved != graph.failure_solved || previous.layout != layout.jet_target_layout_from_machine(graph.target_machine) { return false }
+    loop (i, m) in graph.modules {
+        if previous.modules[i].identity != m.module_identity || previous.modules[i].name != m.module_name || previous.modules[i].impls != m.impls.len() || previous.modules[i].markers != m.marker_rows || previous.modules[i].rows != shared3.graph_module_mark(m) { return false }
+    }
+    true
+}
+
 priv rule_target_cache_validate: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache) {
     if cache.validated { return }
     cache.validated = true
-    stamp: RuleRegistryStamp{
-        package_identity: graph.package_identity.copy(),
-        modules: [loop m in graph.modules { RuleModuleStamp{identity: m.module_identity, name: m.module_name.copy(), rows: shared3.graph_module_mark(m), impls: m.impls.len(), markers: m.marker_rows.copy()} }],
-        declarations: graph.decls.rows.len(),
-        complete: graph.complete,
-        settled: graph.settled_modules.copy(),
-        failure_solved: graph.failure_solved,
-        layout: layout.jet_target_layout_from_machine(graph.target_machine),
-    }
     // Later body passes can append interner rows. A rollback below any
     // landed column invalidates all handles, even with the same registry.
     now: foundation.interner_marks(graph.interner)
-    ^reuse: if cache.registry == .Val(previous) { previous == stamp } else { false }
+    ^reuse: if cache.registry == .Val(previous) { rule_registry_matches(graph, previous) } else { false }
     if cache.floor == .Val(old) {
         reuse = reuse && now.names >= old.names && now.types >= old.types && now.key_spans >= old.key_spans && now.ranges >= old.ranges && now.nodes >= old.nodes
     }
@@ -1174,6 +1180,15 @@ priv rule_target_cache_validate: fn(graph: shared3.RegistrationGraph, cache: ^sh
         cache.module_by_name = RuleModuleIndex{}
         cache.functions = shared3.ComptimeRuleIndex{}
         cache.marker_registries = [shared3.MarkerRegistry?]{}
+        stamp: RuleRegistryStamp{
+            package_identity: graph.package_identity.copy(),
+            modules: [loop m in graph.modules { RuleModuleStamp{identity: m.module_identity, name: m.module_name.copy(), rows: shared3.graph_module_mark(m), impls: m.impls.len(), markers: m.marker_rows.copy()} }],
+            declarations: graph.decls.rows.len(),
+            complete: graph.complete,
+            settled: graph.settled_modules.copy(),
+            failure_solved: graph.failure_solved,
+            layout: layout.jet_target_layout_from_machine(graph.target_machine),
+        }
         cache.registry = Val(^^stamp)
     }
     cache.floor = Val(now)
@@ -1921,11 +1936,13 @@ rule_lowered_code: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         check.diagnostics.push(shared3.error2("E0916", span, "`{rule.marker}.lower` produced a template with a `{name}` block", "a block's rule can't be checked yet inside a lowering template, and it would be ignored", "move the block into a function and call it from the `#code {{ … }}` template returned by `{rule.marker}.lower`"))
         return None
     }
-    ^remap: [names_mod.Name]{}
-    loop text in parsed.names.texts {
-        remap.push(shared3.intern_name(program, ^check.context, text))
+    // Resolve the shared lexer prefix by ID. Only names missing from
+    // the frozen table need the worker delta, in original local order.
+    ^resolved: names_mod.name_table_resolve(graph.interner.names, parsed.names)
+    loop id in resolved.unresolved {
+        resolved.remap[id] = shared3.intern_name(program, ^check.context, parsed.names.texts[id])
     }
-    remap_mod.ast_tables_remap_names(^parsed.program.tables, 0, remap)
+    remap_mod.ast_tables_remap_names(^parsed.program.tables, 0, resolved.remap)
     rule_template_own_names(program, tables, ^check, ^parsed.program.tables, receiver, args)
     rule_template_types(^type_delta, graph, ^parsed.program.tables, module_index, environment.generic_params)
     shared3.sync_own_names(^check)
@@ -2153,6 +2170,7 @@ RuleExprScope: struct {
     in_body: Bool,
     depth: Int,
     active_fns: [String],
+    skips_bodies: Bool{false},
     // One graph and caller per quotation. Cache fallback hits and misses
     // across recursive expansions, never a borrowed AST or an owned Func.
     func_items: RuleItemIndex{RuleItemIndex{}},
@@ -2166,7 +2184,8 @@ RuleExprScope: struct {
 // Build all of a call's argument trees in one quotation scope. Resolve the
 // first-use slots only after the last argument can reuse those lambdas.
 rule_expr_info: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expression: foundation.ExprNode, ty: foundation.TypeID, scope: ^RuleExprScope, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck, spread: foundation.Span?{None}) -> foundation.TComptimeValue {
-    value: rule_expr_take(rule_expr_node(^type_delta, tables, expression, ty, ^scope, program, environment, check, allow_fn_ref: true))
+    allow_fn_ref: !scope.skips_bodies
+    value: rule_expr_take(rule_expr_node(^type_delta, tables, expression, ty, ^scope, program, environment, check, allow_fn_ref: allow_fn_ref))
     // The parser keeps the spread on the argument, outside its expression.
     // A top-level CompilerArg has one tree, so keep the operand under the
     // same spread marker that a nested call supplies to its argument list.
@@ -2298,6 +2317,9 @@ priv(package) sema_rule_target_cache_ensure_nominals: fn(graph: RegistrationGrap
     rule_target_cache_validate(graph, ^cache)
     if cache.nominals_indexed { return }
     cache.nominals_indexed = true
+    ^expected_keys: 0
+    loop m in graph.modules { expected_keys += 2 * m.nominals.len() }
+    cache.nominal_by_key = RuleNominalIndex{names: names_mod.name_column_table(expected_keys), rows: names_mod.name_column(expected_keys)}
     loop mod_idx in 0..<graph.modules.len() {
         mod_name: graph.modules[mod_idx].module_name
         nom_count: graph.modules[mod_idx].nominals.len()
@@ -2308,7 +2330,7 @@ priv(package) sema_rule_target_cache_ensure_nominals: fn(graph: RegistrationGrap
                 names_mod.name_column_set_first(^cache.nominal_by_key.names, ^cache.nominal_by_key.rows, ik, packed)
             }
             mn: "{mod_name}.{graph.modules[mod_idx].nominals[ni].symbol.name}"
-            names_mod.name_column_set_first(^cache.nominal_by_key.names, ^cache.nominal_by_key.rows, mn, packed)
+            if mn != ik { names_mod.name_column_set_first(^cache.nominal_by_key.names, ^cache.nominal_by_key.rows, mn, packed) }
         }
     }
 }

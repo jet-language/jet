@@ -260,33 +260,19 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
     if kind == foundation.TypeKind.Option {
         inner: tid_a(m, p, ty)
         if !pointee_lays_out(^m, p, inner, laying) { return None }
-        if shared3.raw_pointer(m, p, inner) {
-            // One word: the pointer itself when present, null when absent
-            // (the null niche: no live storage lies at address 0); nothing
-            // to drop or copy.
-            ^word: shared3.layout2(shared3.TypeKind2.Word, tid, 8, 8, shared3.Class.Integer, false, 64, names_mod.name_empty())
+        plan: option_layout(^m, p, inner, laying)
+        if plan.storage == .Niche {
+            null_niche: plan.sentinel == Val(0)
+            drop: if plan.bytes.needs_drop { shared3.name_of(^m, "jet_rt_int_drop") } else { names_mod.name_empty() }
+            ^word: shared3.layout2(shared3.TypeKind2.Word, tid, plan.bytes.size, plan.bytes.alignment, shared3.Class.Integer, !null_niche && plan.bytes.size == 8, plan.bytes.size * 8, drop)
+            if plan.bytes.needs_drop { word.clone = shared3.name_of(^m, "jet_rt_int_clone") }
             word.option_word = true
-            word.option_null = true
-            return Val(shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), word))
-        }
-        if option_int_payload(^m, p, inner, laying) {
-            // One word (Build.jet IR_OPTION_INT_NONE): the Int's own when
-            // present, the niche 2^62 when absent; it drops and copies as
-            // the Int does.
-            ^word: shared3.layout2(shared3.TypeKind2.Word, tid, 8, 8, shared3.Class.Integer, true, 64, shared3.name_of(^m, "jet_rt_int_drop"))
-            word.clone = shared3.name_of(^m, "jet_rt_int_clone")
-            word.option_word = true
-            return Val(shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), word))
-        }
-        if option_scalar_payload(^m, p, inner, laying) {
-            // One word: the scalar's zero-extended word when present, the
-            // niche 2^62 when absent; nothing to drop or copy.
-            ^word: shared3.layout2(shared3.TypeKind2.Word, tid, 8, 8, shared3.Class.Integer, true, 64, names_mod.name_empty())
-            word.option_word = true
+            word.option_null = null_niche
+            word.option_sentinel = plan.sentinel ?? 0
             return Val(shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), word))
         }
         // A box pointer, null when absent; its payload lies at offset 0.
-        boxed: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Pointer, tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+        boxed: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Pointer, tid, plan.bytes.size, plan.bytes.alignment, shared3.Class.Pointer, false, plan.bytes.size * 8, names_mod.name_empty()))
         // Mark concrete first so any cyclic self-reference through `inner`
         // observes a non-POD drop before `pointee_row_in` finishes, then
         // upgrade to a canonical POD box only when `inner` is acyclic & POD.
@@ -302,8 +288,7 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
     if kind == foundation.TypeKind.Result {
         ok: tid_a(m, p, ty)
         err: tid_b(m, p, ty)
-        // A box pointer: selector word at 0 (Ok 1, Err 0), payload at 8. A
-        // view Result (an allocator view's Ok) is a row of its own: its box
+        // A view Result (an allocator view's Ok) is a row of its own: its box
         // owns no Ok payload and keeps the storage's address after the
         // payloads (ir_view_result_tail).
         if !pointee_lays_out(^m, p, ok, laying) || !pointee_lays_out(^m, p, err, laying) {
@@ -311,7 +296,33 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
         }
         is_view: shared3.allocator_view_type(m, p, ok)
         key: if is_view { "view:{foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty))}" } else { foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)) }
-        boxed: shared3.intern_type(^m, key, shared3.layout2(shared3.TypeKind2.Pointer, tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+        // A recursive arm cannot supply a finite independent row. The
+        // allocator view also carries a hidden storage address in its box.
+        if !is_view {
+            if pointee_row_in(^m, p, ok, laying) == .Val(success) && pointee_row_in(^m, p, err, laying) == .Val(failure) {
+                first: m.types[success]
+                second: m.types[failure]
+                left: layout_mod.ByteLayout{size: first.size, alignment: first.align, stride: first.size, needs_drop: first.drop.id != U32{0}}
+                right: layout_mod.ByteLayout{size: second.size, alignment: second.align, stride: second.size, needs_drop: second.drop.id != U32{0}}
+                candidate: layout_mod.jet_target_layout_inline_result(left, right)
+                if candidate.storage == .InlineTagged {
+                    bytes: candidate.bytes
+                    ^carrier: shared3.layout2(shared3.TypeKind2.Aggregate, tid, bytes.size, bytes.alignment, shared3.Class.Pointer, false, 64, names_mod.name_empty())
+                    carrier.result_inline = true
+                    inline_row: shared3.intern_type(^m, key, carrier)
+                    // A recursive descent may have interned the boxed
+                    // carrier before its enclosing record finished.
+                    if !m.types[inline_row].result_inline { return Val(inline_row) }
+                    if bytes.needs_drop {
+                        glue: shared3.drop_name(^m, inline_row)
+                        m.types[inline_row].drop = glue
+                    }
+                    return Val(inline_row)
+                }
+            }
+        }
+        plan: layout_mod.jet_target_layout_result()
+        boxed: shared3.intern_type(^m, key, shared3.layout2(shared3.TypeKind2.Pointer, tid, plan.bytes.size, plan.bytes.alignment, shared3.Class.Pointer, false, plan.bytes.size * 8, names_mod.name_empty()))
         marked: shared3.mark_box(^m, boxed)
         if !m.alloc_types && !is_view {
             if pointee_row_in(^m, p, ok, laying) == .Val(ok_row) && shared3.is_pod_row(^m, p, ok_row) {
@@ -320,7 +331,7 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
                     err_sz: m.types[err_row].size
                     payload_sz: if ok_sz > err_sz { ok_sz } else { err_sz }
                     m.types[boxed].drop = names_mod.name_empty()
-                    return Val(shared3.mark_box_pod(^m, boxed, 8 + shared3.align8(payload_sz)))
+                    return Val(shared3.mark_box_pod(^m, boxed, plan.payload_offsets[0] + shared3.align8(payload_sz)))
                 }
             }
         }
@@ -500,12 +511,21 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
             // copy: the row owns its spelling; the program keeps the declaration's key.
             key: definition.key
             keyed_tid: if args.len() == 0 { shared3.type_make2(^m, p, foundation.TypeView.Named{name: key.copy()}) } else { shared3.type_make2(^m, p, foundation.TypeView.Apply{name: key.copy(), args: shared3.type_args2(m, p, ty)}) }
-            // The checked plan is complete before any part interns a row.
-            // Never materialize members here: a List may lead right back
-            // to this row without contributing its element to the width.
-            if definition.enum_inline_bytes > 0 {
-                inline_row: shared3.intern_type(^m, "enum:{identity}", shared3.layout2(shared3.TypeKind2.Aggregate, keyed_tid, definition.enum_inline_bytes, layout_mod.JET_TARGET_LAYOUT_WORD_BYTES, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
-                if definition.enum_inline_drop {
+            // Closed declarations carry an exact width. For an open
+            // declaration sema records the frame upper bound instead.
+            ^width: definition.enum_inline_bytes
+            ^drops: definition.enum_inline_drop
+            if width > 0 && args.len() > 0 {
+                if laying_at(laying, identity) >= 0 { return None }
+                width = 0
+                if generic_enum_layout(^m, p, row, args, identity, laying, variants.len()) == .Val(plan) && plan.storage == .InlineTagged {
+                    width = plan.bytes.size
+                    drops = plan.bytes.needs_drop
+                }
+            }
+            if width > 0 {
+                inline_row: shared3.intern_type(^m, "enum:{identity}", shared3.layout2(shared3.TypeKind2.Aggregate, keyed_tid, width, layout_mod.JET_TARGET_LAYOUT_WORD_BYTES, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+                if drops {
                     glue: shared3.drop_name(^m, inline_row)
                     m.types[inline_row].drop = glue
                 }
@@ -1140,6 +1160,10 @@ record_member_arg: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
             // stands in for it, null for None.
             word: shared3.load_at2(m, ^b, holder, at, member.ty)
             scratch: shared3.out_slot(p, ^m, ^b, 1)
+            if m.types[member.ty].size < 8 {
+                zero: shared3.word_const(^m, ^b, 0)
+                shared3.emit2(^b.f, shared3.Op2.Store, -1, scratch, 0, zero, b.line)
+            }
             shared3.emit2(^b.f, shared3.Op2.Store, -1, scratch, 0, word, b.line)
             lent: shared3.temp2(m, ^b, pointer_row)
             shared3.emit2(^b.f, shared3.Op2.Const, lent, 0, -1, -1, b.line)
@@ -1446,44 +1470,41 @@ pointee_row_in: fn(m: ^shared3.Module, p: shared3.Program, written: foundation.T
     shared3.value_type_in(^m, p, written, laying)
 }
 
-// Whether an Option of `written` (which lays out) is one inline word: its
-// payload is laid out as an exact Int (Int itself, a tagged, ranged or
-// measured Int, or a declared type whose base is Int).
-option_int_payload: fn(m: ^shared3.Module, p: shared3.Program, written: foundation.TypeID, laying: [String]) -> Bool {
-    ty: shared3.untag2(m, p, written)
-    if shared3.tid_kind(m, p, ty) == {
-        .Int -> return true
-        .Named | .Never | .Apply | .InlineRange | .Quantity | .Measure -> {}
-        .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .Float32 | .Tagged | .Union | .Case -> return false
+// A write window stores only the payload bytes. A signed narrow word
+// could leave stale high bits, so only unsigned narrow words qualify.
+// Nested compact Options consume successive invalid payload values.
+priv option_layout: fn(m: ^shared3.Module, p: shared3.Program, written: foundation.TypeID, laying: [String]) -> layout_mod.SumLayoutDescriptor {
+    if shared3.raw_pointer(m, p, written) { return layout_mod.jet_target_layout_option(.NonNull) }
+    ^ty: shared3.untag2(m, p, written)
+    ^depth: 1
+    loop shared3.tid_kind(m, p, ty) == .Option {
+        depth += 1
+        if depth > 254 { return layout_mod.jet_target_layout_option(.Other) }
+        ty = shared3.untag2(m, p, tid_a(m, p, ty))
     }
-    row: option_payload_row(^m, p, ty, laying) ?? return false
-    m.types[row].kind == .Int
-}
-
-// Whether an Option of `written` (which lays out) is one inline word of a
-// scalar payload: one with no drop whose zero-extended word stays below the
-// niche 2^62 (Build.jet IR_OPTION_INT_NONE): a Bool, a Char, an unsigned
-// word of up to 62 bits or a payload-free enum's variant index. A signed
-// word is not one: a write window into the payload stores only its own
-// bytes, which would leave a negative value's high bytes behind.
-option_scalar_payload: fn(m: ^shared3.Module, p: shared3.Program, written: foundation.TypeID, laying: [String]) -> Bool {
-    ty: shared3.untag2(m, p, written)
     if shared3.tid_kind(m, p, ty) == {
-        .Bool | .Char -> return true
+        .Int -> return layout_mod.jet_target_layout_native_option(.Exact, 0, depth)
+        .Bool -> return layout_mod.jet_target_layout_native_option(.Boolean, 0, depth)
+        .Char -> return layout_mod.jet_target_layout_native_option(.Character, 0, depth)
         .IntN -> {
-            if shared3.type_view2(m, p, ty) == .IntN(signed, bits) { return !signed && bits <= 62 }
-            return false
+            if shared3.type_view2(m, p, ty) == .IntN(signed, bits) && !signed { return layout_mod.jet_target_layout_native_option(.Unsigned, bits, depth) }
+            return layout_mod.jet_target_layout_option(.Other)
         }
         .Named | .Never | .Apply | .InlineRange | .Quantity | .Measure -> {}
-        .Int | .Float | .String | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .Float32 | .Tagged | .Union | .Case -> return false
+        .Float | .String | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .Float32 | .Tagged | .Union | .Case -> return layout_mod.jet_target_layout_option(.Other)
     }
-    row: option_payload_row(^m, p, ty, laying) ?? return false
-    if m.types[row].drop.id != U32{0} { return false }
-    if m.types[row].kind == {
-        .Bool | .Char -> true
-        .Word -> (!m.types[row].signed && m.types[row].bits <= 62) || shared3.enum_def(m, p, row) != None
-        .Unit | .Int | .Float | .Float32 | .Pointer | .Aggregate -> false
+    row: option_payload_row(^m, p, ty, laying) ?? return layout_mod.jet_target_layout_option(.Other)
+    if m.types[row].kind == .Int { return layout_mod.jet_target_layout_native_option(.Exact, 0, depth) }
+    if m.types[row].drop.id != U32{0} { return layout_mod.jet_target_layout_option(.Other) }
+    if m.types[row].kind == .Bool { return layout_mod.jet_target_layout_native_option(.Boolean, 0, depth) }
+    if m.types[row].kind == .Char { return layout_mod.jet_target_layout_native_option(.Character, 0, depth) }
+    if m.types[row].kind == .Word {
+        if shared3.enum_def(m, p, row) == .Val(index) && p.types[index].kind == .Enum(variants, _) {
+            return layout_mod.jet_target_layout_native_option(.Index, variants.len(), depth)
+        }
+        if !m.types[row].signed { return layout_mod.jet_target_layout_native_option(.Unsigned, m.types[row].bits, depth) }
     }
+    layout_mod.jet_target_layout_option(.Other)
 }
 
 // The row of the Option payload `ty` (untagged), None when it is one of the
@@ -1859,7 +1880,7 @@ priv place_members: fn(m: shared3.Module, members: ^^[shared3.Member], start: In
     ^aligns: [Int]{}
     loop member in members {
         sizes.push(if member.boxed { word } else { m.types[member.ty].size })
-        aligns.push(if member.boxed || m.types[member.ty].kind == .Aggregate { word } else { m.types[member.ty].align })
+        aligns.push(if member.boxed || (m.types[member.ty].kind == .Aggregate && !m.types[member.ty].result_inline) { word } else { m.types[member.ty].align })
     }
     placed: layout_mod.jet_target_layout_place(sizes, aligns, start, reorder) ?? return None
     ^resolved: ^^members
@@ -2950,7 +2971,7 @@ try_convert_routine: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     if shared3.tid_kind(m, p, shared3.untag2(m, p, routine_return)) == foundation.TypeKind.Result {
         target_row: shared3.value_type2(^m, p, target) ?? return shared3.type_fail(m, p, ^b, span, target)
         returned_guard: shared3.ir_guard_pending(^m, p, ^b, returned, span)
-        converted_value: shared3.load_at2(m, ^b, returned, 8, target_row)
+        converted_value: shared3.load_at2(m, ^b, returned, shared3.result_offset(m, b, returned), target_row)
         converted: shared3.own3(^m, p, ^b, converted_value)
         shared3.unguard_lent_handle_base(^b, returned_guard)
         if shared3.failed2(b) { return -1 }
@@ -3121,6 +3142,32 @@ compiler_owned_def: fn(module_identity: names_mod.ModuleID, name: String, kind: 
     }
 }
 
+// Use the same substitution, field order and alignment as construction.
+// Keep the active path across member queries. Indirect edges can stop at
+// the current declaration without forcing its row into the interner.
+priv generic_enum_layout: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], identity: String, laying: [String], count: Int) -> layout_mod.SumLayoutDescriptor? {
+    definition: p.types[row]
+    if definition.layout != None || definition.c_layout_tag != None || definition.enum_layout != None || definition.layout_alignment != None || names_mod.module_is_core(definition.module_identity) || definition.compiler_builtin != None || definition.key.starts_with("union:") || shared3.dyn_declaration(definition) { return None }
+    if definition.boxed_edges.len() > 0 || laying_at(laying, identity) >= 0 {
+        return Val(layout_mod.jet_target_layout_sum(8, true, count, false, true))
+    }
+    ^inner: laying
+    inner.push(identity.copy())
+    ^widest: layout_mod.JET_TARGET_LAYOUT_WORD_BYTES
+    ^drops: false
+    loop index in 0..<count {
+        placed: variant_members_laid(^m, p, row, args, index, inner) ?? return None
+        if placed.size > widest { widest = placed.size }
+        loop member in placed.members {
+            if member.boxed || (m.types[member.ty].kind == .Aggregate && m.types[member.ty].size > layout_mod.JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES) {
+                return Val(layout_mod.jet_target_layout_sum(widest, true, count, true, false))
+            }
+            if shared3.glue_drops(m, member.ty) { drops = true }
+        }
+    }
+    Val(layout_mod.jet_target_layout_sum(widest, drops, count, false, false))
+}
+
 variant_members_bound: fn(m: ^shared3.Module, p: shared3.Program, row: Int, bound: [foundation.TypeID], identity: String, index: Int) -> shared3.VariantLayout? {
     memo: "{identity}#{index}"
     if names_mod.name_column_value(m.variant_members_keys, m.variant_members, memo) == .Val(known) {
@@ -3134,7 +3181,7 @@ variant_members_bound: fn(m: ^shared3.Module, p: shared3.Program, row: Int, boun
     Val(layout)
 }
 
-variant_members_laid: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], index: Int) -> PlacedMembers? {
+variant_members_laid: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], index: Int, laying: [String]{[String]{}}) -> PlacedMembers? {
     definition: p.types[row]
     ^members: [shared3.Member]{}
     if definition.kind == .Enum(variants, _) {
@@ -3180,14 +3227,14 @@ variant_members_laid: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args:
             // ZonedDateTime layout, and the runtime stops on any DateTime it
             // would bridge.
             unloaded: shared3.dyn_declaration(definition) && core_type_unloaded(m, p, held)
-            ty: shared3.value_type2(^m, p, if unloaded { foundation.TYPE_ID_INT } else { held }) ?? return None
+            ty: shared3.value_type_in(^m, p, if unloaded { foundation.TYPE_ID_INT } else { held }, laying) ?? return None
             boxed: (definition.boxed_edges.contains(edges[position]) && edge_wrapped(m, ty)) || variant_member_outsized(m, definition, ty)
-            if boxed && definition.enum_inline_bytes > 0 { return None }
+            if boxed && args.len() == 0 && definition.enum_inline_bytes > 0 { return None }
             members.push(shared3.Member{name: shared3.name_of(^m, name), offset: 0, ty: ty, boxed: boxed, redact: redacts[position]})
         }
     }
     placed: place_members(m, members, layout_mod.JET_TARGET_LAYOUT_WORD_BYTES, false) ?? return None
-    if definition.enum_inline_bytes > 0 && placed.size > definition.enum_inline_bytes { return None }
+    if args.len() == 0 && definition.enum_inline_bytes > 0 && placed.size > definition.enum_inline_bytes { return None }
     Val(placed)
 }
 
@@ -3229,7 +3276,7 @@ priv enum_storage_size_bound: fn(m: ^shared3.Module, p: shared3.Program, row: In
     // existing 64-byte heap class (or the wider DateTime box when core.time is
     // loaded), so small objects take no extra heap memory.
     if shared3.dyn_declaration(p.types[row]) && size < 40 { size = 40 }
-    if p.types[row].enum_inline_bytes > 0 && size != p.types[row].enum_inline_bytes { return None }
+    if args.len() == 0 && p.types[row].enum_inline_bytes > 0 && size != p.types[row].enum_inline_bytes { return None }
     names_mod.name_column_set(^m.enum_sizes_keys, ^m.enum_sizes, identity, size)
     Val(size)
 }
@@ -3298,9 +3345,7 @@ render_record: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, b
 }
 
 // ---------------------------------------------------------------------------
-// Carriers. An Option is a box pointer (null when absent, payload at 0); a
-// Result a box with its selector word at 0 (Ok 1, Err 0) and its payload at
-// 8.
+// Carrier rendering uses the row layout for both tags and payloads.
 
 // Absent is "None" in Debug and "null" otherwise; a present payload renders
 // bare, as `Val(...)` in Debug.
@@ -3333,13 +3378,13 @@ render_result: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, b
     shared3.open_if(^b.f, failed, b.line)
     if clean { shared3.push_static(p, ^m, ^b, builder, if mode == .Debug { "None" } else { "null" }) } else {
         shared3.push_static(p, ^m, ^b, builder, "Err(")
-        error: shared3.load_at2(m, ^b, slot, 8, err_row)
+        error: shared3.load_at2(m, ^b, slot, shared3.result_offset(m, b, slot), err_row)
         shared3.render_push_value(^m, p, ^b, builder, error, mode, span)
         shared3.push_static(p, ^m, ^b, builder, ")")
     }
     shared3.else2(^b.f, b.line)
     if !clean || mode == .Debug { shared3.push_static(p, ^m, ^b, builder, if clean { "Val(" } else { "Ok(" }) }
-    value: shared3.load_at2(m, ^b, slot, 8, ok_row)
+    value: shared3.load_at2(m, ^b, slot, shared3.result_offset(m, b, slot), ok_row)
     shared3.render_push_value(^m, p, ^b, builder, value, mode, span)
     if !clean || mode == .Debug { shared3.push_static(p, ^m, ^b, builder, ")") }
     shared3.end2(^b.f, b.line)
@@ -6462,12 +6507,12 @@ equal_into: fn(m: ^Module, p: Program, b: ^Builder, row: Int, left: Int, right: 
         both: bool_op(p, ^m, ^b, Op2.Eq, left_ok, right_ok)
         exit_unless(m, ^b, both, differ)
         open_if(^b.f, left_ok, b.line)
-        left_value: load_at2(m, ^b, left, 8, ok)
-        right_value: load_at2(m, ^b, right, 8, ok)
+        left_value: load_at2(m, ^b, left, result_offset(m, b, left), ok)
+        right_value: load_at2(m, ^b, right, result_offset(m, b, right), ok)
         equal_into(^m, p, ^b, ok, left_value, right_value, differ, false, span)
         else2(^b.f, b.line)
-        left_error: load_at2(m, ^b, left, 8, err)
-        right_error: load_at2(m, ^b, right, 8, err)
+        left_error: load_at2(m, ^b, left, result_offset(m, b, left), err)
+        right_error: load_at2(m, ^b, right, result_offset(m, b, right), err)
         equal_into(^m, p, ^b, err, left_error, right_error, differ, false, span)
         end2(^b.f, b.line)
         return
@@ -6956,12 +7001,13 @@ try_reraise: fn(m: ^Module, p: Program, b: ^Builder, subject: Int, conversion: f
     // reboxes its error below.
     result_id: type_make2(^m, p, foundation.TypeView.Result{ok: success, err: error})
     carrier_row: value_type2(^m, p, result_id) ?? return fail_slot(^b, span, "layout of the {type_name2(m, p, result_id)} failure carrier")
-    if conversion == .NoConversion && !framed && box_bytes2(^m, p, b.f.slot_type[subject]) == box_bytes2(^m, p, carrier_row) {
+    subject_row: b.f.slot_type[subject]
+    if conversion == .NoConversion && !framed && (subject_row == carrier_row || (!m.types[subject_row].result_inline && !m.types[carrier_row].result_inline && box_bytes2(^m, p, subject_row) == box_bytes2(^m, p, carrier_row))) {
         if site == .Val(at) { _: journey_hop(^m, p, ^b, at, -1, false, span) }
         return subject
     }
     source_row: value_type2(^m, p, source) ?? return type_fail(m, p, ^b, span, source)
-    error_value: load_at2(m, ^b, subject, 8, source_row)
+    error_value: load_at2(m, ^b, subject, result_offset(m, b, subject), source_row)
     payload: own3(^m, p, ^b, error_value)
     ^converted: -1
     if conversion == {
@@ -7109,7 +7155,7 @@ carrier_type: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
 // ir_struct_members is.
 variant_members: fn(m: ^Module, p: Program, row: Int, args: [foundation.TypeID], index: Int) -> [Member]? {
     identity: "{row}|{instance_identity(m, p, p.types[row].key, args)}"
-    if p.types[row].enum_inline_bytes > 0 && enum_storage_size_bound(^m, p, row, args, identity) == None { return None }
+    if args.len() == 0 && p.types[row].enum_inline_bytes > 0 && enum_storage_size_bound(^m, p, row, args, identity) == None { return None }
     placed: variant_members_bound(^m, p, row, args, identity, index) ?? return None
     Val(member_list(m, placed.list))
 }
@@ -7233,7 +7279,7 @@ print_style_method: fn(name: String) -> Bool { print_style_selector(name) != Non
 // element takes its size rounded up to whole words.
 list_stride: fn(m: Module, row: Int) -> Int {
     kind: m.types[row].kind
-    if kind == .Word || kind == .Float32 || kind == .Bool { return m.types[row].size }
+    if m.types[row].result_inline || kind == .Word || kind == .Float32 || kind == .Bool { return m.types[row].size }
     align8(m.types[row].size)
 }
 
@@ -7860,4 +7906,68 @@ numeric_cast: fn(m: ^Module, p: Program, b: ^Builder, value: Int, target: Int, s
     }
     fail_slot(^b, span, "numeric conversion from {type_name2(m, p, source.ty)} to {type_name2(m, p, destination.ty)}")
 }
+}
+
+#Test("A generic enum substitutes its payload before choosing storage") {
+    ^table: foundation.interner()
+    ^wrapper: shared3.rows_test_struct(^table, "Wrapper", [String]{"T"}, [foundation.TypeTupleField]{})
+    param: foundation.type_intern_syntax(^table, foundation.Type.Named{name: "T"})
+    wrapper.kind = declarations_mod.TTypeDefKind.Enum{variants: [declarations_mod.TVariant]{
+        declarations_mod.TVariant{name: "Value", wire_name: "Value", span: foundation.Span{start: 0, end: 0}, payload: declarations_mod.TVariantPayload.Single{value: param}, discriminant: None},
+        declarations_mod.TVariant{name: "Empty", wire_name: "Empty", span: foundation.Span{start: 0, end: 0}, payload: declarations_mod.TVariantPayload.Unit, discriminant: None},
+    }, methods: [String]{}}
+    wrapper.enum_inline_bytes = layout_mod.JET_TARGET_LAYOUT_ENUM_INLINE_BYTES
+    p: shared3.program_declared([foundation.TTypeDef]{wrapper}, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types_mod.symbol_table(), table)
+    ^m: shared3.module_new()
+    flag: shared3.intern_tid(^m, p, foundation.Type.Apply{name: "Wrapper", args: [foundation.Type]{foundation.Type.Bool}})
+    text: shared3.intern_tid(^m, p, foundation.Type.Apply{name: "Wrapper", args: [foundation.Type]{foundation.Type.String}})
+    small: shared3.value_type2(^m, p, flag) ?? panic("Wrapper<Bool>")
+    large: shared3.value_type2(^m, p, text) ?? panic("Wrapper<String>")
+    assert(shared3.enum_inline(m, p, small) && shared3.enum_inline(m, p, large))
+    assert_eq(m.types[small].size, 16)
+    assert_eq(m.types[large].size, 32)
+    assert(!shared3.glue_drops(m, small) && shared3.glue_drops(m, large))
+    cycle: generic_enum_layout(^m, p, 0, [foundation.TypeID]{foundation.TYPE_ID_BOOL}, "Wrapper<Bool>", [String]{"Wrapper<Bool>"}, 2) ?? panic("cycle")
+    assert(cycle.recursive && cycle.storage == .Boxed)
+}
+
+#Test("Native Option rows and their constructor agree on the absent word") {
+    p: shared3.program_declared([foundation.TTypeDef]{}, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types_mod.symbol_table(), foundation.interner())
+    ^m: shared3.module_new()
+    loop inner in ([foundation.TypeID]{foundation.TYPE_ID_BOOL, foundation.TYPE_ID_CHAR, foundation.TYPE_ID_INT}) {
+        ty: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: inner.copy()})
+        row: shared3.value_type2(^m, p, ty) ?? panic("scalar Option")
+        width: if inner == foundation.TYPE_ID_BOOL { 1 } else if inner == foundation.TYPE_ID_CHAR { 4 } else { 8 }
+        none: if width == 1 { 2 } else if width == 4 { 1114112 } else { shared3.OPTION_INT_NONE }
+        assert(shared3.option_inline(m, row) && m.types[row].size == width && m.types[row].align == width)
+        assert_eq(shared3.option_none_word(m, row), none)
+        assert_eq(shared3.glue_drops(m, row), inner == foundation.TYPE_ID_INT)
+        nested: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: ty})
+        outer: shared3.value_type2(^m, p, nested) ?? panic("nested Option")
+        if width < 8 {
+            assert(shared3.option_inline(m, outer) && m.types[outer].size == width)
+            assert_eq(shared3.option_none_word(m, outer), none + 1)
+        } else {
+            assert(!shared3.option_inline(m, outer))
+            assert_eq(shared3.option_none_word(m, outer), 0)
+        }
+    }
+}
+
+#Test("Payload-free enum Options consume successive byte niches") {
+    ^table: foundation.interner()
+    ^choice: shared3.rows_test_struct(^table, "Choice", [String]{}, [foundation.TypeTupleField]{})
+    choice.kind = declarations_mod.TTypeDefKind.Enum{variants: [declarations_mod.TVariant]{
+        declarations_mod.TVariant{name: "First", wire_name: "First", span: foundation.Span{start: 0, end: 0}, payload: declarations_mod.TVariantPayload.Unit, discriminant: None},
+        declarations_mod.TVariant{name: "Last", wire_name: "Last", span: foundation.Span{start: 0, end: 0}, payload: declarations_mod.TVariantPayload.Unit, discriminant: None},
+    }, methods: [String]{}}
+    p: shared3.program_declared([foundation.TTypeDef]{choice}, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types_mod.symbol_table(), table)
+    ^m: shared3.module_new()
+    base: shared3.intern_tid(^m, p, foundation.Type.Named{name: "Choice"})
+    inner: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: base})
+    outer: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: inner})
+    a: shared3.value_type2(^m, p, inner) ?? panic("Choice Option")
+    b: shared3.value_type2(^m, p, outer) ?? panic("nested Choice Option")
+    assert(m.types[a].size == 1 && shared3.option_none_word(m, a) == 2)
+    assert(m.types[b].size == 1 && shared3.option_none_word(m, b) == 3)
 }

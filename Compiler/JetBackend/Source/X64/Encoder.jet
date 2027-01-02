@@ -1114,6 +1114,82 @@ x64_movq_from_xmm: fn(code: ^X64Code, single: Bool, reg: Int, xmm: Int) {
     x64_sse(^code, 0x66, !single, 0x7e, xmm, reg)
 }
 
+x64_bsf: fn(code: ^X64Code, dst: Int, src: Int) {
+    x64_rex(^code.bytes, true, dst, src)
+    x64_byte(^code.bytes, 0x0f)
+    x64_byte(^code.bytes, 0xbc)
+    x64_modrm_reg(^code.bytes, dst, src)
+}
+
+x64_bsr: fn(code: ^X64Code, dst: Int, src: Int) {
+    x64_rex(^code.bytes, true, dst, src)
+    x64_byte(^code.bytes, 0x0f)
+    x64_byte(^code.bytes, 0xbd)
+    x64_modrm_reg(^code.bytes, dst, src)
+}
+
+// Fixed word in rax, inline Int out in rax. Only rcx and rdx are scratch.
+// Operations 4 and 5 take the wrapping magnitude of the extended I64
+// carrier (including U64), exactly as jet_numeric_bit_count does.
+x64_count_input: fn(code: ^X64Code, op: Int, bits: Int) {
+    if op >= 4 {
+        x64_mov_rr(^code, X64_RCX, X64_RAX)
+        x64_neg(^code, X64_RAX)
+        x64_cmov_rr(^code, X64Cond.S, X64_RAX, X64_RCX)
+    } else if bits == 32 {
+        // mov eax, eax clears the high half.
+        x64_byte(^code.bytes, 0x89)
+        x64_byte(^code.bytes, 0xc0)
+    } else if bits < 32 {
+        x64_alu_ri(^code, X64Alu.And, X64_RAX, (1 << bits) - 1)
+    }
+}
+
+// Replace the undefined scan result on zero before touching flags.
+// For bsr, index -1 gives length 0 and leading zero count bits.
+x64_count_scan: fn(code: ^X64Code, op: Int, bits: Int) {
+    if op == 3 {
+        x64_mov_ri(^code, X64_RCX, bits)
+        x64_bsf(^code, X64_RAX, X64_RAX)
+        x64_cmov_rr(^code, X64Cond.E, X64_RAX, X64_RCX)
+    } else {
+        x64_mov_ri(^code, X64_RCX, -1)
+        x64_bsr(^code, X64_RAX, X64_RAX)
+        x64_cmov_rr(^code, X64Cond.E, X64_RAX, X64_RCX)
+        if op == 2 { x64_neg(^code, X64_RAX) }
+        x64_alu_ri(^code, X64Alu.Add, X64_RAX, if op == 2 { bits - 1 } else { 1 })
+    }
+}
+
+// Baseline x86-64 population count. Sum adjacent pairs, nibbles and
+// bytes, then accumulate all eight byte counts in the high byte.
+x64_popcount_base: fn(code: ^X64Code) {
+    x64_mov_rr(^code, X64_RCX, X64_RAX)
+    x64_shift_ri(^code, X64Shift.Shr, X64_RCX, 1)
+    x64_mov_ri(^code, X64_RDX, 0x5555555555555555)
+    x64_alu_rr(^code, X64Alu.And, X64_RCX, X64_RDX)
+    x64_alu_rr(^code, X64Alu.Sub, X64_RAX, X64_RCX)
+    x64_mov_rr(^code, X64_RCX, X64_RAX)
+    x64_shift_ri(^code, X64Shift.Shr, X64_RCX, 2)
+    x64_mov_ri(^code, X64_RDX, 0x3333333333333333)
+    x64_alu_rr(^code, X64Alu.And, X64_RAX, X64_RDX)
+    x64_alu_rr(^code, X64Alu.And, X64_RCX, X64_RDX)
+    x64_alu_rr(^code, X64Alu.Add, X64_RAX, X64_RCX)
+    x64_mov_rr(^code, X64_RCX, X64_RAX)
+    x64_shift_ri(^code, X64Shift.Shr, X64_RCX, 4)
+    x64_alu_rr(^code, X64Alu.Add, X64_RAX, X64_RCX)
+    x64_mov_ri(^code, X64_RDX, 0x0f0f0f0f0f0f0f0f)
+    x64_alu_rr(^code, X64Alu.And, X64_RAX, X64_RDX)
+    x64_mov_ri(^code, X64_RCX, 0x0101010101010101)
+    x64_imul_rr(^code, X64_RAX, X64_RCX)
+    x64_shift_ri(^code, X64Shift.Shr, X64_RAX, 56)
+}
+
+x64_count_complement: fn(code: ^X64Code, bits: Int) {
+    x64_neg(^code, X64_RAX)
+    x64_alu_ri(^code, X64Alu.Add, X64_RAX, bits)
+}
+
 // popcnt dst, src (F3 REX.W 0F B8 /r): 64-bit population count.
 x64_popcnt: fn(code: ^X64Code, dst: Int, src: Int) {
     x64_byte(^code.bytes, 0xf3)

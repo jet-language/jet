@@ -1,6 +1,4 @@
-// Opt-in frontend and semantic incremental cache (activated only when
-// `--incremental` / `--incremental-dir` / `JET_INCREMENTAL_DIR` is set; OFF
-// by default so cold compiles stay untouched).
+// Frontend and semantic cache. Empty request directories disable reuse.
 //
 // Layer 1A caches clean per-file user parses (`JetDriverParsedUnit`) using
 // `SyntaxCodec` keyed by `(compiler_identity, source_sha256)`.
@@ -161,7 +159,7 @@ priv jet_inc_read_ct_blobs_range: fn(root: String, paths: [String], start: Int, 
             out.push(None)
             skip
         }
-        raw: jet_inc_read_file(paths[at]) ?? {
+        raw: jet_inc_read_entry(paths[at]) ?? {
             out.push(None)
             skip
         }
@@ -198,13 +196,63 @@ priv jet_inc_read_ct_blobs: fn(root: String, paths: [String], compiler_threads: 
     jet_inc_read_ct_blobs_parts(root, paths, threads.compiler_threads_partition(weights, workers), 0)
 }
 
+// Cache envelopes belong only to compiler records. Reads of external
+// comptime inputs must continue to return the exact file bytes.
+priv jet_inc_entry_digest: fn(path: String, bytes: [U8]) -> String {
+    sha256.hex2("entry-v1 {path} {sha256.hex_of_bytes(bytes)}")
+}
+
+priv jet_inc_read_entry: fn(path: String) -[FS.Read]> [U8]? {
+    if path == "" { return None }
+    raw: jet_inc_read_file(path) ?? return None
+    if raw.len() < 64 { return None }
+    payload: raw.slice(0, raw.len() - 64)
+    if raw.slice(payload.len(), raw.len()) != jet_inc_entry_digest(path, payload).bytes() { return None }
+    Val(payload)
+}
+
+// Bound each two-hex-digit shard. Never remove a non-cache file or a
+// temporary publication. A concurrent eviction costs a cache miss.
+jet_inc_trim_shard: fn(dir: String, published: String, suffix: String) -[FS]> () {
+    if suffix != ".bin" && suffix != ".meta" { return }
+    entries: inc_files.list_dir_or(dir, [inc_files.DirEntry]{}, "*{suffix}")
+    if entries.len() <= 128 { return }
+    ^excess: entries.len() - 128
+    loop entry in entries {
+        if entry.name.len() != 64 + suffix.len() || !entry.name.ends_with(suffix) { skip }
+        name: entry.name.bytes()
+        ^valid: true
+        loop i in 0..<64 {
+            b: Int{name[i]}
+            if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) {
+                valid = false
+                break
+            }
+        }
+        path: "{dir}/{entry.name}"
+        if !valid || path == published { skip }
+        inc_files.remove(path) !! skip
+        excess -= 1
+        if excess == 0 { break }
+    }
+}
+
 // Atomically writes `bytes` to `path` via a unique sibling temporary file and
 // POSIX rename, lazily creating `dir` on first write. Any I/O error cleans up
 // the temporary file and returns silently so caching never fails a build.
 jet_inc_write_atomic: fn(dir: String, path: String, tag: String, bytes: [U8]) -[FS]> () {
-    if tag == "" { return }
+    if tag == "" || dir == "" || path == "" { return }
     inc_files.create_dir_all(dir) !! return
-    inc_files.write_atomic(path, bytes) !! return
+    // DevWorld binds its raw graph digest to the executable in the index.
+    if tag == "devworld-graph" {
+        inc_files.write_atomic(path, bytes) !! return
+        return
+    }
+    if bytes.len() > 134217728 { return }
+    ^sealed: bytes.copy()
+    sealed.extend(jet_inc_entry_digest(path, bytes).bytes())
+    inc_files.write_atomic(path, sealed) !! return
+    jet_inc_trim_shard(dir, path, ".bin")
 }
 
 // --- Layer 1A: Per-file SyntaxCodec Parse Cache ---
@@ -2801,8 +2849,12 @@ priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
         dir: jet_inc_shard_dir(tmp.path, "sema", key)
         path: jet_inc_entry_path(tmp.path, "sema", key)
         jet_inc_write_atomic(dir, path, "{key}.0", raw)
-        loaded_bytes: jet_inc_read_file(path) ?? [U8]{}
+        loaded_bytes: jet_inc_read_entry(path) ?? [U8]{}
         assert_eq(loaded_bytes.len(), raw.len())
+        ^damaged: inc_files.read_bytes(path) !! panic("read sealed entry")
+        damaged[0] = damaged[0] ~ U8{1}
+        inc_files.write_bytes(path, damaged) !! panic("write damaged entry")
+        assert(jet_inc_read_entry(path) == None, "a changed byte must invalidate the entry")
         if core_bodies.read3(loaded_bytes) == .Val(parsed_bodies) {
             assert_eq(parsed_bodies.head.context, ctx)
             assert_eq(parsed_bodies.head.count, 2)
@@ -3297,7 +3349,7 @@ priv jet_inc_parse_digest_valid: fn(key: String) -> Bool {
 }
 jet_inc_parse_try_load: fn(cache_dir: String, compiler_identity: String, key: String) -[FS.Read]> CachedParse? {
     if cache_dir == "" || compiler_identity == "" || !jet_inc_parse_digest_valid(key) { return None }
-    bytes: jet_inc_read_file(jet_inc_entry_path(cache_dir, "parse", key)) ?? return None
+    bytes: jet_inc_read_entry(jet_inc_entry_path(cache_dir, "parse", key)) ?? return None
     payload: jet_inc_open_payload(key, bytes) ?? return None
     jet_inc_parse_read_blob(payload)
 }
@@ -3502,7 +3554,7 @@ priv jet_inc_load_functions: fn(cache_dir: String, rows: [JetIncFunction], conte
     ^records: [[U8]]{}
     ^symbols: [String]{}
     loop row in rows {
-        raw: jet_inc_read_file(jet_inc_entry_path(cache_dir, "sema", row.key)) ?? skip
+        raw: jet_inc_read_entry(jet_inc_entry_path(cache_dir, "sema", row.key)) ?? skip
         file: jet_inc_target_open(row.key, raw, context) ?? skip
         if file.head.count != 1 || core_bodies.problem2(file.bytes) != None { skip }
         if core_bodies.position2(Val(file), row.symbol) != Val(0) { skip }
@@ -3579,14 +3631,14 @@ priv jet_inc_load_sema_range: fn(cache_dir: String, paths: [String], module_keys
             out.push(JetIncSemaDecoded{bodies: None, lacks_values: false, value_hit: false})
             skip
         }
-        file: jet_inc_read_file(paths[idx])
+        file: jet_inc_read_entry(paths[idx])
         ^loaded_opt: shared3_mod.CoreBodies?{None}
         ^lacks_values: false
         ^value_hit: false
         if !target_plain && file != None {
             value_key: jet_inc_entry_values_key(file, module_keys[idx], values_context, limits_text, index, mod_texts, sources)
             if value_key != "" {
-                val_file: jet_inc_read_file(jet_inc_entry_path(cache_dir, "sema", value_key))
+                val_file: jet_inc_read_entry(jet_inc_entry_path(cache_dir, "sema", value_key))
                 if ^^val_file == .Val(val_raw) {
                     if core_bodies.read3(^^val_raw) == .Val(bodies) {
                         if bodies.head.context == context {
@@ -4183,7 +4235,7 @@ jet_inc_prepare_core_bodies: fn(request: CompileRequest, graph: ^shared3_mod.Reg
     if key == "" { return jet_inc_core_bodies_plan_empty() }
     context: shared3_mod.context2(graph)
     path: jet_inc_entry_path(request.incremental_dir, "core_bodies", key)
-    if jet_inc_read_file(path) == .Val(raw) {
+    if jet_inc_read_entry(path) == .Val(raw) {
         if core_bodies.problem2(raw) == None {
             if core_bodies.read3(raw) == .Val(bodies) {
                 if bodies.head.context == context {
@@ -4954,7 +5006,7 @@ jet_inc_expand_key: fn(request: CompileRequest, facts_key: String, core_digest: 
 
 jet_inc_expand_try_load: fn(cache_dir: String, key: String) -[FS.Read]> [foundation.NamedCtValue]? {
     if cache_dir == "" || key == "" { return None }
-    raw: jet_inc_read_file(jet_inc_entry_path(cache_dir, "expand", key)) ?? return None
+    raw: jet_inc_read_entry(jet_inc_entry_path(cache_dir, "expand", key)) ?? return None
     jet_inc_expand_decode(raw)
 }
 
@@ -5185,7 +5237,7 @@ jet_inc_check_key: fn(request: CompileRequest) -[FS.Read]> String {
 // `JetDriverCompileResult` on hit.
 jet_inc_check_try_load: fn(request: CompileRequest, key: String) -[FS.Read]> CompileResult? {
     if request.receipt_dir == "" || key == "" { return None }
-    raw: jet_inc_read_file(jet_inc_entry_path(request.receipt_dir, "check", key)) ?? return None
+    raw: jet_inc_read_entry(jet_inc_entry_path(request.receipt_dir, "check", key)) ?? return None
     if raw.len() < 64 { return None }
     payload: raw.slice(0, raw.len() - 64)
     digest: sha256.hex2("{key} {sha256.hex_of_bytes(payload)}")

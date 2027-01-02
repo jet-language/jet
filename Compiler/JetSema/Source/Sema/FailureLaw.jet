@@ -953,14 +953,14 @@ prelude_conversion_demand_keep: fn(demands: ^[shared3.PreludeConversionDemand], 
 // (made on the compiler thread that checked it), and keeping each in order
 // unless an earlier function demanded its routine gives what walking it here
 // would.
-prelude_conversion_demands: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], module_identity: String, functions: [foundation.FnBody], walked: [Int:[shared3.PreludeConversionDemand]]) -> [shared3.PreludeConversionDemand] {
+prelude_conversion_demands: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], module_identity: String, functions: [foundation.FnBody], walked: [Int:[shared3.PreludeConversionDemand]], first: Int) -> [shared3.PreludeConversionDemand] {
     ^out: [shared3.PreludeConversionDemand]{}
-    loop (position, function) in functions {
+    loop position in first..<functions.len() {
         if walked.get(position) == .Val(demands) {
             loop demand in demands { prelude_conversion_demand_keep(^out, demand) }
             skip
         }
-        shared3.prelude_function_demands(type_table, type_delta, module_identity, function, ^out)
+        shared3.prelude_function_demands(type_table, type_delta, module_identity, functions[position], ^out)
     }
     out
 }
@@ -2073,14 +2073,18 @@ prelude_function_demands: fn(type_table: foundation.Interner, type_delta: [found
 // names its cause in `reasons`; a conversion whose body fails to check is
 // kept as its typed trap. `walked` holds the
 // demands of the functions a compiler thread walked, by position in `functions`
-// (sema_prelude_conversion_demands).
-inject_prelude_error_conversions: fn(tables: foundation.ASTTables, module_identity: String, environment: ^ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, host_hooks: HostServices, functions: ^[foundation.FnBody], walked: [Int:[PreludeConversionDemand]], type_delta: ^[foundation.InternerDelta], diagnostics: ^[foundation.Diagnostic], call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], reasons: ^[String]) -> Bool {
-    demands: prelude_conversion_demands(program.registration_graph.interner, type_delta, module_identity, functions, walked)
+// (sema_prelude_conversion_demands). Earlier functions already published
+// their demands but still count when testing whether a key is present.
+inject_prelude_error_conversions: fn(tables: foundation.ASTTables, module_identity: String, environment: ^ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, host_hooks: HostServices, functions: ^[foundation.FnBody], walked: [Int:[PreludeConversionDemand]], type_delta: ^[foundation.InternerDelta], diagnostics: ^[foundation.Diagnostic], call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], reasons: ^[String], first: Int{0}) -> Bool {
+    demands: prelude_conversion_demands(program.registration_graph.interner, type_delta, module_identity, functions, walked, first)
     ^complete: true
     loop demand in demands {
         ^present: false
         loop function in functions {
-            if function.key == demand.key { present = true }
+            if function.key == demand.key {
+                present = true
+                break
+            }
         }
         if present { skip }
         // The module's own conversion of the same pair carries the demanded
@@ -2098,9 +2102,9 @@ inject_prelude_error_conversions: fn(tables: foundation.ASTTables, module_identi
             reasons.push("{label}: its Prelude declaration did not parse into one conversion")
             skip
         }
-        conversion: built.function
-        routine_name: built.name
-        ^conv_tables: built.tables.copy()
+        conversion: ^^built.function
+        routine_name: ^^built.name
+        ^conv_tables: ^^built.tables
         // The routine's names past the shared table (its parameter's among
         // them) live in conv_delta; its signature reads them through the
         // tables' name overlay, as a body check's own tables do.

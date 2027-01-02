@@ -44,11 +44,12 @@
 // first (TCB @320, Thread.jet):
 // eight [recycled head][total cached count] rows, one per class. Recycled
 // blocks keep their slab word and link through [slab][next]. Each row also
-// owns an untouched bump range at TCB @864 (alloc_slab_take). Only its owner
-// touches it. It refills with up to 32 blocks of one slab under the arena
-// lock of the thread's own arena (alloc_arena), and when it holds 64 blocks a
-// free first returns 32 of them, each to its own slab under that slab's
-// arena lock. A cached block counts as live in its slab, so a slab is unmapped
+// owns an untouched bump range at TCB @1064 (alloc_slab_take). Only its owner
+// touches it. A refill reserves up to 255 slots or takes
+// a whole recycled list of up to 384 from one slab under the thread's
+// arena lock. A free into a full row (512) first returns 256 blocks,
+// holding one lock per consecutive run of the same arena. A cached block
+// counts as live in its slab, so a slab is unmapped
 // only when no payload and no cache holds any of its blocks; the arena row's
 // live total per class counts every block out of a slab the same way, and
 // alloc_live_blocks subtracts the cached ones for the leak-witness fixtures.
@@ -1426,15 +1427,19 @@ priv alloc_slab_retire: fn(root: I64, slab: I64) {
     alloc_unlock(lock)
 }
 
-// A new slab region of `bytes`, or zero. It keeps 4 KiB pages
-// (MADV_NOHUGEPAGE): where the system makes huge pages unasked, a first touch
-// would zero 2 MiB, and an advised huge region compacts memory synchronously
-// on fault, which stalls every thread allocating under a loaded host. A
-// refused advice only costs page size.
+// Shared by slab and medium mappers, both of which map outside their locks.
+// State word 1016 counts successful region bytes, including retained spares.
+// Keep small heaps on base pages. Once 64 MiB has already mapped, leave
+// subsequent regions to the host's default huge-page policy.
+ALLOC_REGION_MAPPED: I64{1016}
+
 alloc_region_map: fn(bytes: I64) -> I64 {
     region: alloc_map_try(bytes)
     if (region == I64{0}) { return I64{0} }
-    ^_: host_sys_madvise(HostSysPages{address: region, size: bytes}, I64{15}, HOST_SYS_RUNTIME)
+    prior: sync_add(wrapping(alloc_root + ALLOC_REGION_MAPPED), bytes)
+    if (prior < I64{67108864}) {
+        ^_: host_sys_madvise(HostSysPages{address: region, size: bytes}, I64{15}, HOST_SYS_RUNTIME)
+    }
     region
 }
 
@@ -1459,7 +1464,7 @@ priv alloc_new_slab: fn(root: I64, head: I64, slot: I64) -> I64 {
 }
 
 // Empty slabs an arena keeps linked on their class lists, across all its
-// classes, so a burst of temporaries (a thread's cache drains 32 blocks at a
+// classes, so a burst of temporaries (a thread's cache drains 256 blocks at a
 // time) does not give up a slab it takes again moments later: at most 4 x 64
 // KiB per arena. Any further empty slab goes on the arena's free-slab stack
 // (alloc_slab_retire), where the arena's next new slab of any class takes it.
@@ -1759,13 +1764,13 @@ priv alloc_fresh_return: fn(slab: I64, first: I64, slot: I64, count: I64) {
     }
 }
 
-priv alloc_cache_fresh_value_8: fn(base: I64, offset: I64, size: I64) -> I64 {
+#Inline(Always) priv alloc_cache_fresh_value_8: fn(base: I64, offset: I64, size: I64) -> I64 {
     payload: alloc_cache_pop_fresh_at(base, offset)
     if (payload != I64{0}) { return payload }
     alloc_value_need(size, I64{8})
 }
 
-priv alloc_cache_fresh_8: fn(base: I64, offset: I64, size: I64) -> I64 {
+#Inline(Always) priv alloc_cache_fresh_8: fn(base: I64, offset: I64, size: I64) -> I64 {
     payload: alloc_cache_pop_fresh_at(base, offset)
     if (payload != I64{0}) { return payload }
     alloc_need(size, I64{8})
@@ -2726,6 +2731,11 @@ priv alloc_counter_add: fn(cell: I64, value: I64) {
     }
 }
 
+// Clones under a counted or capped policy keep their allocation edges.
+#Inline(Always) alloc_policy_counted: fn() -> Bool {
+    sync_load(wrapping(alloc_root + I64{144})) != I64{0}
+}
+
 // The counted policy's reservation of `requested` bytes: 1 when counted, 0
 // under the system policy, -1 when refused. With `capped` false the bytes
 // count as every reservation's do but the cap never refuses them
@@ -3502,7 +3512,7 @@ alloc_grow_bytes: fn(old: I64, size: I64) -> I64 {
 //   the full path;
 // - an ending process frees nothing (#5478, Main.jet).
 // Anything else (a direct mapping, over-alignment, an empty row, a row
-// holding 64 blocks) takes the full path, unchanged.
+// holding 512 blocks) takes the full path, unchanged.
 #Export(c) priv jet_rt_alloc: fn(size: I64, align: I64) -> I64 {
     if (size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
         index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
@@ -3662,9 +3672,15 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
 // ir_x64_alloc_entry), the align every box, record and word buffer has.
 // With the align known, the fast path needs no layout validation but the
 // size's range and the class row is alloc_row's for size + 16 bytes.
-// Everything else takes the general entry.
+// One sign test rejects checked mode (negative last), negative sizes and
+// sizes beyond last. Include last itself because last - size can wrap for
+// a checked request near I64 max. Only attached threads read root policy.
+// Keep the one-byte lookup for the entire range, including sizes 241..256
+// whose header puts them in the 512-byte class. Inline the reservation pop
+// so only an exhausted row needs to call the general entry.
 #Export(c) priv jet_rt_alloc_8: fn(size: I64) -> I64 {
-    if (size >= I64{0} && size <= wrapping(alloc_class_limit - I64{16})) {
+    last: wrapping(alloc_class_limit - I64{16})
+    if ((last | size | wrapping(last - size)) >= I64{0}) {
         #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and block + 16 is 8-aligned") {
             base: os_tls_base_i64()
             if (base != I64{0}) {
@@ -3688,7 +3704,8 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
     if (pointer == I64{0}) {
         return
     }
-    if (size >= I64{0} && size <= wrapping(alloc_class_limit - I64{16})) {
+    last: wrapping(alloc_class_limit - I64{16})
+    if ((last | size | wrapping(last - size)) >= I64{0}) {
         if (main_process_ending != I64{0}) {
             return
         }
@@ -3770,7 +3787,8 @@ alloc_value_need: fn(size: I64, align: I64) -> I64 {
 }
 
 #Export(c) priv jet_rt_alloc_value_8: fn(size: I64) -> I64 {
-    if (size >= I64{0} && size <= wrapping(alloc_class_limit - I64{16})) {
+    last: wrapping(alloc_class_limit - I64{16})
+    if ((last | size | wrapping(last - size)) >= I64{0}) {
         #Raw("GS:0 is the TCB or a readable zero word; the aligned mode word is atomic on x86; a popped block is exclusive and block + 16 is 8-aligned") {
             base: os_tls_base_i64()
             if (base != I64{0}) {

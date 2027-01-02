@@ -340,12 +340,12 @@ para_fold_try_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Build
     zero: shared3.word_const(^m, ^a, 0)
     index: para_range_open(p, ^m, ^a, range.begin, range.end)
     current: shared3.load_at2(m, ^a, target, 0, box_row)
-    selector: shared3.load_word(p, ^m, ^a, current, 0)
+    selector: shared3.result_tag(p, ^m, ^a, current)
     stepping: shared3.bool_op(p, ^m, ^a, shared3.Op2.Ne, selector, zero)
     shared3.open_if(^a.f, stepping, a.line)
     source: shared3.element_address(p, ^m, ^a, input, index, elem_stride)
     item: shared3.load_at2(m, ^a, source, 0, elem_row)
-    held: para_acc_load(m, ^a, current, 8, acc_row)
+    held: para_acc_load(m, ^a, current, shared3.result_offset(m, a, current), acc_row)
     next_value: para_fold_call(^m, p, ^a, step, fields[1].ty, [Int]{held, item}, ty, box_row, acc_row, span)
     // The step's box replaces the accumulator's, whose old box ends.
     if box_close >= 0 {
@@ -402,7 +402,7 @@ para_select_settle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     err_row: shared3.value_type2(^m, p, err_ty) ?? return shared3.type_fail(m, p, ^b, span, err_ty)
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     result: shared3.fresh_temp(m, ^b, result_row)
-    shared3.emit2(^b.f, shared3.Op2.Const, result, 0, -1, -1, b.line)
+    shared3.result_pending(^m, ^b, result)
     sel_guard: shared3.ir_guard_pending(^m, p, ^b, selection.value, span)
     res_guard: shared3.ir_guard_pending(^m, p, ^b, result, span)
     shell_bytes: shared3.result_box_bytes(^m, p, item_ty)
@@ -412,11 +412,11 @@ para_select_settle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     walk: shared3.walk_open(p, ^m, ^b, list, element)
     at: shared3.element_address(p, ^m, ^b, output, walk.index, stride)
     called: shared3.load_at2(m, ^b, at, 0, item_row)
-    selector: shared3.load_word(p, ^m, ^b, called, 0)
+    selector: shared3.result_tag(p, ^m, ^b, called)
     failed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, selector, zero)
     pending: shared3.is_null(p, ^m, ^b, result)
     shared3.open_if(^b.f, failed, b.line)
-    error: shared3.load_at2(m, ^b, called, 8, err_row)
+    error: shared3.load_at2(m, ^b, called, shared3.result_offset(m, b, called), err_row)
     shared3.open_if(^b.f, pending, b.line)
     if error >= 0 { b.fresh[error] = true }
     failure: shared3.result_box2(^m, p, ^b, ty, false, error)
@@ -426,7 +426,7 @@ para_select_settle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     shared3.end2(^b.f, b.line)
     shared3.else2(^b.f, b.line)
     shared3.open_if(^b.f, pending, b.line)
-    keep_value: shared3.load_at2(m, ^b, called, 8, bool_row)
+    keep_value: shared3.load_at2(m, ^b, called, shared3.result_offset(m, b, called), bool_row)
     shared3.open_if(^b.f, keep_value, b.line)
     shared3.list_push(^m, p, ^b, selection.kept, element, walk.item)
     if selection.dropped >= 0 {
@@ -436,7 +436,7 @@ para_select_settle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
-    shared3.free2(p, ^m, ^b, called, shell)
+    if !m.types[b.f.slot_type[called]].result_inline { shared3.free2(p, ^m, ^b, called, shell) }
     shared3.walk_close(p, ^m, ^b, walk)
     shared3.release3(m, ^b, held)
     shared3.unguard_lent_handle_base(^b, res_guard)
@@ -482,7 +482,7 @@ para_map_settle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
         return shared3.fail_slot(^b, span, "`.para().map` to {shared3.type_name2(m, p, ty)} through a callback making {shared3.type_name2(m, p, item_ty)}")
     }
     result: shared3.fresh_temp(m, ^b, result_row)
-    shared3.emit2(^b.f, shared3.Op2.Const, result, 0, -1, -1, b.line)
+    shared3.result_pending(^m, ^b, result)
     mapped_guard: shared3.ir_guard_pending(^m, p, ^b, mapped, span)
     res_guard: shared3.ir_guard_pending(^m, p, ^b, result, span)
     shell_bytes: shared3.result_box_bytes(^m, p, item_ty)
@@ -492,11 +492,11 @@ para_map_settle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     index: para_range_open(p, ^m, ^b, zero, length)
     at: shared3.element_address(p, ^m, ^b, output, index, stride)
     called: shared3.load_at2(m, ^b, at, 0, item_row)
-    selector: shared3.load_word(p, ^m, ^b, called, 0)
+    selector: shared3.result_tag(p, ^m, ^b, called)
     failed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, selector, zero)
     pending: shared3.is_null(p, ^m, ^b, result)
     shared3.open_if(^b.f, failed, b.line)
-    error: shared3.load_at2(m, ^b, called, 8, err_row)
+    error: shared3.load_at2(m, ^b, called, shared3.result_offset(m, b, called), err_row)
     shared3.open_if(^b.f, pending, b.line)
     if error >= 0 { b.fresh[error] = true }
     failure: shared3.result_box2(^m, p, ^b, ty, false, error)
@@ -505,7 +505,7 @@ para_map_settle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     if error >= 0 && shared3.has_drop2(m, b, error) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, error, -1, -1, b.line) }
     shared3.end2(^b.f, b.line)
     shared3.else2(^b.f, b.line)
-    value: shared3.load_at2(m, ^b, called, 8, ok_row)
+    value: shared3.load_at2(m, ^b, called, shared3.result_offset(m, b, called), ok_row)
     shared3.open_if(^b.f, pending, b.line)
     b.fresh[value] = true
     shared3.list_push(^m, p, ^b, mapped, ok_row, value)
@@ -513,7 +513,7 @@ para_map_settle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     if shared3.has_drop2(m, b, value) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, value, -1, -1, b.line) }
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
-    shared3.free2(p, ^m, ^b, called, shell)
+    if !m.types[b.f.slot_type[called]].result_inline { shared3.free2(p, ^m, ^b, called, shell) }
     shared3.walk_close(p, ^m, ^b, shared3.Walk{index: index, item: called})
     shared3.release3(m, ^b, held)
     shared3.unguard_lent_handle_base(^b, res_guard)
@@ -555,6 +555,9 @@ para_fold_try: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     chunk_fold: shared3.lazy_address(^m, ^b, id)
     stride: shared3.list_stride(m, box_row)
     result: shared3.fresh_temp(m, ^b, box_row)
+    if m.types[box_row].result_inline {
+        shared3.emit2(^b.f, shared3.Op2.StackAddress, result, m.types[box_row].size, m.types[box_row].align, -1, b.line)
+    }
     zero: shared3.word_const(^m, ^b, 0)
     empty: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, length, zero)
     shared3.open_if(^b.f, empty, b.line)
@@ -602,14 +605,14 @@ para_fold_try: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     right_address: shared3.element_address(p, ^m, ^b, boxes, right_at, stride)
     left: shared3.load_at2(m, ^b, left_address, 0, box_row)
     right: shared3.load_at2(m, ^b, right_address, 0, box_row)
-    left_selector: shared3.load_word(p, ^m, ^b, left, 0)
-    right_selector: shared3.load_word(p, ^m, ^b, right, 0)
+    left_selector: shared3.result_tag(p, ^m, ^b, left)
+    right_selector: shared3.result_tag(p, ^m, ^b, right)
     left_ok: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, left_selector, zero)
     right_ok: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, right_selector, zero)
     shared3.open_if(^b.f, left_ok, b.line)
     shared3.open_if(^b.f, right_ok, b.line)
-    left_value: para_acc_load(m, ^b, left, 8, acc_row)
-    right_value: para_acc_load(m, ^b, right, 8, acc_row)
+    left_value: para_acc_load(m, ^b, left, shared3.result_offset(m, b, left), acc_row)
+    right_value: para_acc_load(m, ^b, right, shared3.result_offset(m, b, right), acc_row)
     merged: para_fold_call(^m, p, ^b, merge, merge_ty, [Int]{left_value, right_value}, ty, box_row, acc_row, span)
     if box_close >= 0 {
         merged_guard: shared3.ir_guard_pending(^m, p, ^b, merged, span)
@@ -624,7 +627,8 @@ para_fold_try: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     // The right chunk's failure is the lowest: it takes the left slot.
     if box_close >= 0 { shared3.close_call(^b, box_close, left) }
     shared3.emit2(^b.f, shared3.Op2.Drop, -1, left, -1, -1, b.line)
-    shared3.emit2(^b.f, shared3.Op2.Store, -1, left_address, 0, right, b.line)
+    b.fresh[right] = true
+    shared3.store_at(^m, p, ^b, left_address, 0, right)
     shared3.end2(^b.f, b.line)
     shared3.else2(^b.f, b.line)
     if box_close >= 0 { shared3.close_call(^b, box_close, right) }
@@ -897,6 +901,7 @@ para_fused_plan: fn(m: ^shared3.Module, p: shared3.Program, fields: [foundation.
     in_row: shared3.value_type2(^m, p, fields[0].ty) ?? return None
     if m.types[in_row].kind == .Unit { return None }
     ^steps: [ParaStep]{}
+    steps.try_reserve(fields.len() - 1) !! ()
     ^row: in_row
     ^out_ty: fields[0].ty.copy()
     ^mapped: false
@@ -921,7 +926,7 @@ para_fused_plan: fn(m: ^shared3.Module, p: shared3.Program, fields: [foundation.
             fallible = true
             shell = shared3.result_box_bytes(^m, p, signature.result)
         }
-        ok_row: shared3.value_type2(^m, p, ok_ty) ?? return None
+        ok_row: if fallible { shared3.value_type2(^m, p, ok_ty) ?? return None } else { call_row }
         if m.types[ok_row].kind == .Unit { return None }
         if filter {
             if ok_row != bool_row { return None }
@@ -956,6 +961,7 @@ para_fused_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder,
     values: shared3.load_word(p, ^m, ^a, env, 16)
     errors: shared3.load_word(p, ^m, ^a, env, 24)
     ^closures: [Int]{}
+    closures.try_reserve(plan.steps.len()) !! ()
     loop at in 0..<plan.steps.len() { closures.push(shared3.load_word(p, ^m, ^a, env, 32 + 8 * at)) }
     in_stride: shared3.list_stride(m, plan.in_row)
     value_close: if plan.mapped { shared3.close_glue2(^m, p, ^a, plan.out_row, false, span) } else { -1 }
@@ -1023,10 +1029,10 @@ para_fused_stage: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder
     if step.fallible {
         zero: shared3.word_const(^m, ^a, 0)
         shell: shared3.word_const(^m, ^a, step.shell)
-        selector: shared3.load_word(p, ^m, ^a, called, 0)
+        selector: shared3.result_tag(p, ^m, ^a, called)
         failed: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, selector, zero)
         shared3.open_if(^a.f, failed, a.line)
-        error: shared3.load_at2(m, ^a, called, 8, plan.err_row)
+        error: shared3.load_at2(m, ^a, called, shared3.result_offset(m, a, called), plan.err_row)
         if error >= 0 {
             a.fresh[error] = true
             stride: shared3.list_stride(m, plan.err_row)
@@ -1035,7 +1041,7 @@ para_fused_stage: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder
         }
         two: shared3.word_const(^m, ^a, 2)
         shared3.emit2(^a.f, shared3.Op2.Store, -1, slots.flag, 0, two, a.line)
-        shared3.free2(p, ^m, ^a, called, shell)
+        if !m.types[a.f.slot_type[called]].result_inline { shared3.free2(p, ^m, ^a, called, shell) }
         para_fused_end(m, ^a, current, owned)
         shared3.else2(^a.f, a.line)
         // The Ok payload moves out of the box before its shell is freed.
@@ -1043,10 +1049,10 @@ para_fused_stage: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder
         if m.types[step.ok_row].kind == .Aggregate {
             shared3.emit2(^a.f, shared3.Op2.StackAddress, held, m.types[step.ok_row].size, m.types[step.ok_row].align, -1, a.line)
         }
-        payload: shared3.load_at2(m, ^a, called, 8, step.ok_row)
+        payload: shared3.load_at2(m, ^a, called, shared3.result_offset(m, a, called), step.ok_row)
         para_move_into(m, ^a, held, payload, step.ok_row)
         held_guard: shared3.ir_guard_pending(^m, p, ^a, held, span)
-        shared3.free2(p, ^m, ^a, called, shell)
+        if !m.types[a.f.slot_type[called]].result_inline { shared3.free2(p, ^m, ^a, called, shell) }
         shared3.unguard_lent_handle_base(^a, held_guard)
         shared3.unguard_lent_handle_base(^a, current_guard)
         value = held
@@ -1161,7 +1167,7 @@ para_fused_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
             return ParaFused{survivors: survivors, failure: shared3.type_fail(m, p, ^b, span, ty)}
         }
         failure = shared3.fresh_temp(m, ^b, box_row)
-        shared3.emit2(^b.f, shared3.Op2.Const, failure, 0, -1, -1, b.line)
+        shared3.result_pending(^m, ^b, failure)
     }
     failure_guard: shared3.ir_guard_pending(^m, p, ^b, failure, span)
     if adopts {
@@ -1241,6 +1247,9 @@ para_fused: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
     limit: operands[first - 1]
     ^fields: [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "item", ty: shared3.row_ty2(m, p, element)}}
     ^closures: [Int]{}
+    stage_count: (operands.len() - first) /% 2
+    fields.try_reserve(stage_count) !! ()
+    closures.try_reserve(stage_count) !! ()
     ^at: first
     loop at < operands.len() {
         kind: shared3.body_node_int_lit(p, b, args[at]) ?? return shared3.fail_slot(^b, span, "parallel chain stage without a kind")

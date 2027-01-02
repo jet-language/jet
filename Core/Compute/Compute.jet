@@ -719,23 +719,20 @@ priv matmul_rows: fn(a: [Float], b: [Float], rows: Int, inner: Int, cols: Int) -
         row: i * inner
         ^j: 0
         loop j < whole {
-            ^first: 0.0
-            ^second: 0.0
-            ^third: 0.0
-            ^fourth: 0.0
+            // Vectorize across independent columns. Horizontal reordering
+            // of a single dot would change the inner-axis addition order.
+            ^sums: math.F64x4.splat(0.0)
             ^at: j
             loop t in 0..<inner {
-                factor: a[row + t]
-                first += factor * b[at]
-                second += factor * b[at + 1]
-                third += factor * b[at + 2]
-                fourth += factor * b[at + 3]
+                factors: math.F64x4.splat(a[row + t])
+                values: math.F64x4.new(b[at], b[at + 1], b[at + 2], b[at + 3])
+                sums = sums.add(factors.mul(values))
                 at += cols
             }
-            out.push(first)
-            out.push(second)
-            out.push(third)
-            out.push(fourth)
+            out.push(sums.lane(0))
+            out.push(sums.lane(1))
+            out.push(sums.lane(2))
+            out.push(sums.lane(3))
             j += 4
         }
         loop j < cols {
@@ -761,6 +758,15 @@ priv matmul_rows: fn(a: [Float], b: [Float], rows: Int, inner: Int, cols: Int) -
             }
         }
         assert_eq(matmul_rows(a, b, 3, 7, cols), expected)
+    }
+}
+
+#Test("four-column dots and the scalar column tail keep identical bits") {
+    loop n in [Int]{0, 1, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 1025} {
+        a: [loop i in 0..<n { Float{i % 17} / 13.0 - 0.5 }]
+        b: [loop i in 0..<(5 * n) { Float{(i /% 5) % 11} / 7.0 - 0.75 }]
+        values: matmul_rows(a, b, 1, n, 5)
+        loop j in 0..<4 { assert_eq(math.to_bits(values[j]), math.to_bits(values[4])) }
     }
 }
 
@@ -805,11 +811,11 @@ matmul_f32_tile: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     if inner != b.shape[0] { return Err(ComputeError.RankMismatch) }
     out_shape: [Int]{rows, cols}
     ^_: storage_len(out_shape)!
-    ^left: [Float]{}
-    loop value in a.data { left.push(narrow(value, true)!) }
-    ^packed: [Float]{}
+    ^left: [F32]{}
+    loop value in a.data { left.push(pack_f32(value)!) }
+    ^packed: [F32]{}
     loop column in 0..<cols {
-        loop row in 0..<inner { packed.push(narrow(b.data[row * cols + column], true)!) }
+        loop row in 0..<inner { packed.push(pack_f32(b.data[row * cols + column])!) }
     }
     lanes: simd_lanes()
     ^data: [Float]{}
@@ -847,41 +853,118 @@ priv SIMD_BLOCK: 8
 // width the host executes: 8 (AVX2) advances all the sums in one step, 4
 // (SSE2) in two halves, 1 one sum at a time; each sum sees the same products
 // in the same order, so every width gives the same bits.
-priv dot_f32: fn(left: [Float], l: Int, right: [Float], r: Int, count: Int, lanes: Int) -> Float ComputeError! {
-    ^acc: [Float]{}
-    loop _ in 0..<SIMD_BLOCK { acc.push(0.0) }
-    step: if lanes == 8 || lanes == 4 { lanes } else { 1 }
+priv pack_f32: fn(value: Float) -> F32 ComputeError! {
+    if !math.is_finite(value) { return Err(ComputeError.Arithmetic) }
+    single: F32.from_float(value) !! return Err(ComputeError.Arithmetic)
+    if !math.is_finite(Float.from_f32(single)) { return Err(ComputeError.Arithmetic) }
+    single
+}
+
+priv load_four: fn(data: [F32], at: Int) -> math.F32x4 {
+    math.F32x4.new(data[at], data[at + 1], data[at + 2], data[at + 3])
+}
+
+priv load_eight: fn(data: [F32], at: Int) -> math.F32x8 {
+    math.F32x8.new(data[at], data[at + 1], data[at + 2], data[at + 3], data[at + 4], data[at + 5], data[at + 6], data[at + 7])
+}
+
+// At the finite endpoints a rounded lane alone cannot tell whether the
+// checked conversion accepted its input. Replay those cases in the oracle.
+priv interior_f32: fn(x: F32) -> Bool { x > -F32.MAX && x < F32.MAX }
+
+priv dot_f32: fn(left: [F32], l: Int, right: [F32], r: Int, count: Int, lanes: Int) -> Float ComputeError! {
+    ^acc: [Float#8]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}
     limit: count /% SIMD_BLOCK * SIMD_BLOCK
     ^index: 0
-    loop index < limit {
-        ^first: 0
-        loop first < SIMD_BLOCK {
-            loop lane in first..<first + step {
-                acc[lane] = narrow(acc[lane] + narrow(left[l + index + lane] * right[r + index + lane], true)!, true)!
+    if lanes == 8 && limit > 0 {
+        ^sums: math.F32x8.splat(F32{0.0})
+        loop index < limit {
+            products: load_eight(left, l + index).mul(load_eight(right, r + index))
+            sums = sums.add(products)
+            loop lane in 0..<8 {
+                if !interior_f32(products.lane(lane)) || !interior_f32(sums.lane(lane)) {
+                    return dot_f32(left, l, right, r, count, 1)!
+                }
             }
-            first += step
+            index += SIMD_BLOCK
         }
-        index += SIMD_BLOCK
+        loop lane in 0..<8 { acc[lane] = Float.from_f32(sums.lane(lane)) }
+    } else if lanes == 4 && limit > 0 {
+        loop half in 0..<2 {
+            ^sums: math.F32x4.splat(F32{0.0})
+            ^at: half * 4
+            loop at < limit {
+                products: load_four(left, l + at).mul(load_four(right, r + at))
+                sums = sums.add(products)
+                loop lane in 0..<4 {
+                    if !interior_f32(products.lane(lane)) || !interior_f32(sums.lane(lane)) {
+                        return dot_f32(left, l, right, r, count, 1)!
+                    }
+                }
+                at += SIMD_BLOCK
+            }
+            loop lane in 0..<4 { acc[half * 4 + lane] = Float.from_f32(sums.lane(lane)) }
+        }
+        index = limit
+    } else {
+        loop index < limit {
+            lane: index & 7
+            product: Float.from_f32(left[l + index]) * Float.from_f32(right[r + index])
+            acc[lane] = narrow(acc[lane] + narrow(product, true)!, true)!
+            index += 1
+        }
     }
     ^total: Float{0.0}
     loop lane in acc { total = narrow(total + lane, true)! }
     loop index < count {
-        total = narrow(total + narrow(left[l + index] * right[r + index], true)!, true)!
+        product: Float.from_f32(left[l + index]) * Float.from_f32(right[r + index])
+        total = narrow(total + narrow(product, true)!, true)!
         index += 1
     }
     total
 }
 
-#Test("every SIMD width of the f32 dot product gives the bits of the scalar order") {
-    ^left: [Float]{}
-    ^right: [Float]{}
-    loop index in 0..<19 {
-        left.push(narrow(Float{index * 7 % 23} * 0.1 - 1.1, true) !! panic("left"))
-        right.push(narrow(Float{index * 5 % 17} * 0.3 - 2.3, true) !! panic("right"))
+#Test("f32 dot widths preserve scalar bits at every block boundary and offset") {
+    ^left: [F32]{F32{-0.0}}
+    ^right: [F32]{F32{0.0}, F32{-0.0}}
+    loop index in 0..<1025 {
+        left.push(pack_f32(Float{index * 7 % 23} * 0.1 - 1.1) !! panic("left"))
+        right.push(pack_f32(Float{index * 5 % 17} * 0.3 - 2.3) !! panic("right"))
     }
-    scalar: dot_f32(left, 0, right, 0, 19, 1) !! panic("scalar")
-    assert_eq(dot_f32(left, 0, right, 0, 19, 4) !! panic("sse2"), scalar)
-    assert_eq(dot_f32(left, 0, right, 0, 19, 8) !! panic("avx2"), scalar)
+    loop count in [Int]{0, 1, 3, 4, 7, 8, 15, 16, 19, 31, 32, 33, 63, 64, 65, 1000, 1025} {
+        scalar: dot_f32(left, 1, right, 2, count, 1) !! panic("scalar")
+        loop width in [Int]{4, 8, simd_lanes()} {
+            actual: dot_f32(left, 1, right, 2, count, width) !! panic("vector")
+            assert_eq(math.to_bits(actual), math.to_bits(scalar))
+        }
+    }
+}
+
+#Test("f32 dots round the product before accumulating a cancelling lane") {
+    ^left: [loop _ in 0..<16 { F32{0.0} }]
+    ^right: [loop _ in 0..<16 { F32{1.0} }]
+    left[0] = F32{-1.0}
+    // (1 + 2^-23)(1 - 2^-23) rounds to 1. A contracted multiply-add
+    // would return -2^-46, changing the result on FMA-capable machines.
+    left[8] = F32{1.00000011920928955078125}
+    right[8] = F32{0.99999988079071044921875}
+    loop width in [Int]{1, 4, 8} {
+        actual: dot_f32(left, 0, right, 0, 16, width) !! panic("cancellation")
+        assert_eq(math.to_bits(actual), math.to_bits(0.0))
+    }
+}
+
+#Test("f32 dots preserve zero sign and reject nonfinite products at all widths") {
+    zeros: [loop _ in 0..<9 { F32{-0.0} }]
+    twos: [loop _ in 0..<9 { F32{2.0} }]
+    large: [loop _ in 0..<9 { F32.MAX }]
+    invalid: [loop _ in 0..<9 { F32.NAN }]
+    loop width in [Int]{1, 4, 8} {
+        zero: dot_f32(zeros, 0, twos, 0, 9, width) !! panic("zero")
+        assert_eq(math.to_bits(zero), math.to_bits(0.0))
+        assert(dot_f32(large, 0, twos, 0, 9, width) == .Err(.Arithmetic))
+        assert(dot_f32(invalid, 0, twos, 0, 9, width) == .Err(.Arithmetic))
+    }
 }
 
 // The f32 lanes the host executes (core-library.md:4289-4291): 8 is avx2, 4 is
@@ -2001,6 +2084,56 @@ priv expand: fn(tensor: Tensor, target: [Int]) -> [Float] ComputeError! {
     Ok(out)
 }
 
+// Both inputs already have the output shape. Keep the operation outside
+// the loop and write by index so each lane has one independent destination.
+priv binary_f64: fn(code: Int, left: [Float], right: [Float]) -> [Float] {
+    ^out: left.copy()
+    if code == 0 {
+        loop i in 0..<out.len() { out[i] = left[i] + right[i] }
+    } else if code == 2 {
+        loop i in 0..<out.len() { out[i] = left[i] * right[i] }
+    } else if code == 4 {
+        loop i in 0..<out.len() {
+            x: left[i]
+            y: right[i]
+            out[i] = if y > x { y } else { x }
+        }
+    } else {
+        loop i in 0..<out.len() {
+            x: left[i]
+            y: right[i]
+            out[i] = if y < x { y } else { x }
+        }
+    }
+    out
+}
+
+#Test("tensor arithmetic agrees with storage order at every vector boundary") {
+    loop n in [Int]{0, 1, 3, 4, 7, 8, 15, 16, 31, 32, 33, 1000} {
+        xs: [loop i in 0..<n { if i % 3 == 0 { -0.0 } else { Float{i} } }]
+        ys: [loop i in 0..<n { if i % 3 == 0 { 0.0 } else { -2.0 } }]
+        a: from_list(xs) !! panic("left")
+        b: from_list(ys) !! panic("right")
+        plus: add(a, b) !! panic("add")
+        times: mul(a, b) !! panic("mul")
+        low: minimum(a, b) !! panic("minimum")
+        high: maximum(a, b) !! panic("maximum")
+        ^total: Float{0.0}
+        loop i in 0..<n {
+            x: xs[i]
+            y: ys[i]
+            assert_eq(math.to_bits(plus.data[i]), math.to_bits(x + y))
+            assert_eq(math.to_bits(times.data[i]), math.to_bits(x * y))
+            assert_eq(math.to_bits(low.data[i]), math.to_bits(if y < x { y } else { x }))
+            assert_eq(math.to_bits(high.data[i]), math.to_bits(if y > x { y } else { x }))
+            total += x
+        }
+        actual: sum(a) !! panic("sum")
+        assert_eq(math.to_bits(actual), math.to_bits(total))
+    }
+    assert(from_list([Float]{math.NAN}) == .Err(.Arithmetic))
+}
+
 // `a` and `b` combined element by element by the operator `code`: 0 add,
 // 1 sub, 2 mul, 3 div, 4 maximum, 5 minimum.
 priv binary: fn(code: Int, a: Tensor, b: Tensor) -> Tensor ComputeError! {
@@ -2014,6 +2147,11 @@ priv binary: fn(code: Int, a: Tensor, b: Tensor) -> Tensor ComputeError! {
         return binary(code, like(a, dims.copy(), expand(a, dims)!), like(b, dims.copy(), expand(b, dims)!))!
     }
     f32: a.numeric_profile == PROFILE_F32
+    if !f32 && (code == 0 || code == 2 || code == 4 || code == 5) {
+        data: binary_f64(code, a.data, b.data)
+        if !all_finite(data) { return Err(ComputeError.Arithmetic) }
+        return Ok(like(a, dims.copy(), data))
+    }
     ^data: [Float]{}
     loop (index, x) in a.data {
         y: b.data[index]
@@ -2054,12 +2192,9 @@ priv unary: fn(op: String, tensor: Tensor) -> Tensor ComputeError! {
 // `value` as the profile stores it: finite, and rounded to the nearest F32
 // under the F32 profile.
 priv narrow: fn(value: Float, f32: Bool) -> Float ComputeError! {
+    if f32 { return Float.from_f32(pack_f32(value)!) }
     if !math.is_finite(value) { return Err(ComputeError.Arithmetic) }
-    if !f32 { return value }
-    single: F32.from_float(value) !! return Err(ComputeError.Arithmetic)
-    rounded: Float.from_f32(single)
-    if !math.is_finite(rounded) { return Err(ComputeError.Arithmetic) }
-    rounded
+    value
 }
 
 priv f32_exact: fn(value: Float) -> Bool {
@@ -4274,4 +4409,15 @@ priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: Sou
     neg: compute_test_expr(.Unary, "-", int_ty, span, [ExprInfo]{compute_test_expr(.Int, "1", int_ty, span, [ExprInfo]{})})
     assert_eq(compute_literal_nonneg_int(neg), None)
     assert_eq(compute_literal_nonneg_int(compute_test_expr(.Name, "n", int_ty, span, [ExprInfo]{})), None)
+}
+
+#Test("dot dispatch handles a nonfinite lane in the last block and scalar suffix") {
+    loop n in [Int]{1, 3, 4, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 1025} {
+        ^values: [loop _ in 0..<n { F32{1.0} }]
+        factors: [loop _ in 0..<n { F32{2.0} }]
+        values[n - 1] = F32.NAN
+        loop width in [Int]{1, 4, 8, simd_lanes()} {
+            assert(dot_f32(values, 0, factors, 0, n, width) == .Err(.Arithmetic))
+        }
+    }
 }

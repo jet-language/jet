@@ -479,6 +479,24 @@ cpu_quota: fn(ctx: I64) -> I64 {
 // sched_getaffinity(0, sizeof(cpu_set_t)=128, set) and CPU_COUNT. A failed
 // call (more than 1024 kernel CPUs) or an empty mask is 0.
 cpu_affinity_count: fn() -> I64 {
+    // Scheduler carriers pin themselves to one CPU; read the pre-pinning
+    // process mask captured at pool startup so pinned fibers see full cores.
+    if (sync_load(wrapping(thread_base() + THREAD_TCB_INDEX)) > I64{0}) {
+        saved: scheduler_saved_affinity()
+        if (saved != I64{0}) {
+            ^saved_count: I64{0}
+            ^at: I64{0}
+            loop at < PROCESS_CPU_SET_BYTES {
+                ^bits: rt_text_byte(wrapping(saved + at))
+                loop bits != (I64{0}) {
+                    bits &= bits - I64{1}
+                    saved_count += I64{1}
+                }
+                at += I64{1}
+            }
+            if (saved_count > I64{0}) { return saved_count }
+        }
+    }
     mask: jet_rt_alloc(I64{128}, I64{8})
     thread_zero(mask, I64{128})
     // pid 0 names this thread; the mask is the owned 128 bytes.

@@ -107,9 +107,11 @@ maybe_snap: fn(f: ^Feed, w: ^machine.Work, program: check.Program, parent: Int, 
 // left on `owned`, so at most one more value stands there afterwards; a name's
 // value is the name itself.
 eval: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, names: [String], lines: [Int], constant: [Int], settled: [Bool], default_number: [Int], plain_nominal: [U8]) -> Int {
-    if node < f.cached.len() && f.cached[node] > 0 { return f.cached[node] - 1 }
-    has_h: node < f.node_hoist_start.len() && f.node_hoist_start[node] < f.node_hoist_end[node]
-    if !has_h {
+    if node < f.cached.len() {
+        cached: f.cached[node]
+        if cached > 0 { return cached - 1 }
+    }
+    if node >= f.node_hoist_start.len() || f.node_hoist_start[node] == f.node_hoist_end[node] {
         return eval_body(^f, ^w, body, program, tables, node, names, lines, constant, settled, default_number, plain_nominal)
     }
     hmark: f.owned.len()
@@ -156,9 +158,18 @@ eval_body: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 // Flow-narrowed `^Option<T>` parameter: `a` holds pointer to the Option word/box.
                 if body.node_taken[node] == U8{1} {
                     if option_word(program, ty) {
-                        machine.w_load(^w, d, a, 0)
-                        none_w: word(f, OPTION_NONE)
-                        machine.w_store(^w, a, 0, none_w)
+                        // Read and clear exactly the Option's bytes. The
+                        // standalone Char or enum payload may be wider.
+                        if direct_option_layout(program, ty).bytes.size < 8 {
+                            machine.w_load(^w, d + 1, a, 0)
+                            machine.w_transfer(^w, d, d + 1, false, false, 0)
+                            machine.w_constant(^w, d + 2, I64{option_none(program, ty)})
+                            machine.w_store(^w, a, 0, d + 2)
+                        } else {
+                            machine.w_load(^w, d, a, 0)
+                            none_w: word(f, option_none(program, ty))
+                            machine.w_store(^w, a, 0, none_w)
+                        }
                     } else {
                         machine.w_load(^w, d + 1, a, 0)
                         if placed_type(f, ty) {
@@ -182,7 +193,10 @@ eval_body: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                     hold(^f, w, d)
                     return d
                 }
-                if option_word(program, ty) || placed_type(f, ty) {
+                if direct_option_layout(program, ty).bytes.size < 8 {
+                    machine.w_load(^w, d + 1, a, 0)
+                    machine.w_transfer(^w, d, d + 1, false, false, 0)
+                } else if option_word(program, ty) || placed_type(f, ty) {
                     machine.w_load(^w, d, a, 0)
                 } else {
                     machine.w_load(^w, d + 1, a, 0)
@@ -198,7 +212,7 @@ eval_body: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             if body.node_taken[node] == U8{1} {
                 if option_word(program, ty) {
                     machine.w_transfer(^w, d, a, false, false, 0)
-                    none_w: word(f, OPTION_NONE)
+                    none_w: word(f, option_none(program, ty))
                     machine.w_transfer(^w, a, none_w, false, false, 0)
                 } else {
                     if placed_type(f, ty) {
@@ -364,7 +378,7 @@ eval_body: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         }
         if is_opt {
             inner: program.type_row[Int{ty}]
-            machine.w_constant(^w, d, if option_word(program, inner) { OPTION_NONE } else { 0 })
+            machine.w_constant(^w, d, I64{option_none(program, inner)})
             hold(^f, w, d)
         }
         feed_stmt_range(^f, ^w, body, program, tables, start_s, end_s, node, names, lines, constant, settled, default_number, plain_nominal)
@@ -432,7 +446,7 @@ eval_body: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             mop: if op == 13 { machine.O_EQ } else { machine.O_NE }
             if option_word(program, inner) {
                 ow: f.more[node]
-                none_w: word(f, OPTION_NONE)
+                none_w: word(f, option_none(program, inner))
                 machine.w_transfer(^w, ow, other, false, false, 0)
                 machine.w_math(^w, mop, d, ow, none_w, 0)
             } else {
@@ -497,7 +511,7 @@ eval_body: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             }
         } else if program.type_kind[Int{ty}] == check.KIND_OPTION {
             inner: program.type_row[Int{ty}]
-            machine.w_constant(^w, d, if option_word(program, inner) { OPTION_NONE } else { 0 })
+            machine.w_constant(^w, d, I64{option_none(program, inner)})
         } else {
             // empty List, String, Map, Set, or all-zero plain Struct
             none: word(f, 0)
@@ -1329,10 +1343,8 @@ call_given: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Prog
         ok_sz: if ok_ty == check.TYPE_UNIT { 0 } else { f.lay.size[Int{ok_ty}] }
         never_box_sz: 8 + ((ok_sz + 7) /% 8 * 8)
         zero_w: word(f, 0)
-        one_w: word(f, 1)
         two_w: word(f, 2)
         eight_w: word(f, 8)
-        res_sz_w: word(f, res_box_sz)
         never_sz_w: word(f, never_box_sz)
         poll_r: f.poll
         machine.w_load(^w, form_w, result_called_b, 24)
@@ -1345,18 +1357,14 @@ call_given: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Prog
                 if w.vals[v].drop != machine.DROP_NONE && w.vals[v].drop != machine.DROP_INT { machine.set_state(^w, v, 2) }
             } } }
             stop(^f, ^w, machine.ASK_EDX, poll_r)
-            machine.w_argument(^w, res_sz_w)
-            machine.w_argument(^w, eight_w)
-            alloc_rt: f.alloc
-            machine.w_call(^w, d, alloc_rt, 2)
-            stop(^f, ^w, machine.ASK_CALL, poll_r)
-            machine.w_store(^w, d, 0, one_w)
+            result_begin(^f, ^w, res_ty, d, true)
             if ok_ty != check.TYPE_UNIT {
-                put(^f, ^w, ok_ty, d, 8, ok_tmp, dst_p)
+                put(^f, ^w, ok_ty, d, f.lay.result_offset[Int{res_ty}], ok_tmp, dst_p)
                 if w.vals[ok_tmp].drop != machine.DROP_NONE { machine.set_state(^w, ok_tmp, 2) }
             }
             machine.w_otherwise(^w)
-            if never_box_sz != res_box_sz {
+            never_plan: direct_never_result(f.lay, ok_ty)
+            if never_plan.storage == .InlineTagged || placed_type(f, res_ty) || never_box_sz != res_box_sz {
                 machine.w_math(^w, machine.O_EQ, is_never, form_w, two_w, 0)
                 if machine.w_branch(^w, is_never, true, false) {
                     loop k in base >> 1..<end >> 1 { machine.w_argument(^w, f.given[k * 2]) }
@@ -1366,22 +1374,19 @@ call_given: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Prog
                         if w.vals[v].drop != machine.DROP_NONE && w.vals[v].drop != machine.DROP_INT { machine.set_state(^w, v, 2) }
                     } } }
                     stop(^f, ^w, machine.ASK_EDX, poll_r)
-                    machine.w_argument(^w, res_sz_w)
-                    machine.w_argument(^w, eight_w)
-                    alloc_rt2: f.alloc
-                    machine.w_call(^w, d, alloc_rt2, 2)
-                    stop(^f, ^w, machine.ASK_CALL, poll_r)
-                    machine.w_store(^w, d, 0, one_w)
+                    result_begin(^f, ^w, res_ty, d, true)
                     if ok_sz > 0 {
-                        machine.w_offset(^w, src_p, never_tmp, 8)
-                        machine.w_offset(^w, dst_p, d, 8)
+                        machine.w_offset(^w, src_p, never_tmp, never_plan.payload_offsets[0])
+                        machine.w_offset(^w, dst_p, d, f.lay.result_offset[Int{res_ty}])
                         machine.w_copy_bytes(^w, dst_p, src_p, ok_sz)
                     }
-                    machine.w_argument(^w, never_tmp)
-                    machine.w_argument(^w, never_sz_w)
-                    machine.w_argument(^w, eight_w)
-                    freed_n: f.freed
-                    machine.w_call(^w, -1, freed_n, 3)
+                    if never_plan.storage == .Boxed {
+                        machine.w_argument(^w, never_tmp)
+                        machine.w_argument(^w, never_sz_w)
+                        machine.w_argument(^w, eight_w)
+                        freed_n: f.freed
+                        machine.w_call(^w, -1, freed_n, 3)
+                    }
                     machine.w_otherwise(^w)
                     loop k in base >> 1..<end >> 1 { machine.w_argument(^w, f.given[k * 2]) }
                     machine.w_call(^w, d, symbol, argc_call)
@@ -2919,7 +2924,7 @@ eval_option_ctor: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: chec
     inner: program.type_row[Int{ty}]
     inline_opt: option_word(program, inner)
     if b == 0 {
-        machine.w_constant(^w, d, if inline_opt { OPTION_NONE } else { 0 })
+        machine.w_constant(^w, d, I64{option_none(program, inner)})
         return d
     }
     mark: f.owned.len()
@@ -2970,21 +2975,33 @@ eval_option_ctor: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: chec
     d
 }
 
+// Establish storage before transferring ownership of the selected arm.
+// A placed Result has no allocator call or stop point.
+result_begin: fn(f: ^Feed, w: ^machine.Work, ty: U32, dst: Int, success: Bool) {
+    at: Int{ty}
+    if f.lay.placed[at] {
+        machine.w_stack(^w, dst, f.lay.size[at], f.lay.align[at])
+        tag: if success { f.result_true } else { f.result_false }
+        machine.w_store(^w, dst, 0, tag)
+        return
+    }
+    size: word(f, f.lay.result_box_size[at])
+    alignment: word(f, 8)
+    machine.w_argument(^w, size)
+    machine.w_argument(^w, alignment)
+    alloc: f.alloc
+    machine.w_call(^w, dst, alloc, 2)
+    poll: f.poll
+    stop(^f, ^w, machine.ASK_CALL, poll)
+    tag: word(f, if success { layout_mod.JET_RESULT_OK } else { layout_mod.JET_RESULT_ERR })
+    machine.w_store(^w, dst, 0, tag)
+}
+
 eval_result_ctor: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, ty: U32, d: Int, names: [String], lines: [Int], constant: [Int], settled: [Bool], default_number: [Int], plain_nominal: [U8]) -> Int {
     a: Int{body.node_a[node]}
     b: Int{body.node_b[node]}
-    box_sz: f.lay.result_box_size[Int{ty}]
     if b == 0 {
-        sz_w: word(f, box_sz)
-        eight: word(f, 8)
-        one: word(f, 1)
-        machine.w_argument(^w, sz_w)
-        machine.w_argument(^w, eight)
-        alloc_rt: f.alloc
-        machine.w_call(^w, d, alloc_rt, 2)
-        poll: f.poll
-        stop(^f, ^w, machine.ASK_CALL, poll)
-        machine.w_store(^w, d, 0, one)
+        result_begin(^f, ^w, ty, d, true)
         hold(^f, w, d)
         return d
     }
@@ -3017,17 +3034,8 @@ eval_result_ctor: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: chec
     } else if boxed_type(f, payload_ty) {
         v = own_boxed_part(^f, ^w, body, a, v, mark)
     }
-    sz_w: word(f, box_sz)
-    eight: word(f, 8)
-    tag_w: word(f, if b == 1 { 1 } else { 0 })
-    machine.w_argument(^w, sz_w)
-    machine.w_argument(^w, eight)
-    alloc_rt: f.alloc
-    machine.w_call(^w, d, alloc_rt, 2)
-    poll: f.poll
-    stop(^f, ^w, machine.ASK_CALL, poll)
-    machine.w_store(^w, d, 0, tag_w)
-    put(^f, ^w, payload_ty, d, 8, v, f.more[node])
+    result_begin(^f, ^w, ty, d, b == 1)
+    put(^f, ^w, payload_ty, d, f.lay.result_offset[Int{ty}], v, f.more[node])
     if (placed_type(f, payload_ty) || boxed_type(f, payload_ty)) && w.vals[v].drop != machine.DROP_NONE { machine.set_state(^w, v, 2) }
     forget(^f, mark)
     hold(^f, w, d)
@@ -3258,6 +3266,15 @@ eval_list_contains: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
     one: word(f, 1)
     machine.w_load(^w, len, list, off)
     machine.w_load(^w, data, list, off + 16)
+    if elem == check.TYPE_SIZED && bytes == 1 && f.byte_index != 0 {
+        machine.w_argument(^w, data)
+        machine.w_argument(^w, len)
+        machine.w_argument(^w, needle)
+        machine.w_call(^w, idx, f.byte_index, 3)
+        machine.w_math(^w, machine.O_LT, d, idx, len, 0)
+        let_go(^f, ^w, mark)
+        return d
+    }
     machine.w_constant(^w, d, 0)
     machine.w_constant(^w, idx, 0)
     machine.w_open(^w, machine.O_BLOCK, -1)
@@ -3307,7 +3324,7 @@ eval_list_pop: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
     machine.w_load(^w, len, list, 0)
     machine.w_math(^w, machine.O_EQ, is_empty, len, zero, 0)
     if machine.w_branch(^w, is_empty, true, false) {
-        machine.w_constant(^w, d, if inline_opt { OPTION_NONE } else { 0 })
+        machine.w_constant(^w, d, I64{option_none(program, elem)})
         machine.w_otherwise(^w)
         machine.w_math(^w, machine.O_SUB, new_len, len, one, machine.MODE_WRAP)
         machine.w_load(^w, data, list, 16)
@@ -3344,6 +3361,10 @@ eval_list_pop: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
 // Releases a Result box `res` according to `rmode` (0=temp, 1=moved local/place, 2=borrowed).
 result_release_box: fn(f: ^Feed, w: ^machine.Work, body: check.Body, a: Int, res: Int, rmode: Int, box_sz: Int, shallow: Bool) {
     if rmode == 2 { return }
+    if placed_type(f, body.node_type[a]) && f.lay.result_offset[Int{body.node_type[a]}] > 0 {
+        if shallow { machine.set_state(^w, res, 2) } else { end_value(^w, res) }
+        return
+    }
     if shallow {
         bsz_w: word(f, box_sz)
         eight_w: word(f, 8)
@@ -3381,32 +3402,32 @@ result_release_box: fn(f: ^Feed, w: ^machine.Work, body: check.Body, a: Int, res
     }
 }
 
-// Reads payload of type `pty` from `[res + 8]` into `dst` (moving for rmode 0/1, cloning for rmode 2).
-result_read_payload: fn(f: ^Feed, w: ^machine.Work, program: check.Program, pty: U32, res: Int, dst: Int, src_p: Int, clone_tmp: Int, rmode: Int, mark: Int) {
+// Reads payload of type `pty` from `[res + offset]` into `dst` (moving for rmode 0/1, cloning for rmode 2).
+result_read_payload: fn(f: ^Feed, w: ^machine.Work, program: check.Program, offset: Int, pty: U32, res: Int, dst: Int, src_p: Int, clone_tmp: Int, rmode: Int, mark: Int) {
     if rmode == 2 {
         if placed_type(f, pty) {
-            machine.w_offset(^w, src_p, res, 8)
+            machine.w_offset(^w, src_p, res, offset)
             copy(^f, ^w, program, pty, dst, src_p)
             if f.owned.len() > mark && f.owned[f.owned.len() - 1] == dst { ^_: f.owned.pop() }
         } else if boxed_type(f, pty) {
-            machine.w_load(^w, clone_tmp, res, 8)
+            machine.w_load(^w, clone_tmp, res, offset)
             copy_boxed(^f, ^w, pty, dst, clone_tmp)
             if f.owned.len() > mark && f.owned[f.owned.len() - 1] == dst { ^_: f.owned.pop() }
         } else if drops_int(f, pty) {
-            machine.w_load(^w, clone_tmp, res, 8)
+            machine.w_load(^w, clone_tmp, res, offset)
             rt: w.routine[machine.R_CLONE]
             machine.w_transfer(^w, dst, clone_tmp, false, true, rt)
         } else {
-            machine.w_load(^w, dst, res, 8)
+            machine.w_load(^w, dst, res, offset)
         }
         return
     }
     if placed_type(f, pty) {
-        machine.w_stack(^w, dst, f.lay.size[Int{pty}], 8)
-        machine.w_offset(^w, src_p, res, 8)
+        machine.w_stack(^w, dst, f.lay.size[Int{pty}], f.lay.align[Int{pty}])
+        machine.w_offset(^w, src_p, res, offset)
         machine.w_copy_bytes(^w, dst, src_p, f.lay.size[Int{pty}])
     } else {
-        machine.w_load(^w, dst, res, 8)
+        machine.w_load(^w, dst, res, offset)
     }
 }
 
@@ -3423,10 +3444,10 @@ eval_fallback: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
             room_o: f.more[node]
             is_none: room_o
             none_ret: room_o + 1
-            none_in_w: word(f, if inline_opt { OPTION_NONE } else { 0 })
+            none_in_w: word(f, option_none(program, ty))
             machine.w_math(^w, machine.O_EQ, is_none, opt, none_in_w, 0)
             if machine.w_branch(^w, is_none, false, false) {
-                machine.w_constant(^w, none_ret, if option_word(program, ret_inner) { OPTION_NONE } else { 0 })
+                machine.w_constant(^w, none_ret, I64{option_none(program, ret_inner)})
                 leave_deferred(^f, ^w, body, program, tables, none_ret, names, lines, constant, settled, default_number, plain_nominal)
                 machine.w_close(^w)
             }
@@ -3475,12 +3496,12 @@ eval_fallback: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
         is_err: room + 1
         zero: word(f, 0)
         callee_box_sz: f.lay.result_box_size[Int{subj_ty}]
-        caller_res_ty: program.func_result[Int{body.function}]
+        caller_res_ty: f.result_type
         caller_box_sz: f.lay.result_box_size[Int{caller_res_ty}]
         machine.w_load(^w, sel, res, 0)
         machine.w_math(^w, machine.O_EQ, is_err, sel, zero, 0)
         if machine.w_branch(^w, is_err, false, false) {
-            if !str_to_err && !typed_to_err && rmode != 2 && callee_box_sz == caller_box_sz {
+            if !str_to_err && !typed_to_err && rmode != 2 && callee_box_sz > 0 && callee_box_sz == caller_box_sz {
                 if rmode == 1 {
                     ^inner: a
                     loop body.node_kind[inner] == check.NODE_MOVE { inner = Int{body.node_a[inner]} }
@@ -3503,10 +3524,10 @@ eval_fallback: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
             } else if typed_to_err {
                 err_ty: program.argument[Int{subj_ty}]
                 if placed_type(f, err_ty) {
-                    machine.w_offset(^w, room + 3, res, 8)
+                    machine.w_offset(^w, room + 3, res, f.lay.result_offset[Int{subj_ty}])
                     machine.w_argument(^w, room + 3)
                 } else {
-                    machine.w_load(^w, room + 4, res, 8)
+                    machine.w_load(^w, room + 4, res, f.lay.result_offset[Int{subj_ty}])
                     machine.w_argument(^w, room + 4)
                 }
                 role_id: map_role_of(^f, MAP_ROLE_ERR_CONV, err_ty)
@@ -3515,45 +3536,29 @@ eval_fallback: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
                 stop(^f, ^w, machine.ASK_EDX, poll_ec)
                 hold(^f, w, room + 5)
                 new_box: room + 2
-                csz_w: word(f, caller_box_sz)
-                eight_a: word(f, 8)
-                machine.w_argument(^w, csz_w)
-                machine.w_argument(^w, eight_a)
-                alloc_rt: f.alloc
-                machine.w_call(^w, new_box, alloc_rt, 2)
-                poll_ab: f.poll
-                stop(^f, ^w, machine.ASK_CALL, poll_ab)
-                machine.w_store(^w, new_box, 0, zero)
-                machine.w_store(^w, new_box, 8, room + 5)
+                result_begin(^f, ^w, caller_res_ty, new_box, false)
+                machine.w_store(^w, new_box, f.lay.result_offset[Int{caller_res_ty}], room + 5)
                 if w.vals[room + 5].drop != machine.DROP_NONE { machine.set_state(^w, room + 5, 2) }
                 if f.owned.len() > mark && f.owned[f.owned.len() - 1] == room + 5 { ^_: f.owned.pop() }
                 result_release_box(^f, ^w, body, a, res, rmode, callee_box_sz, false)
                 leave_deferred(^f, ^w, body, program, tables, new_box, names, lines, constant, settled, default_number, plain_nominal)
             } else {
                 new_box: room + 2
-                csz_w: word(f, caller_box_sz)
-                eight_a: word(f, 8)
-                machine.w_argument(^w, csz_w)
-                machine.w_argument(^w, eight_a)
-                alloc_rt: f.alloc
-                machine.w_call(^w, new_box, alloc_rt, 2)
-                poll: f.poll
-                stop(^f, ^w, machine.ASK_CALL, poll)
-                machine.w_store(^w, new_box, 0, zero)
+                result_begin(^f, ^w, caller_res_ty, new_box, false)
                 err_ty: program.argument[Int{subj_ty}]
                 if str_to_err {
-                    machine.w_offset(^w, room + 3, res, 8)
+                    machine.w_offset(^w, room + 3, res, f.lay.result_offset[Int{subj_ty}])
                     machine.w_argument(^w, room + 3)
                     rt_em: f.rt_err_from_message
                     machine.w_call(^w, room + 5, rt_em, 1)
                     poll_em: f.poll
                     stop(^f, ^w, machine.ASK_CALL, poll_em)
-                    machine.w_store(^w, new_box, 8, room + 5)
+                    machine.w_store(^w, new_box, f.lay.result_offset[Int{caller_res_ty}], room + 5)
                     result_release_box(^f, ^w, body, a, res, rmode, callee_box_sz, false)
                 } else if rmode == 2 {
                     if placed_type(f, err_ty) {
-                        machine.w_offset(^w, room + 3, res, 8)
-                        machine.w_offset(^w, room + 4, new_box, 8)
+                        machine.w_offset(^w, room + 3, res, f.lay.result_offset[Int{subj_ty}])
+                        machine.w_offset(^w, room + 4, new_box, f.lay.result_offset[Int{caller_res_ty}])
                         machine.w_copy_bytes(^w, room + 4, room + 3, f.lay.size[Int{err_ty}])
                         if err_ty == check.TYPE_STRING {
                             machine.w_argument(^w, room + 4)
@@ -3572,28 +3577,28 @@ eval_fallback: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
                             stop(^f, ^w, machine.ASK_EDX, poll_c)
                         }
                     } else if boxed_type(f, err_ty) {
-                        machine.w_load(^w, room + 5, res, 8)
+                        machine.w_load(^w, room + 5, res, f.lay.result_offset[Int{subj_ty}])
                         copy_boxed(^f, ^w, err_ty, room + 7, room + 5)
-                        machine.w_store(^w, new_box, 8, room + 7)
+                        machine.w_store(^w, new_box, f.lay.result_offset[Int{caller_res_ty}], room + 7)
                         machine.set_state(^w, room + 7, 2)
                         if f.owned.len() > mark && f.owned[f.owned.len() - 1] == room + 7 { ^_: f.owned.pop() }
                     } else if drops_int(f, err_ty) {
-                        machine.w_load(^w, room + 5, res, 8)
+                        machine.w_load(^w, room + 5, res, f.lay.result_offset[Int{subj_ty}])
                         rt_cl: w.routine[machine.R_CLONE]
                         machine.w_transfer(^w, room + 7, room + 5, false, true, rt_cl)
-                        machine.w_store(^w, new_box, 8, room + 7)
+                        machine.w_store(^w, new_box, f.lay.result_offset[Int{caller_res_ty}], room + 7)
                     } else {
-                        machine.w_load(^w, room + 5, res, 8)
-                        machine.w_store(^w, new_box, 8, room + 5)
+                        machine.w_load(^w, room + 5, res, f.lay.result_offset[Int{subj_ty}])
+                        machine.w_store(^w, new_box, f.lay.result_offset[Int{caller_res_ty}], room + 5)
                     }
                 } else {
                     if placed_type(f, err_ty) {
-                        machine.w_offset(^w, room + 3, res, 8)
-                        machine.w_offset(^w, room + 4, new_box, 8)
+                        machine.w_offset(^w, room + 3, res, f.lay.result_offset[Int{subj_ty}])
+                        machine.w_offset(^w, room + 4, new_box, f.lay.result_offset[Int{caller_res_ty}])
                         machine.w_copy_bytes(^w, room + 4, room + 3, f.lay.size[Int{err_ty}])
                     } else {
-                        machine.w_load(^w, room + 5, res, 8)
-                        machine.w_store(^w, new_box, 8, room + 5)
+                        machine.w_load(^w, room + 5, res, f.lay.result_offset[Int{subj_ty}])
+                        machine.w_store(^w, new_box, f.lay.result_offset[Int{caller_res_ty}], room + 5)
                     }
                     result_release_box(^f, ^w, body, a, res, rmode, callee_box_sz, true)
                 }
@@ -3606,7 +3611,7 @@ eval_fallback: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
             let_go(^f, ^w, mark)
             return -1
         }
-        result_read_payload(^f, ^w, program, ty, res, d, room + 3, room + 6, rmode, mark)
+        result_read_payload(^f, ^w, program, f.lay.result_offset[Int{subj_ty}], ty, res, d, room + 3, room + 6, rmode, mark)
         result_release_box(^f, ^w, body, a, res, rmode, callee_box_sz, true)
         let_go(^f, ^w, mark)
         hold(^f, w, d)
@@ -3623,7 +3628,8 @@ eval_fallback: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
         zero: word(f, 0)
         box_sz: f.lay.result_box_size[Int{subj_ty}]
         err_ty: program.argument[Int{subj_ty}]
-        sized_box: f.lay.result_boxed[Int{subj_ty}]
+        sized_box: f.lay.result_offset[Int{subj_ty}] > 0
+        arm_offset: if sized_box { f.lay.result_offset[Int{subj_ty}] } else { 8 }
         read_mode: if sized_box { rmode } else { 2 }
         err_slot: f.fb_err_slot[node]
         s_fb: if node < f.fb_stmt.len() { f.fb_stmt[node] } else { -1 }
@@ -3634,7 +3640,7 @@ eval_fallback: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
             if machine.w_branch(^w, cond, false, false) {
                 branch_mark: f.owned.len()
                 if err_slot >= 0 {
-                    result_read_payload(^f, ^w, program, err_ty, res, err_slot, src_p, room + 4, rmode, branch_mark)
+                    result_read_payload(^f, ^w, program, arm_offset, err_ty, res, err_slot, src_p, room + 4, rmode, branch_mark)
                     result_release_box(^f, ^w, body, a, res, rmode, box_sz, sized_box)
                     hold(^f, w, err_slot)
                 } else {
@@ -3659,7 +3665,7 @@ eval_fallback: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
                 let_go(^f, ^w, mark)
                 return -1
             }
-            result_read_payload(^f, ^w, program, ty, res, d, src_p, room + 3, read_mode, mark)
+            result_read_payload(^f, ^w, program, arm_offset, ty, res, d, src_p, room + 3, read_mode, mark)
             result_release_box(^f, ^w, body, a, res, rmode, box_sz, sized_box)
             let_go(^f, ^w, mark)
             hold(^f, w, d)
@@ -3671,13 +3677,13 @@ eval_fallback: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
             if ty == check.TYPE_UNIT {
                 result_release_box(^f, ^w, body, a, res, rmode, box_sz, false)
             } else {
-                result_read_payload(^f, ^w, program, ty, res, d, src_p, room + 3, read_mode, mark)
+                result_read_payload(^f, ^w, program, arm_offset, ty, res, d, src_p, room + 3, read_mode, mark)
                 result_release_box(^f, ^w, body, a, res, rmode, box_sz, sized_box)
             }
             machine.w_otherwise(^w)
             err_mark: f.owned.len()
             if err_slot >= 0 {
-                result_read_payload(^f, ^w, program, err_ty, res, err_slot, src_p, room + 4, rmode, err_mark)
+                result_read_payload(^f, ^w, program, arm_offset, err_ty, res, err_slot, src_p, room + 4, rmode, err_mark)
                 result_release_box(^f, ^w, body, a, res, rmode, box_sz, sized_box)
                 hold(^f, w, err_slot)
             } else {
@@ -3725,7 +3731,7 @@ eval_fallback: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
     ab_o: (f.lay.size[Int{ty}] + 7) /% 8 * 8
     opt_box_sz: if ab_o < 8 { 8 } else { ab_o }
     room: f.more[node]
-    none_w: word(f, if inline_opt { OPTION_NONE } else { 0 })
+    none_w: word(f, option_none(program, ty))
     s_fb: if node < f.fb_stmt.len() { f.fb_stmt[node] } else { -1 }
     s_fb_end: if node < f.fb_stmt_end.len() { f.fb_stmt_end[node] } else { -1 }
     if b == 0 {
@@ -3970,7 +3976,7 @@ pattern_test_slot: fn(f: Feed, w: ^machine.Work, program: check.Program, tables:
                 } else {
                     pattern_extract_payload(f, ^w, pty, subj, off, boxed_p, sub_val)
                 }
-                if f.lay.enum_inline[Int{inner_ty}] || f.lay.enum_boxed[Int{inner_ty}] || f.lay.result_boxed[Int{inner_ty}] || inner_ty == check.TYPE_DYN || is_io_error(program, inner_ty) {
+                if f.lay.enum_inline[Int{inner_ty}] || f.lay.enum_boxed[Int{inner_ty}] || f.lay.result_offset[Int{inner_ty}] > 0 || inner_ty == check.TYPE_DYN || is_io_error(program, inner_ty) {
                     machine.w_load(^w, sub_tag, sub_val, 0)
                 }
                 pattern_test_single(f, ^w, program, tables, names, inner.id, inner_ty, sub_val, sub_tag, sub_ok, ^cursor)
@@ -4059,9 +4065,9 @@ pattern_test_single: fn(f: Feed, w: ^machine.Work, program: check.Program, table
                 one_w: word(f, 1)
                 machine.w_math(^w, machine.O_EQ, dst, tag_val, one_w, 0)
                 if machine.w_branch(^w, dst, false, false) {
-                    machine.w_load(^w, opt_val, subj, 8)
+                    machine.w_load(^w, opt_val, subj, f.lay.result_offset[Int{ty}])
                     opt_el: program.type_row[Int{inner}]
-                    none_w: word(f, if option_word(program, opt_el) { OPTION_NONE } else { 0 })
+                    none_w: word(f, option_none(program, opt_el))
                     machine.w_math(^w, machine.O_EQ, opt_ok, opt_val, none_w, 0)
                     machine.w_transfer(^w, dst, opt_ok, false, false, 0)
                     machine.w_close(^w)
@@ -4069,12 +4075,12 @@ pattern_test_single: fn(f: Feed, w: ^machine.Work, program: check.Program, table
                 return
             }
             inner: program.type_row[Int{ty}]
-            none_w: word(f, if option_word(program, inner) { OPTION_NONE } else { 0 })
+            none_w: word(f, option_none(program, inner))
             machine.w_math(^w, machine.O_EQ, dst, subj, none_w, 0)
         }
         .Present -> {
             inner: program.type_row[Int{ty}]
-            none_w: word(f, if option_word(program, inner) { OPTION_NONE } else { 0 })
+            none_w: word(f, option_none(program, inner))
             machine.w_math(^w, machine.O_NE, dst, subj, none_w, 0)
         }
         .Range -> {
@@ -4146,7 +4152,7 @@ pattern_test_single: fn(f: Feed, w: ^machine.Work, program: check.Program, table
             }
             if program.type_kind[Int{ty}] == check.KIND_OPTION {
                 inner: program.type_row[Int{ty}]
-                none_w: word(f, if option_word(program, inner) { OPTION_NONE } else { 0 })
+                none_w: word(f, option_none(program, inner))
                 arity: Int{tables.extra[base + 2]}
                 op: if arity == 0 { machine.O_EQ } else { machine.O_NE }
                 machine.w_math(^w, op, dst, subj, none_w, 0)
@@ -4168,9 +4174,9 @@ pattern_test_single: fn(f: Feed, w: ^machine.Work, program: check.Program, table
                     one_w: word(f, 1)
                     machine.w_math(^w, machine.O_EQ, dst, tag_val, one_w, 0)
                     if machine.w_branch(^w, dst, false, false) {
-                        machine.w_load(^w, opt_val, subj, 8)
+                        machine.w_load(^w, opt_val, subj, f.lay.result_offset[Int{ty}])
                         opt_el: program.type_row[Int{inner}]
-                        none_w: word(f, if option_word(program, opt_el) { OPTION_NONE } else { 0 })
+                        none_w: word(f, option_none(program, opt_el))
                         arity: Int{tables.extra[base + 2]}
                         op: if arity == 0 { machine.O_EQ } else { machine.O_NE }
                         machine.w_math(^w, op, opt_ok, opt_val, none_w, 0)
@@ -4186,7 +4192,7 @@ pattern_test_single: fn(f: Feed, w: ^machine.Work, program: check.Program, table
                 machine.w_math(^w, machine.O_EQ, dst, tag_val, want_w, 0)
                 if tables.extra[base + 2] == U32{1} {
                     pty: if is_ok { inner } else { program.argument[Int{ty}] }
-                    pattern_test_slot(f, ^w, program, tables, names, tables.list_pat_slot[Int{tables.extra[base + 1]}], pty, subj, 8, false, false, dst, ^cursor)
+                    pattern_test_slot(f, ^w, program, tables, names, tables.list_pat_slot[Int{tables.extra[base + 1]}], pty, subj, f.lay.result_offset[Int{ty}], false, false, dst, ^cursor)
                 }
                 return
             }
@@ -4316,14 +4322,14 @@ pattern_bind_single_at: fn(f: Feed, w: ^machine.Work, program: check.Program, ta
                     opt_val: cursor
                     cursor += 2
                     if tables.extra[base + 2] == U32{1} {
-                        machine.w_load(^w, opt_val, subj, 8)
+                        machine.w_load(^w, opt_val, subj, f.lay.result_offset[Int{ty}])
                         pattern_bind_slot(f, ^w, program, tables, names, tables.list_pat_slot[Int{tables.extra[base + 1]}], inner, opt_val, 0, true, false, ^next_local, ^cursor)
                     }
                     return
                 }
                 if tables.extra[base + 2] == U32{1} {
                     pty: if is_ok { inner } else { program.argument[Int{ty}] }
-                    pattern_bind_slot(f, ^w, program, tables, names, tables.list_pat_slot[Int{tables.extra[base + 1]}], pty, subj, 8, false, false, ^next_local, ^cursor)
+                    pattern_bind_slot(f, ^w, program, tables, names, tables.list_pat_slot[Int{tables.extra[base + 1]}], pty, subj, f.lay.result_offset[Int{ty}], false, false, ^next_local, ^cursor)
                 }
                 return
             }
@@ -4342,7 +4348,7 @@ pattern_bind_single_at: fn(f: Feed, w: ^machine.Work, program: check.Program, ta
                 loc: next_local
                 next_local += 1
                 pty: if tables.pattern_tag[row] == .Ok { program.type_row[Int{ty}] } else { program.argument[Int{ty}] }
-                pattern_extract_payload(f, ^w, pty, subj, 8, false, loc)
+                pattern_extract_payload(f, ^w, pty, subj, f.lay.result_offset[Int{ty}], false, loc)
             }
         }
         .Struct -> {
@@ -4369,7 +4375,7 @@ pattern_arm_test: fn(f: Feed, w: ^machine.Work, program: check.Program, tables: 
     alt_bool: room + 1
     not_bool: room + 2
     res_bool: room + 3
-    if f.lay.enum_inline[Int{ty}] || f.lay.enum_boxed[Int{ty}] || f.lay.result_boxed[Int{ty}] || ty == check.TYPE_DYN || is_io_error(program, ty) { machine.w_load(^w, tag_val, subj, 0) }
+    if f.lay.enum_inline[Int{ty}] || f.lay.enum_boxed[Int{ty}] || f.lay.result_offset[Int{ty}] > 0 || ty == check.TYPE_DYN || is_io_error(program, ty) { machine.w_load(^w, tag_val, subj, 0) }
     row: Int{pat_id - tables.pattern_base}
     if tables.pattern_tag[row] != .Or {
         ^cur: room + 4
@@ -4450,7 +4456,7 @@ eval_pattern_node: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: che
     bound: pattern_bind_count(program, tables, pat_id, subj_ty, names)
     if bound > 0 && w.vals[b].state == 0 { pattern_pre_init(^w, b, bound) }
     tag_val: room
-    if f.lay.enum_inline[Int{subj_ty}] || f.lay.enum_boxed[Int{subj_ty}] || f.lay.result_boxed[Int{subj_ty}] || subj_ty == check.TYPE_DYN || is_io_error(program, subj_ty) { machine.w_load(^w, tag_val, subj, 0) }
+    if f.lay.enum_inline[Int{subj_ty}] || f.lay.enum_boxed[Int{subj_ty}] || f.lay.result_offset[Int{subj_ty}] > 0 || subj_ty == check.TYPE_DYN || is_io_error(program, subj_ty) { machine.w_load(^w, tag_val, subj, 0) }
     ^cur: room + 4
     pattern_test_single(f, ^w, program, tables, names, pat_id, subj_ty, subj, tag_val, d, ^cur)
     if bound > 0 {
@@ -4751,7 +4757,7 @@ eval_overflow: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
         if mode == 0 {
             inline_opt: option_word(program, under)
             if machine.w_branch(^w, ovf, true, false) {
-                machine.w_constant(^w, d, if inline_opt { OPTION_NONE } else { 0 })
+                machine.w_constant(^w, d, I64{option_none(program, under)})
                 machine.w_otherwise(^w)
                 if inline_opt {
                     machine.w_transfer(^w, d, res, false, false, 0)
@@ -4898,7 +4904,7 @@ eval_overflow: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
         // `checked` -> Option<under>
         inline_opt: option_word(program, under)
         if machine.w_branch(^w, ovf, true, false) {
-            machine.w_constant(^w, d, if inline_opt { OPTION_NONE } else { 0 })
+            machine.w_constant(^w, d, I64{option_none(program, under)})
             machine.w_otherwise(^w)
             if inline_opt {
                 machine.w_transfer(^w, d, res, false, false, 0)
@@ -5213,11 +5219,11 @@ emit_value_eq: fn(f: ^Feed, w: ^machine.Work, program: check.Program, ty: U32, x
                     sub_ok: cursor + 2
                     cursor += 3
                     if placed_type(f, ok_ty) {
-                        machine.w_offset(^w, ox, x, 8)
-                        machine.w_offset(^w, oy, y, 8)
+                        machine.w_offset(^w, ox, x, f.lay.result_offset[Int{ty}])
+                        machine.w_offset(^w, oy, y, f.lay.result_offset[Int{ty}])
                     } else {
-                        machine.w_load(^w, ox, x, 8)
-                        machine.w_load(^w, oy, y, 8)
+                        machine.w_load(^w, ox, x, f.lay.result_offset[Int{ty}])
+                        machine.w_load(^w, oy, y, f.lay.result_offset[Int{ty}])
                     }
                     emit_value_eq(^f, ^w, program, ok_ty, ox, oy, sub_ok, ^cursor, depth - 1)
                     machine.w_transfer(^w, dst, sub_ok, false, false, 0)
@@ -5228,11 +5234,11 @@ emit_value_eq: fn(f: ^Feed, w: ^machine.Work, program: check.Program, ty: U32, x
                 sub_err: cursor + 2
                 cursor += 3
                 if placed_type(f, err_ty) {
-                    machine.w_offset(^w, ex, x, 8)
-                    machine.w_offset(^w, ey, y, 8)
+                    machine.w_offset(^w, ex, x, f.lay.result_offset[Int{ty}])
+                    machine.w_offset(^w, ey, y, f.lay.result_offset[Int{ty}])
                 } else {
-                    machine.w_load(^w, ex, x, 8)
-                    machine.w_load(^w, ey, y, 8)
+                    machine.w_load(^w, ex, x, f.lay.result_offset[Int{ty}])
+                    machine.w_load(^w, ey, y, f.lay.result_offset[Int{ty}])
                 }
                 emit_value_eq(^f, ^w, program, err_ty, ex, ey, sub_err, ^cursor, depth - 1)
                 machine.w_transfer(^w, dst, sub_err, false, false, 0)
@@ -6633,7 +6639,7 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
         if machine.w_branch(^w, ok, true, false) {
             machine.w_transfer(^w, d, w_u32, false, false, 0)
             machine.w_otherwise(^w)
-            machine.w_constant(^w, d, OPTION_NONE)
+            machine.w_constant(^w, d, I64{option_none(program, check.TYPE_CHAR)})
             machine.w_close(^w)
         }
         let_go(^f, ^w, mark)
@@ -6774,29 +6780,21 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
     }
     if mk == MKIND_BIT_COUNT {
         op_bc: f.str_rt_op[node]
-        bcode: op_bc >> 8
-        bits_bc: op_bc & 255
-        code_w: word(f, bcode)
-        bits_w: word(f, bits_bc)
         mark: f.owned.len()
         v_bc: eval(^f, ^w, body, program, tables, recv, names, lines, constant, settled, default_number, plain_nominal)
         if recv_ty == check.TYPE_INT {
+            code_w: word(f, op_bc >> 8)
+            bits_w: word(f, op_bc & 255)
             machine.w_argument(^w, v_bc)
             machine.w_argument(^w, code_w)
             machine.w_argument(^w, bits_w)
             rt_bc: f.rt_int_bit_count
             machine.w_call(^w, d, rt_bc, 3)
+            poll_bc: f.poll
+            stop(^f, ^w, machine.ASK_CALL, poll_bc)
         } else {
-            wide_bc: room
-            machine.w_transfer(^w, wide_bc, v_bc, false, false, 0)
-            machine.w_argument(^w, wide_bc)
-            machine.w_argument(^w, code_w)
-            machine.w_argument(^w, bits_w)
-            rt_bc: f.rt_fixed_bit_count
-            machine.w_call(^w, d, rt_bc, 3)
+            machine.w_unary(^w, machine.O_BIT_COUNT, d, v_bc, I64{op_bc})
         }
-        poll_bc: f.poll
-        stop(^f, ^w, machine.ASK_CALL, poll_bc)
         let_go(^f, ^w, mark)
         hold(^f, w, d)
         return d
@@ -6920,7 +6918,7 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
                 }
             }
             machine.w_otherwise(^w)
-            machine.w_constant(^w, d, if inline_opt { OPTION_NONE } else { 0 })
+            machine.w_constant(^w, d, I64{option_none(program, ielem)})
             machine.w_close(^w)
         }
         let_go(^f, ^w, mark)
@@ -7011,7 +7009,7 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
         out_el: program.type_row[Int{out_ty}]
         mark: f.owned.len()
         opt: eval(^f, ^w, body, program, tables, recv, names, lines, constant, settled, default_number, plain_nominal)
-        none_in: word(f, if option_word(program, in_el) { OPTION_NONE } else { 0 })
+        none_in: word(f, option_none(program, in_el))
         is_some: room
         machine.w_math(^w, machine.O_NE, is_some, opt, none_in, 0)
         if machine.w_branch(^w, is_some, true, false) {
@@ -7074,7 +7072,7 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
                 if hn_om >= 0 && hn_om < f.cached.len() { f.cached[hn_om] = 0 }
             }
             machine.w_otherwise(^w)
-            machine.w_constant(^w, d, if option_word(program, out_el) { OPTION_NONE } else { 0 })
+            machine.w_constant(^w, d, I64{option_none(program, out_el)})
             machine.w_close(^w)
         }
         let_go(^f, ^w, mark)
@@ -7092,17 +7090,7 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
         alone(^f, ^w, body, recv, list, 0, 0)
         list_push_into(^f, ^w, elem, list, v, room, mark, (placed_type(f, elem) || boxed_type(f, elem)) && far_or_param(body, w.params, recv))
         if mk == MKIND_LIST_APPEND { return -1 }
-        box_sz: f.lay.result_box_size[Int{body.node_type[node]}]
-        sz_w: word(f, box_sz)
-        eight: word(f, 8)
-        one: word(f, 1)
-        machine.w_argument(^w, sz_w)
-        machine.w_argument(^w, eight)
-        alloc_rt: f.alloc
-        machine.w_call(^w, d, alloc_rt, 2)
-        poll_tp: f.poll
-        stop(^f, ^w, machine.ASK_CALL, poll_tp)
-        machine.w_store(^w, d, 0, one)
+        result_begin(^f, ^w, body.node_type[node], d, true)
         hold(^f, w, d)
         return d
     }
@@ -7582,13 +7570,59 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
             machine.w_constant(^w, d, if is_sum { 0 } else { 1 })
         }
         machine.w_constant(^w, idx, 0)
+        leaf: if is_sum { sum_leaf(f, elem) } else { 0 }
+        if leaf != 0 {
+            // A decline must leave the original accumulator and index
+            // intact. The exact leaf returns a raw word, never an owned
+            // Int until the sentinel has been ruled out.
+            if elem == check.TYPE_INT {
+                raw: room + 8
+                accepted: room + 9
+                declined: word(f, 4611686018427387904)
+                machine.w_argument(^w, data)
+                machine.w_argument(^w, idx)
+                machine.w_argument(^w, len)
+                machine.w_argument(^w, d)
+                machine.w_call(^w, raw, leaf, 4)
+                machine.w_math(^w, machine.O_NE, accepted, raw, declined, 0)
+                if machine.w_branch(^w, accepted, false, false) {
+                    machine.w_transfer(^w, d, raw, false, false, 0)
+                    machine.w_transfer(^w, idx, len, false, false, 0)
+                    machine.w_close(^w)
+                }
+            } else {
+                state: room + 8
+                if elem == check.TYPE_FLOAT {
+                    machine.w_stack(^w, state, 64, 8)
+                    loop lane in 0..<8 { machine.w_store(^w, state, lane * 8, d) }
+                } else {
+                    machine.w_stack(^w, state, 8, 8)
+                    machine.w_store(^w, state, 0, d)
+                }
+                machine.w_argument(^w, idx)
+                machine.w_argument(^w, len)
+                machine.w_argument(^w, data)
+                machine.w_argument(^w, state)
+                machine.w_call(^w, idx, leaf, 4)
+                if elem != check.TYPE_FLOAT { machine.w_load(^w, d, state, 0) }
+            }
+        }
         machine.w_open(^w, machine.O_BLOCK, -1)
         machine.w_open(^w, machine.O_LOOP, -1)
         machine.w_math(^w, machine.O_GE, done, idx, len, 0)
         machine.w_jump_if(^w, done, 1)
         item(^f, ^w, bytes, data, idx, scaled, el_addr)
         machine.w_load(^w, el_val, el_addr, 0)
-        if elem == check.TYPE_FLOAT {
+        if elem == check.TYPE_FLOAT && leaf != 0 {
+            lane: room + 9
+            addr: room + 11
+            total: room + 12
+            machine.w_math(^w, machine.O_BITAND, lane, idx, I64{word(f, 7)}, machine.MODE_WRAP)
+            item(^f, ^w, 8, room + 8, lane, room + 10, addr)
+            machine.w_load(^w, total, addr, 0)
+            machine.w_float(^w, machine.O_FADD, next_val, total, el_val)
+            machine.w_store(^w, addr, 0, next_val)
+        } else if elem == check.TYPE_FLOAT {
             machine.w_float(^w, if is_sum { machine.O_FADD } else { machine.O_FMUL }, next_val, d, el_val)
             machine.w_transfer(^w, d, next_val, false, false, 0)
         } else if elem == check.TYPE_INT {
@@ -7605,13 +7639,23 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
         machine.w_jump(^w, 0)
         machine.w_close(^w)
         machine.w_close(^w)
+        if elem == check.TYPE_FLOAT && leaf != 0 {
+            // Match list_sum_fixed's tree, including the scalar-only path.
+            base: room + 13
+            loop lane in 0..<8 { machine.w_load(^w, base + lane, room + 8, lane * 8) }
+            loop pair in 0..<4 { machine.w_float(^w, machine.O_FADD, base + 8 + pair, base + 2 * pair, base + 2 * pair + 1) }
+            machine.w_float(^w, machine.O_FADD, base + 12, base + 8, base + 9)
+            machine.w_float(^w, machine.O_FADD, base + 13, base + 10, base + 11)
+            machine.w_float(^w, machine.O_FADD, d, base + 12, base + 13)
+        }
         let_go(^f, ^w, mark)
         hold(^f, w, d)
         return d
     }
     if mk == MKIND_LIST_MIN || mk == MKIND_LIST_MAX {
-        inline_opt: option_word(program, elem)
         is_min: mk == MKIND_LIST_MIN
+        leaf: extrema_leaf(f, elem, is_min)
+        state: room + 13
         mark: f.owned.len()
         list: place(^f, ^w, body, program, tables, recv, false, names, lines, constant, settled, default_number, plain_nominal)
         off: f.off
@@ -7634,18 +7678,41 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
             machine.w_load(^w, data, list, off + 16)
             machine.w_constant(^w, best_idx, 0)
             machine.w_constant(^w, idx, 1)
+            if leaf != 0 {
+                machine.w_stack(^w, state, 8, 8)
+                machine.w_load(^w, room + 11, data, 0)
+                machine.w_store(^w, state, 0, room + 11)
+                machine.w_argument(^w, idx)
+                machine.w_argument(^w, len)
+                machine.w_argument(^w, data)
+                machine.w_argument(^w, state)
+                machine.w_call(^w, idx, leaf, 4)
+            }
             machine.w_open(^w, machine.O_BLOCK, -1)
             machine.w_open(^w, machine.O_LOOP, -1)
             machine.w_math(^w, machine.O_GE, done, idx, len, 0)
             machine.w_jump_if(^w, done, 1)
             item(^f, ^w, bytes, data, idx, sc1, ad1)
-            item(^f, ^w, bytes, data, best_idx, sc2, ad2)
+            if leaf == 0 { item(^f, ^w, bytes, data, best_idx, sc2, ad2) }
             if elem == check.TYPE_STRING {
                 scmp: room + 11
                 machine.w_argument(^w, ad1)
                 machine.w_argument(^w, ad2)
                 machine.w_call(^w, scmp, machine.symbol(RT_STRING_COMPARE, machine.SYM_RUNTIME), 2)
                 machine.w_math(^w, if is_min { machine.O_LT } else { machine.O_GT }, better, scmp, zero, 0)
+            } else if elem == check.TYPE_FLOAT && leaf != 0 {
+                // Compare totalOrder keys on a declined block or tail.
+                // Keep the original bits for the winning NaN or signed zero.
+                shift: word(f, 63)
+                magnitude: word(f, 9223372036854775807)
+                loop side in 0..<2 {
+                    raw: room + 14 + side * 4
+                    machine.w_load(^w, raw, if side == 0 { ad1 } else { state }, 0)
+                    machine.w_math(^w, machine.O_SHR, raw + 1, raw, shift, machine.MODE_WRAP)
+                    machine.w_math(^w, machine.O_BITAND, raw + 2, raw + 1, magnitude, machine.MODE_WRAP)
+                    machine.w_math(^w, machine.O_BITXOR, raw + 3, raw, raw + 2, machine.MODE_WRAP)
+                }
+                machine.w_math(^w, if is_min { machine.O_LT } else { machine.O_GE }, better, room + 17, room + 21, 0)
             } else if elem == check.TYPE_FLOAT {
                 v1: room + 11
                 v2: room + 12
@@ -7656,22 +7723,26 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
                 v1: room + 11
                 v2: room + 12
                 machine.w_load(^w, v1, ad1, 0)
-                machine.w_load(^w, v2, ad2, 0)
+                machine.w_load(^w, v2, if leaf != 0 { state } else { ad2 }, 0)
                 machine.w_math(^w, if is_min { machine.O_LT } else { machine.O_GT }, better, v1, v2, 0)
             }
             if machine.w_branch(^w, better, false, false) {
-                machine.w_transfer(^w, best_idx, idx, false, false, 0)
+                if leaf != 0 {
+                    machine.w_store(^w, state, 0, if elem == check.TYPE_FLOAT { room + 14 } else { room + 11 })
+                } else {
+                    machine.w_transfer(^w, best_idx, idx, false, false, 0)
+                }
                 machine.w_close(^w)
             }
             machine.w_math(^w, machine.O_ADD, idx, idx, one, machine.MODE_WRAP)
             machine.w_jump(^w, 0)
             machine.w_close(^w)
             machine.w_close(^w)
-            item(^f, ^w, bytes, data, best_idx, sc1, ad1)
+            if leaf == 0 { item(^f, ^w, bytes, data, best_idx, sc1, ad1) }
             tmp1_mm: if elem == check.TYPE_STRING { room + 12 } else { room + 11 }
-            emit_opt_clone_from_addr(^f, ^w, program, elem, ad1, d, tmp1_mm, room + 12)
+            emit_opt_clone_from_addr(^f, ^w, program, elem, if leaf != 0 { state } else { ad1 }, d, tmp1_mm, room + 12)
             machine.w_otherwise(^w)
-            machine.w_constant(^w, d, if inline_opt { OPTION_NONE } else { 0 })
+            machine.w_constant(^w, d, I64{option_none(program, elem)})
             machine.w_close(^w)
         }
         let_go(^f, ^w, mark)
@@ -8114,6 +8185,20 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
         machine.w_load(^w, len, list, off)
         machine.w_load(^w, data, list, off + 16)
         machine.w_constant(^w, d, OPTION_NONE)
+        if mk == MKIND_LIST_INDEX_OF && elem == check.TYPE_SIZED && bytes == 1 && f.byte_index != 0 {
+            machine.w_argument(^w, data)
+            machine.w_argument(^w, len)
+            machine.w_argument(^w, needle)
+            machine.w_call(^w, idx, f.byte_index, 3)
+            machine.w_math(^w, machine.O_LT, eq_res, idx, len, 0)
+            if machine.w_branch(^w, eq_res, false, false) {
+                machine.w_transfer(^w, d, idx, false, false, 0)
+                machine.w_close(^w)
+            }
+            let_go(^f, ^w, mark)
+            hold(^f, w, d)
+            return d
+        }
         if mk == MKIND_LIST_LAST_INDEX_OF {
             machine.w_transfer(^w, idx, len, false, false, 0)
         } else {
@@ -8303,7 +8388,7 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
         by_w: word(f, bytes)
         machine.w_load(^w, len, list, 0)
         machine.w_load(^w, data, list, 16)
-        machine.w_constant(^w, d, if inline_opt { OPTION_NONE } else { 0 })
+        machine.w_constant(^w, d, I64{option_none(program, elem)})
         if mk == MKIND_LIST_REMOVE_SLOT {
             if machine.small(w, machine.real(w, arg_v)) {
                 machine.w_transfer(^w, pos, arg_v, false, false, 0)
@@ -8392,7 +8477,6 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
         return d
     }
     if mk == MKIND_LIST_FIRST || mk == MKIND_LIST_LAST {
-        inline_opt: option_word(program, elem)
         mark: f.owned.len()
         list: place(^f, ^w, body, program, tables, recv, false, names, lines, constant, settled, default_number, plain_nominal)
         off: f.off
@@ -8407,7 +8491,7 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
         machine.w_load(^w, len, list, off)
         machine.w_math(^w, machine.O_EQ, is_empty, len, zero, 0)
         if machine.w_branch(^w, is_empty, true, false) {
-            machine.w_constant(^w, d, if inline_opt { OPTION_NONE } else { 0 })
+            machine.w_constant(^w, d, I64{option_none(program, elem)})
             machine.w_otherwise(^w)
             machine.w_load(^w, data, list, off + 16)
             if mk == MKIND_LIST_FIRST {
@@ -8425,7 +8509,6 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
     }
     if mk == MKIND_LIST_GET {
         arg: Int{body.list[start + 1]}
-        inline_opt: option_word(program, elem)
         mark: f.owned.len()
         list: list_recv_place(^f, ^w, body, program, tables, node, 0, recv, mark, names, lines, constant, settled, default_number, plain_nominal)
         off: f.off
@@ -8452,7 +8535,7 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
             item(^f, ^w, bytes, data, idx, scaled, el_addr)
             emit_opt_clone_from_addr(^f, ^w, program, elem, el_addr, d, room + 6, room + 7)
             machine.w_otherwise(^w)
-            machine.w_constant(^w, d, if inline_opt { OPTION_NONE } else { 0 })
+            machine.w_constant(^w, d, I64{option_none(program, elem)})
             machine.w_close(^w)
         }
         let_go(^f, ^w, mark)
@@ -8599,7 +8682,6 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
     if mk == MKIND_LIST_TRY_RESERVE {
         arg: Int{body.list[start + 1]}
         res_ty: body.node_type[node]
-        box_sz: f.lay.result_box_size[Int{res_ty}]
         mark: f.owned.len()
         add_raw: eval(^f, ^w, body, program, tables, arg, names, lines, constant, settled, default_number, plain_nominal)
         list: place_of(^f, ^w, body, program, tables, recv, names, lines, constant, settled, default_number, plain_nominal)
@@ -8672,14 +8754,7 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
             }
             machine.w_close(^w)
         }
-        sz_w: word(f, box_sz)
-        machine.w_argument(^w, sz_w)
-        machine.w_argument(^w, eight)
-        alloc_rt: f.alloc
-        machine.w_call(^w, d, alloc_rt, 2)
-        poll_r: f.poll
-        stop(^f, ^w, machine.ASK_CALL, poll_r)
-        machine.w_store(^w, d, 0, one)
+        result_begin(^f, ^w, res_ty, d, true)
         let_go(^f, ^w, mark)
         hold(^f, w, d)
         return d
@@ -8926,7 +9001,7 @@ eval_inline_method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: ch
     } else if mk == MKIND_LIST_POSITION {
         machine.w_constant(^w, d, OPTION_NONE)
     } else if mk == MKIND_LIST_FIND {
-        machine.w_constant(^w, d, if option_word(program, elem) { OPTION_NONE } else { 0 })
+        machine.w_constant(^w, d, I64{option_none(program, elem)})
     } else if mk == MKIND_LIST_COUNT_WHERE {
         machine.w_constant(^w, room + 7, 0)
     } else if mk == MKIND_LIST_EACH {

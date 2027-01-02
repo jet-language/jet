@@ -381,6 +381,15 @@ ir_host_box: fn(types: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, 
         if !ir_host_put(^types, p, ^s, payload, inner_row, boxed) { return None }
         return Val(boxed)
     }
+    if checked_view == .Result(_, _) { return ir_host_result(^types, p, ^s, value, row, 0) }
+    if shared3.enum_boxed(types, p, row) { return ir_host_enum(^types, p, ^s, value, row, 0) }
+    shared.ir_host_unwritable(types, p, ^s, value, checked)
+    None
+}
+
+ir_host_result: fn(types: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, value: foundation.TComptimeValue, row: Int, area: Int) -> Int? {
+    checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
+    checked_view: shared3.type_view2(types, p, checked)
     if checked_view == .Result(ok_ty, err_ty) {
         success: !(value == .Failed(_))
         payload: if value == {
@@ -403,15 +412,14 @@ ir_host_box: fn(types: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, 
             return None
         }
         widest: if types.types[ok_row].size > types.types[err_row].size { types.types[ok_row].size } else { types.types[err_row].size }
-        boxed: shared.ir_host_alloc(^s, 8 + shared3.align8(widest)) ?? return None
-        if !shared.ir_write(^s, boxed, 8, if success { 1 } else { 0 }) { return None }
-        if !ir_host_put(^types, p, ^s, payload, if success { ok_row } else { err_row }, boxed + 8) {
+        boxed: if types.types[row].result_inline { area } else { shared.ir_host_alloc(^s, 8 + shared3.align8(widest)) ?? return None }
+        width: if types.types[row].result_inline { 1 } else { 8 }
+        if !shared.ir_write(^s, boxed, width, if success { 1 } else { 0 }) { return None }
+        if !ir_host_put(^types, p, ^s, payload, if success { ok_row } else { err_row }, boxed + shared3.result_row_offset(types, row)) {
             return None
         }
         return Val(boxed)
     }
-    if shared3.enum_boxed(types, p, row) { return ir_host_enum(^types, p, ^s, value, row, 0) }
-    shared.ir_host_unwritable(types, p, ^s, value, checked)
     None
 }
 
@@ -480,6 +488,7 @@ ir_host_member: fn(types: ^shared3.Module, p: shared3.Program, s: ^shared.IRStat
 ir_host_fill: fn(types: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, value: foundation.TComptimeValue, row: Int, address: Int) -> Bool {
     checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
     checked_view: shared3.type_view2(types, p, checked)
+    if types.types[row].result_inline { return ir_host_result(^types, p, ^s, value, row, address) != None }
     if value == .Enum(_, _, _) && shared3.enum_inline(types, p, row) {
         return ir_host_enum(^types, p, ^s, value, row, address) != None
     }
@@ -725,8 +734,8 @@ ir_host_literal_route: fn(s: ^IRState, types: ^shared3.Module, layouts: shared3.
 
 // The type row of `types` whose intern key is the String at `key` (the
 // builder's ir_host_row_key).
-ir_host_row: fn(types: shared3.Module, s: ^IRState, key: Int) -> Int? {
-    text: ir_text(^s, key) ?? return None
+ir_host_row: fn(types: shared3.Module, s: ^IRState, key: Int, sparse: Bool{false}) -> Int? {
+    text: ir_text(^s, key, sparse: sparse) ?? return None
     if names.name_column_value(types.type_rows_keys, types.type_rows, text) == .Val(row) {
         return Val(row)
     }

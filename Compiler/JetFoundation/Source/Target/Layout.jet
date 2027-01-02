@@ -25,6 +25,117 @@ JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES: 48
 // Whole native value including tag and padding, not the member wrapper limit.
 JET_TARGET_LAYOUT_ENUM_INLINE_BYTES: 64
 
+JET_TARGET_LAYOUT_RESULT_INLINE_BYTES: 32
+JET_RESULT_OK: 1
+JET_RESULT_ERR: 0
+
+SumStorage: enum { Niche, InlineTagged, Boxed }
+
+SumLayoutDescriptor: struct {
+    storage: SumStorage,
+    bytes: ByteLayout,
+    discriminant_offset: Int{0},
+    discriminant_width: Int{0},
+    sentinel: Int?{None},
+    // First payload byte of each selector, in the value or its box.
+    // Empty for an Option whose only payload starts at zero.
+    payload_offsets: [Int]{[Int]{}},
+    recursive: Bool{false},
+}
+
+SumPayload: enum { Boolean, Character, Index, NonNull, Exact, Unsigned, Other }
+
+// Only carriers whose invalid values survive storage can chain niches.
+// Keep the runtime word protocol for other payloads.
+jet_target_layout_native_option: fn(payload: SumPayload, extent: Int{0}, depth: Int{1}) -> SumLayoutDescriptor {
+    compact: payload == .Boolean || payload == .Character || (payload == .Index && extent <= 254)
+    jet_target_layout_option(payload, extent, depth, !compact)
+}
+
+// The native Option ABI compares one word with zero or 2^62. A compact
+// representation is usable only by a consumer that also implements its
+// sentinel. In particular, the second Option must not reuse the first's
+// absent value. The Int tag has only one guaranteed unused address.
+jet_target_layout_option: fn(payload: SumPayload, extent: Int{0}, depth: Int{1}, word_abi: Bool{true}) -> SumLayoutDescriptor {
+    tag: 4611686018427387904
+    ^first: 0
+    ^last: 0
+    ^size: JET_TARGET_LAYOUT_WORD_BYTES
+    if payload == {
+        .Boolean -> {
+            first = 2
+            last = 255
+            size = 1
+        }
+        .Character -> {
+            size = 4
+            first = 1114112
+            last = 4294967295
+        }
+        .Index -> {
+            first = extent
+            if extent <= 254 {
+                size = 1
+                last = 254
+            } else { last = tag }
+        }
+        .Unsigned -> {
+            if extent >= 1 && extent <= 62 {
+                first = 1 << extent
+                last = tag
+            }
+        }
+        .Exact -> {
+            first = tag
+            last = tag
+        }
+        .NonNull | .Other -> {}
+    }
+    valid: payload != .Other && (payload != .Unsigned || (extent >= 1 && extent <= 62)) && (payload != .Index || extent > 0)
+    if !valid || depth < 1 || depth > last - first + 1 || (word_abi && depth != 1) {
+        return SumLayoutDescriptor{storage: .Boxed, bytes: jet_target_layout_owned_word(), sentinel: Val(0)}
+    }
+    width: if word_abi { JET_TARGET_LAYOUT_WORD_BYTES } else { size }
+    none: if word_abi && payload != .NonNull { tag } else { first + depth - 1 }
+    bytes: if payload == .Exact { jet_target_layout_owned_word() } else { jet_target_layout_scalar(width) }
+    SumLayoutDescriptor{storage: .Niche, bytes: bytes, sentinel: Val(none)}
+}
+
+// Both ordinary and allocator-view Results keep their selector in the
+// box. The view-specific tail belongs to the allocator, outside the sum.
+jet_target_layout_result: fn() -> SumLayoutDescriptor {
+    tag: JET_TARGET_LAYOUT_WORD_BYTES
+    SumLayoutDescriptor{storage: .Boxed, bytes: jet_target_layout_owned_word(), discriminant_width: tag, payload_offsets: [Int]{tag, tag}}
+}
+
+// Native inline Result candidate. Both selectors share the same payload
+// address. Runtime carriers and recursive edges retain their box.
+jet_target_layout_inline_result: fn(ok: ByteLayout, err_layout: ByteLayout, recursive: Bool{false}, c_abi: Bool{false}) -> SumLayoutDescriptor {
+    // Validate each arm independently. Taking the maximum first would
+    // hide an unresolved size or invalid alignment in the smaller arm.
+    valid_ok: ok.size >= 0 && ok.alignment > 0 && (ok.alignment & (ok.alignment - 1)) == 0
+    valid_err: err_layout.size >= 0 && err_layout.alignment > 0 && (err_layout.alignment & (err_layout.alignment - 1)) == 0
+    if recursive || c_abi || !valid_ok || !valid_err {
+        ^boxed: jet_target_layout_result()
+        boxed.recursive = recursive
+        return boxed
+    }
+    alignment: if ok.alignment > err_layout.alignment { ok.alignment } else { err_layout.alignment }
+    widest: if ok.size > err_layout.size { ok.size } else { err_layout.size }
+    if alignment > JET_TARGET_LAYOUT_RESULT_INLINE_BYTES || widest > JET_TARGET_LAYOUT_RESULT_INLINE_BYTES - alignment { return jet_target_layout_result() }
+    size: alignment + ((widest + alignment - 1) /% alignment) * alignment
+    if size > JET_TARGET_LAYOUT_RESULT_INLINE_BYTES { return jet_target_layout_result() }
+    bytes: ByteLayout{size: size, alignment: alignment, stride: size, needs_drop: ok.needs_drop || err_layout.needs_drop}
+    SumLayoutDescriptor{storage: .InlineTagged, bytes: bytes, discriminant_width: 1, payload_offsets: [Int]{alignment, alignment}}
+}
+
+jet_target_layout_sum: fn(widest: Int, needs_drop: Bool, variants: Int, wrapped: Bool, recursive: Bool) -> SumLayoutDescriptor {
+    tag: JET_TARGET_LAYOUT_WORD_BYTES
+    fits: !recursive && !wrapped && widest >= tag && widest <= JET_TARGET_LAYOUT_ENUM_INLINE_BYTES && widest % tag == 0
+    bytes: if fits { ByteLayout{size: widest, alignment: tag, stride: widest, needs_drop: needs_drop} } else { jet_target_layout_owned_word() }
+    SumLayoutDescriptor{storage: if fits { SumStorage.InlineTagged } else { SumStorage.Boxed }, bytes: bytes, discriminant_width: tag, payload_offsets: [loop _ in 0..<variants { tag }], recursive: recursive}
+}
+
 JET_LAYOUT_U64_MAX: 0xffffffffffffffff
 
 JET_LAYOUT_PORTABLE_ALIGNMENT_BASELINE_MAX: 1048576
@@ -722,14 +833,30 @@ jet_target_layout_native_aggregate_facts: fn(names: [String], layouts: [ByteLayo
 jet_target_layout_native_type: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, ty: common.TypeID, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
     if common.types_view(type_table, type_delta, ty) == {
         .Float | .Char -> Val(jet_target_layout_scalar(8))
-        .Int | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Shared(_) -> Val(jet_target_layout_owned_word())
+        .Result(ok, err) -> {
+            hits: query.cycle_hits
+            success: jet_target_layout_native_type(type_table, ^type_delta, engine, ok, owner_qualified_name, ^query) ?? return Val(jet_target_layout_result().bytes)
+            failure: jet_target_layout_native_type(type_table, ^type_delta, engine, err, owner_qualified_name, ^query) ?? return Val(jet_target_layout_result().bytes)
+            Val(jet_target_layout_inline_result(success, failure, recursive: query.cycle_hits != hits).bytes)
+        }
+        .Int | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Shared(_) -> Val(jet_target_layout_owned_word())
         .Option(inner) -> {
-            // Never descend through an indirect edge to compute its width.
-            if common.types_view(type_table, type_delta, inner) == .Bool || inner == common.TYPE_ID_CHAR { return Val(jet_target_layout_scalar(8)) }
-            if common.types_view(type_table, type_delta, inner) == .IntN(signed, bits) && !signed && bits <= 62 { return Val(jet_target_layout_scalar(8)) }
-            if common.types_view(type_table, type_delta, inner) == .Apply(name, args) && name == "Ptr" && args.len() == 1 { return Val(jet_target_layout_scalar(8)) }
-            if jet_target_layout_index_enum(type_table, type_delta, engine, inner, owner_qualified_name) { return Val(jet_target_layout_scalar(8)) }
-            Val(jet_target_layout_owned_word())
+            // Do not enter a possibly recursive indirect edge.
+            ^base: inner.copy()
+            ^depth: 1
+            loop common.types_view(type_table, type_delta, base) == .Option(child) {
+                depth += 1
+                if depth > 254 { return Val(jet_target_layout_owned_word()) }
+                base = child
+            }
+            view: common.types_view(type_table, type_delta, base)
+            if view == .Bool { return Val(jet_target_layout_native_option(.Boolean, 0, depth).bytes) }
+            if view == .Char { return Val(jet_target_layout_native_option(.Character, 0, depth).bytes) }
+            if view == .Int { return Val(jet_target_layout_native_option(.Exact, 0, depth).bytes) }
+            if view == .IntN(signed, bits) && !signed { return Val(jet_target_layout_native_option(.Unsigned, bits, depth).bytes) }
+            if view == .Apply(name, args) && name == "Ptr" && args.len() == 1 { return Val(jet_target_layout_native_option(.NonNull, 0, depth).bytes) }
+            count: jet_target_layout_index_enum(type_table, type_delta, engine, base, owner_qualified_name)
+            Val(jet_target_layout_native_option(.Index, count, depth).bytes)
         }
         .Bool -> Val(jet_target_layout_scalar(1))
         .Float32 -> Val(jet_target_layout_scalar(4))
@@ -746,7 +873,7 @@ jet_target_layout_native_type: fn(type_table: common.Interner, type_delta: ^[com
         }
         .String | .List(_) -> Val(ByteLayout{size: 24, alignment: 8, stride: 24, needs_drop: true})
         .InlineRange(base, _, _) | .Tagged(_, base) | .Quantity(base, _) -> jet_target_layout_native_type(type_table, ^type_delta, engine, base, owner_qualified_name, ^query)
-        .Never -> jet_target_layout_native_named(type_table, ^type_delta, engine, "Never", owner_qualified_name, ^query)
+        .Never -> Val(jet_target_layout_scalar(0))
         .Named(name) -> jet_target_layout_native_named(type_table, ^type_delta, engine, name, owner_qualified_name, ^query)
         .Apply(name, args) -> {
             if name == "Ptr" && args.len() == 1 { return Val(ByteLayout{size: 8, alignment: 8, stride: 8, raw_pointer: true}) }
@@ -961,8 +1088,8 @@ jet_target_layout_enum_stored: fn(definition: common.EnumDef) -> Bool {
 // The graph marks every member of a physical cycle before any width
 // query. A recursive declaration is never decided by which path saw it
 // first. The active stack remains a guard for incomplete registries.
-priv jet_target_layout_enum_candidate: fn(names: names_mod.NameTable, engine: TargetLayoutEngine, definition: common.EnumDef, identity: String) -> Bool {
-    if definition.c_tag != None || definition.type_params.len() > 0 { return false }
+jet_target_layout_enum_candidate: fn(names: names_mod.NameTable, engine: TargetLayoutEngine, definition: common.EnumDef, identity: String, generic: Bool{false}) -> Bool {
+    if definition.c_tag != None || (!generic && definition.type_params.len() > 0) { return false }
     loop marker in definition.type_markers {
         if marker.name == names_mod.NAME_LAYOUT { return false }
     }
@@ -1046,10 +1173,10 @@ jet_target_layout_native_enum_facts: fn(type_table: common.Interner, type_delta:
     if !jet_target_layout_enum_stored(definition) {
         return common.Facts2{bytes: Val(jet_target_layout_scalar(8)), fields: facts}
     }
-    if !stores && !wrapped && cycles == query.cycle_hits && jet_target_layout_enum_candidate(type_table.names, engine, definition, identity) {
-        if widest <= JET_TARGET_LAYOUT_ENUM_INLINE_BYTES {
-            return common.Facts2{bytes: Val(ByteLayout{size: widest, alignment: JET_TARGET_LAYOUT_WORD_BYTES, stride: widest, needs_drop: needs_drop}), fields: facts, enum_inline: true}
-        }
+    if !stores && jet_target_layout_enum_candidate(type_table.names, engine, definition, identity) {
+        plan: jet_target_layout_sum(widest, needs_drop, facts.len(), wrapped, cycles != query.cycle_hits)
+        inline: plan.storage == .InlineTagged
+        return common.Facts2{bytes: Val(^^plan.bytes), fields: facts, enum_inline: inline}
     }
     common.Facts2{bytes: Val(jet_target_layout_owned_word()), fields: facts, stores: stores}
 }
@@ -1181,24 +1308,30 @@ jet_target_layout_atomic_word_layout: fn(engine: TargetLayoutEngine, bits: Int) 
 
 // Whether `ty` names a declared enum whose values are only a case index. An
 // Option of one is a word that owns nothing, like an Option of a Bool (JetIR
-// BuildTypes.jet option_scalar_payload). Only the name is looked up, so an
+// BuildTypes.jet option_layout). Only the name is looked up, so an
 // indirect edge is never entered. Core's own enums stay unknown.
-priv jet_target_layout_index_enum: fn(type_table: common.Interner, type_delta: [common.InternerDelta], engine: TargetLayoutEngine, ty: common.TypeID, owner_qualified_name: String) -> Bool {
+priv jet_target_layout_index_enum: fn(type_table: common.Interner, type_delta: [common.InternerDelta], engine: TargetLayoutEngine, ty: common.TypeID, owner_qualified_name: String) -> Int {
     if common.types_view(type_table, type_delta, ty) == .Named(name) {
         resolved: jet_target_layout_resolved_name(engine, owner_qualified_name, name)
         if resolved == name && names_mod.name_column_get(engine.item_keys, engine.item_positions, name) == .Val(position) {
-            return jet_layout_index_item(engine.items[position])
+            return jet_layout_index_count(engine.items[position])
         }
-        position: names_mod.name_column_get(engine.qualified_keys, engine.qualified_positions, resolved) ?? return false
-        return !engine.qualified_items[position].core && jet_layout_index_item(engine.qualified_items[position].item)
+        position: names_mod.name_column_get(engine.qualified_keys, engine.qualified_positions, resolved) ?? return 0
+        if engine.qualified_items[position].core { return 0 }
+        return jet_layout_index_count(engine.qualified_items[position].item)
     }
-    false
+    0
 }
 
 // Whether `item` is an enum whose values are only a case index.
 jet_layout_index_item: fn(item: common.Item) -> Bool {
     if item == .Enum(definition) { return definition.type_params.len() == 0 && !jet_target_layout_enum_stored(definition) }
     false
+}
+
+priv jet_layout_index_count: fn(item: common.Item) -> Int {
+    if item == .Enum(definition) && jet_layout_index_item(item) { return definition.variants.len() }
+    0
 }
 
 // Whether `Set<args[0]>` is stored as bits, one 8-byte word with a bit per
@@ -1537,4 +1670,66 @@ Facts2: struct {
     stores: Bool{false},
     enum_inline: Bool{false},
 }
+}
+
+#Test("Compact niches consume one invalid value per Option layer") {
+    present: jet_target_layout_option(.Boolean, 0, 1, false)
+    assert_eq(present.bytes.size, 1)
+    assert(present.sentinel == Val(2))
+    assert(jet_target_layout_option(.Boolean, 0, 2, false).sentinel == Val(3))
+    assert(jet_target_layout_option(.Boolean, 0, 254, false).sentinel == Val(255))
+    assert(jet_target_layout_option(.Boolean, 0, 255, false).storage == .Boxed)
+    assert(jet_target_layout_option(.Character, 0, 1, false).sentinel == Val(1114112))
+    assert(jet_target_layout_option(.Index, 7, 2, false).sentinel == Val(8))
+    assert(jet_target_layout_option(.Unsigned, 62).sentinel == Val(4611686018427387904))
+    assert(jet_target_layout_option(.Unsigned, 63).storage == .Boxed)
+    assert(jet_target_layout_option(.NonNull).sentinel == Val(0))
+    assert(jet_target_layout_option(.NonNull, 0, 2, false).storage == .Boxed)
+    assert(jet_target_layout_option(.Exact).bytes.needs_drop)
+    assert(jet_target_layout_option(.Exact).sentinel == Val(4611686018427387904))
+    assert(jet_target_layout_option(.Exact, 0, 2, false).storage == .Boxed)
+    assert_eq(jet_target_layout_option(.Boolean).bytes.size, 8)
+    assert(jet_target_layout_option(.Boolean, 0, 2).storage == .Boxed)
+}
+
+#Test("A native sum includes its tag and excludes cycles and wrapped members") {
+    plan: jet_target_layout_sum(64, true, 2, false, false)
+    assert(plan.storage == .InlineTagged && plan.bytes.needs_drop)
+    assert_eq(plan.bytes.stride, 64)
+    assert_eq(plan.discriminant_width, 8)
+    assert_eq(plan.payload_offsets[1], 8)
+    result: jet_target_layout_result()
+    assert(result.storage == .Boxed && result.bytes.size == 8 && result.payload_offsets[0] == 8)
+    assert(jet_target_layout_sum(72, false, 2, false, false).storage == .Boxed)
+    assert(jet_target_layout_sum(16, false, 2, true, false).storage == .Boxed)
+    ^query: jet_target_layout_query()
+    assert(jet_target_layout_enter(^query, "Chain"))
+    assert(!jet_target_layout_enter(^query, "Chain"))
+    assert(jet_target_layout_sum(16, false, 2, false, query.cycle_hits > 0).storage == .Boxed)
+}
+
+#Test("Native Option widths and nested sentinels match their payload domains") {
+    flag: jet_target_layout_native_option(.Boolean)
+    assert(flag.bytes.size == 1 && flag.bytes.alignment == 1 && flag.sentinel == Val(2))
+    nested: jet_target_layout_native_option(.Boolean, 0, 2)
+    assert(nested.bytes.size == 1 && nested.sentinel == Val(3))
+    scalar: jet_target_layout_native_option(.Character)
+    assert(scalar.bytes.size == 4 && scalar.bytes.alignment == 4 && scalar.sentinel == Val(1114112))
+    index: jet_target_layout_native_option(.Index, 254)
+    assert(index.bytes.size == 1 && index.bytes.alignment == 1 && index.sentinel == Val(254))
+    assert(jet_target_layout_native_option(.Index, 253, 2).sentinel == Val(254))
+    assert(jet_target_layout_native_option(.Index, 254, 2).storage == .Boxed)
+    assert(jet_target_layout_native_option(.Other).storage == .Boxed)
+}
+
+#Test("Inline Result aligns the shared payload after a byte tag") {
+    small: jet_target_layout_scalar(1)
+    wide: jet_target_layout_scalar(4)
+    plan: jet_target_layout_inline_result(small, wide)
+    assert(plan.storage == .InlineTagged && plan.discriminant_offset == 0 && plan.discriminant_width == 1)
+    assert(plan.bytes.size == 8 && plan.bytes.alignment == 4 && plan.bytes.stride == 8)
+    assert(plan.payload_offsets[0] == 4 && plan.payload_offsets[1] == 4)
+    assert(jet_target_layout_inline_result(small, small).bytes.size == 2)
+    assert(jet_target_layout_inline_result(wide, small, recursive: true).storage == .Boxed)
+    assert(jet_target_layout_inline_result(wide, small, c_abi: true).storage == .Boxed)
 }

@@ -1,6 +1,6 @@
-// Opt-in Same-Interface Fast Incremental World (`DevWorld`):
-// Persists a post-comptime `RegistrationGraph` (stripped of unchanged ASTs and
-// source text), settled `ComptimeItemValue`s, declaration tables, lightweight
+// Same-interface incremental builds (DevWorld).
+// Persists a post-comptime graph with original source for Direct shells,
+// settled `ComptimeItemValue`s, declaration tables, lightweight
 // `FnBody` headers, and per-function soundness fingerprints using raw IDs
 // (`BodyCodecOut.raw_ids`), so a 1..K file body-only edit with unchanged
 // `SigHash` checks ONLY the changed module(s), verifies every interprocedural
@@ -8,8 +8,7 @@
 // TEffectFacts, FailureCarrier, context reads, storage touches, Core/derive
 // demand), and feeds directly into `DevPatch` in-place ELF patching.
 //
-// Strictly opt-in (`--incremental` / `--incremental-dir`) and 100% fail-closed:
-// any signature, struct, comptime, ownership, effect, context, diagnostic, or
+// Any signature, struct, comptime, ownership, effect, context, diagnostic, or
 // format mismatch immediately falls back to the full compilation pipeline.
 use {
     codec: jet_codec.shared
@@ -36,7 +35,7 @@ use {
 }
 
 MAGIC: "JTDW1"
-VERSION: 14
+VERSION: 16
 
 FnEffectFact: struct {
     direct: [String],
@@ -71,7 +70,14 @@ ModuleEdit: struct {
     saved_migration_hash: String,
 }
 
+RecoveryGraph: struct {
+    graph: shared3.RegistrationGraph,
+    fixed_length_write_params: [shared3.WindowParam],
+}
+
 Decoded: struct {
+    recovery: [RecoveryGraph]{[RecoveryGraph]{}},
+    original_sources: [foundation.Span],
     graph: shared3.RegistrationGraph,
     comptime_values: [shared3.ComptimeItemValue],
     fixed_length_write_params: [shared3.WindowParam],
@@ -1735,6 +1741,7 @@ priv encode_decls_blob: fn(
     all_impls: [foundation.TImplDef],
     all_constants: [foundation.TConstantDef],
     all_foreign: [shared3.ForeignFunction],
+    threads: threads_mod.CompilerThreads,
 ) -> [U8]? {
     ^t_out: raw_out()
     codec.body_codec_put_count(^t_out, checked_types.len())
@@ -1742,10 +1749,10 @@ priv encode_decls_blob: fn(
     ^i_out: raw_out()
     codec.body_codec_put_count(^i_out, all_impls.len())
     loop im in all_impls { put_impl_def(^i_out, im) }
-    // Partition constants into up to 8 chunks so large comptime-constant tables
-    // (40+ MB on Compiler/JetCLI) decode in parallel across worker threads!
+    // Keep the existing length-prefixed format. Large tables can use the
+    // admitted decode width instead of topping out at eight chunks.
     cc: all_constants.len()
-    c_parts: if cc >= 256 { 8 } else if cc > 0 { 1 } else { 0 }
+    c_parts: if cc > 0 { threads_mod.compiler_threads_admit(threads_mod.compiler_threads_capped(threads, 32), cc, cc, 32, 0, 0) } else { 0 }
     ^c_chunks: [[U8]]{}
     if c_parts > 0 {
         ^ci: 0
@@ -1852,7 +1859,7 @@ priv decode_decls_blob: fn(bytes: [U8], start: Int, end: Int, all_decls: [founda
         if threads_mod.compiler_threads_joined(i_task) == .Val(v) { all_impls = v } else { ok = false }
         c_res: threads_mod.compiler_threads_joined(c_task)
         loop cp in ^^c_res {
-            if cp == .Val(chunk) { all_constants.extend(chunk) } else { ok = false }
+            if ^^cp == .Val(chunk) { all_constants.extend(^^chunk) } else { ok = false }
         }
         if f_opt == .Val(v) { all_foreign = v } else { ok = false }
     }
@@ -1887,7 +1894,12 @@ priv encode_reg_modules_parts: fn(modules: [shared3.RegistrationModule], bounds:
     done
 }
 
-priv decode_reg_modules_chunk: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID]) -> [shared3.RegistrationModule]? {
+priv ModuleChunk: struct {
+    current: [shared3.RegistrationModule],
+    prior: [shared3.RegistrationModule],
+}
+
+priv decode_reg_modules_chunk: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID], fork: Bool) -> ModuleChunk? {
     ^input: raw_in(bytes, start, end, all_decls)
     count: codec.body_codec_get_count(bytes, ^input, 1)
     if input.failed { return None }
@@ -1899,40 +1911,49 @@ priv decode_reg_modules_chunk: fn(bytes: [U8], start: Int, end: Int, all_decls: 
         out.push(^^m)
     }
     if input.at != end { return None }
-    Val(^^out)
+    // Both body passes mutate registration rows. Fork each decoded chunk
+    // on its own worker while its data is hot, keeping identical row IDs.
+    prior: if fork { out.copy() } else { [shared3.RegistrationModule]{} }
+    Val(ModuleChunk{current: ^^out, prior: ^^prior})
 }
 
-priv decode_reg_modules_parts: fn(bytes: [U8], starts: [Int], ends: [Int], at: Int, all_decls: [foundation.DeclID]) -> [[shared3.RegistrationModule]?] {
-    if at >= starts.len() { return [[shared3.RegistrationModule]?]{} }
-    if at == starts.len() - 1 { return [[shared3.RegistrationModule]?]{decode_reg_modules_chunk(bytes, starts[at], ends[at], all_decls)} }
-    ^done: [[shared3.RegistrationModule]?]{}
+priv decode_reg_modules_parts: fn(bytes: [U8], starts: [Int], ends: [Int], at: Int, all_decls: [foundation.DeclID], fork: Bool) -> [ModuleChunk?] {
+    if at >= starts.len() { return [ModuleChunk?]{} }
+    if at == starts.len() - 1 { return [ModuleChunk?]{decode_reg_modules_chunk(bytes, starts[at], ends[at], all_decls, fork)} }
+    ^done: [ModuleChunk?]{}
     devworld_dec_mods: #Task(.Group) {
-        head: #Task decode_reg_modules_chunk(bytes, starts[at], ends[at], all_decls)
-        rest: decode_reg_modules_parts(bytes, starts, ends, at + 1, all_decls)
+        head: #Task decode_reg_modules_chunk(bytes, starts[at], ends[at], all_decls, fork)
+        rest: decode_reg_modules_parts(bytes, starts, ends, at + 1, all_decls, fork)
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
     }
     done
 }
 
-priv compute_fn_effects_range: fn(decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: foundation.Interner, fns: [foundation.FnBody], start: Int, end: Int) -> [FnEffectFact] {
+priv compute_fn_effects_range: fn(decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: foundation.Interner, fns: [foundation.FnBody], start: Int, end: Int, selected: [Int]{[Int]{}}) -> [FnEffectFact] {
     ^out: [FnEffectFact]{}
     out.try_reserve(end - start) !! ()
     loop i in start..<end {
-        out.push(fn_effect_fact(decls, symbols, interner, fns[i]))
+        row: if selected.len() == 0 { i } else { selected[i] }
+        out.push(fn_effect_fact(decls, symbols, interner, fns[row]))
     }
     out
 }
 
-priv compute_fn_effects_parts: fn(decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: foundation.Interner, fns: [foundation.FnBody], bounds: [Int], at: Int) -> [FnEffectFact] {
-    if at > bounds.len() - 2 { return [FnEffectFact]{} }
-    if at == bounds.len() - 2 { return compute_fn_effects_range(decls, symbols, interner, fns, bounds[at], bounds[at + 1]) }
+priv compute_fn_effects_parts: fn(decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: foundation.Interner, fns: [foundation.FnBody], bounds: [Int], at: Int, selected: [Int]{[Int]{}}) -> [FnEffectFact] {
+    if at < 0 || at > bounds.len() - 2 { return [FnEffectFact]{} }
+    // Launch the last range first. The original prefix stays in one
+    // allocation while successive ranges append in declaration order.
+    if at == 0 {
+        ^prefix: compute_fn_effects_range(decls, symbols, interner, fns, bounds[0], bounds[1], selected)
+        prefix.try_reserve(bounds[bounds.len() - 1] - bounds[1]) !! ()
+        return ^^prefix
+    }
     ^done: [FnEffectFact]{}
     devworld_eff_fns: #Task(.Group) {
-        head: #Task compute_fn_effects_range(decls, symbols, interner, fns, bounds[at], bounds[at + 1])
-        rest: compute_fn_effects_parts(decls, symbols, interner, fns, bounds, at + 1)
+        head: #Task compute_fn_effects_range(decls, symbols, interner, fns, bounds[at], bounds[at + 1], selected)
+        done = compute_fn_effects_parts(decls, symbols, interner, fns, bounds, at - 1, selected)
         done.extend(threads_mod.compiler_threads_joined(head))
-        done.extend(^^rest)
     }
     done
 }
@@ -1990,6 +2011,26 @@ priv decode_light_fns_parts: fn(bytes: [U8], starts: [Int], ends: [Int], at: Int
         done.extend(^^rest)
     }
     done
+}
+
+// Assemble in wire order on the decoder task while registration builds
+// its indexes. The caller takes both arrays together after validation.
+priv decode_light_rows: fn(bytes: [U8], starts: [Int], ends: [Int], all_decls: [foundation.DeclID]) -> LightFnChunk? {
+    parts: decode_light_fns_parts(bytes, starts, ends, 0, all_decls)
+    ^total: 0
+    loop part in parts {
+        if part == .Val(chunk) { total += chunk.fns.len() } else { return None }
+    }
+    ^rows: [foundation.FnBody]{}
+    ^effects: [FnEffectFact]{}
+    rows.try_reserve(total) !! ()
+    effects.try_reserve(total) !! ()
+    loop part in ^^parts {
+        chunk: ^^part ?? return None
+        rows.extend(^^chunk.fns)
+        effects.extend(^^chunk.effects)
+    }
+    Val(LightFnChunk{fns: ^^rows, effects: ^^effects})
 }
 
 priv decode_interner_slice: fn(bytes: [U8], start: Int, end: Int) -> foundation.Interner? {
@@ -2063,7 +2104,7 @@ priv decode_cv_blob: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundatio
     ^out: [shared3.ComptimeItemValue]{}
     res: decode_cv_parts(bytes, starts, ends, 0, all_decls)
     loop r in ^^res {
-        if r == .Val(chunk) { out.extend(chunk) } else { return None }
+        if ^^r == .Val(chunk) { out.extend(^^chunk) } else { return None }
     }
     Val(^^out)
 }
@@ -2089,9 +2130,9 @@ encode_graph: fn(
     put_symbol_table(^s_out, graph.symbols)
     ^d_out: raw_out()
     if !put_decl_table(^d_out, graph.decls) { return None }
-    // Partition comptime_values into up to 4 chunks for parallel decode.
+    // Preserve ordered chunks for parallel decode of large value tables.
     cv_len_n: comptime_values.len()
-    cv_parts: if cv_len_n >= 64 { 4 } else if cv_len_n > 0 { 1 } else { 0 }
+    cv_parts: if cv_len_n > 0 { threads_mod.compiler_threads_admit(threads_mod.compiler_threads_capped(threads, 16), cv_len_n, cv_len_n, 16, 0, 0) } else { 0 }
     ^cv_chunks: [[U8]]{}
     if cv_parts > 0 {
         ^ci: 0
@@ -2170,11 +2211,10 @@ encode_graph: fn(
     hdr.bytes.extend(^^cv_blob)
     hdr.bytes.extend(^^r_out.bytes)
     // Checked declarations for IR lowering (encoded as separate blob for parallel decode!)
-    decls_blob: encode_decls_blob(checked_types, all_impls, all_constants, all_foreign) ?? return None
+    decls_blob: encode_decls_blob(checked_types, all_impls, all_constants, all_foreign, threads) ?? return None
 
-    // 2. Temporarily strip `source`, `source_bytes`, `program.items` (keeping `program.tables`
-    // only on Core modules and modules that declare default params/fields/contracts/consts),
-    // `source_segments`, `load_error_spans`, parallel-encode, then restore!
+    // 2. Strip redundant text, source bytes and load errors for parallel
+    // encoding. Keep tables needed by Core, defaults, contracts and constants.
     mod_count: graph.modules.len()
     ^saved_srcs: [String]{}
     ^saved_bytes: [[U8]]{}
@@ -2200,6 +2240,14 @@ encode_graph: fn(
         applied_rules: [foundation.AppliedRuleApplication]{},
         rule_facts: [foundation.AppliedRuleApplication]{},
         tables: nodes_mod.ast_tables(),
+    }
+    // Direct checks produce signature shells without a typed tree. Keep the
+    // exact original text only where a later edit may need its body facts.
+    ^direct_modules: [U32:Bool]{}
+    loop f in functions {
+        if f.stand_in && !names.module_is_core(f.module_identity) {
+            direct_modules[f.module_identity.id] = true
+        }
     }
     ^mod_weights: [Int]{}
     mod_weights.try_reserve(mod_count) !! ()
@@ -2235,7 +2283,8 @@ encode_graph: fn(
     }
     loop i in 0..<mod_count {
         idx: mod_count - 1 - i
-        graph.modules[idx].source = saved_srcs.pop() ?? ""
+        original: saved_srcs.pop() ?? ""
+        if original != "" { graph.modules[idx].source = original }
         graph.modules[idx].source_bytes = saved_bytes.pop() ?? [U8]{}
         ^orig_prog: saved_progs.pop() ?? empty_prog.copy()
         keep_full_prog: names.module_is_core(graph.modules[idx].module_identity) || graph.modules[idx].program.rule_facts.len() > 0
@@ -2255,7 +2304,7 @@ encode_graph: fn(
     fn_weights: [loop _ in 0..<fn_count { 1 }]
     fn_bounds: if fn_workers > 1 { threads_mod.compiler_threads_partition(fn_weights, fn_workers) } else { [Int]{0, fn_count} }
     fn_effects_vec: if fn_workers > 1 {
-        compute_fn_effects_parts(graph.decls, graph.symbols, graph.interner, functions, fn_bounds, 0)
+        compute_fn_effects_parts(graph.decls, graph.symbols, graph.interner, functions, fn_bounds, fn_bounds.len() - 2)
     } else {
         compute_fn_effects_range(graph.decls, graph.symbols, graph.interner, functions, 0, fn_count)
     }
@@ -2278,8 +2327,14 @@ encode_graph: fn(
         functions[idx].tree = sw_trees.pop() ?? body_mod.tree_new()
     }
 
-    // 4. Pack container: [hdr_len:u32][decls_len:u32][mod_chunk_count:u32][fn_chunk_count:u32][mod_lens...][fn_lens...][hdr][decls_blob][mod_chunks...][fn_chunks...]
-    ^total_bytes: 16 + (mod_chunks.len() + fn_chunks.len()) * 4 + hdr.bytes.len() + decls_blob.len()
+    // Direct originals are length-prefixed after the chunks, in module order.
+    // Registration never needs to allocate their source strings.
+    ^source_size: 4 + mod_count * 4
+    loop row in graph.modules {
+        if direct_modules.has_key(row.module_identity.id) { source_size += row.source.count_bytes() }
+    }
+    // 4. Pack container: [hdr_len:u32][decls_len:u32][mod_chunk_count:u32][fn_chunk_count:u32][mod_lens...][fn_lens...][hdr][decls_blob][mod_chunks...][fn_chunks...][originals]
+    ^total_bytes: source_size + 16 + (mod_chunks.len() + fn_chunks.len()) * 4 + hdr.bytes.len() + decls_blob.len()
     loop c in mod_chunks { total_bytes += c.len() }
     loop c in fn_chunks { total_bytes += c.len() }
     ^out: [U8]{}
@@ -2294,6 +2349,15 @@ encode_graph: fn(
     out.extend(decls_blob)
     loop c in ^^mod_chunks { out.extend(c) }
     loop c in ^^fn_chunks { out.extend(c) }
+    put_u32_le(^out, mod_count)
+    loop row in graph.modules {
+        if direct_modules.has_key(row.module_identity.id) {
+            put_u32_le(^out, row.source.count_bytes())
+            out.extend(row.source.bytes())
+        } else {
+            put_u32_le(^out, 0)
+        }
+    }
     Val(^^out)
 }
 
@@ -2302,6 +2366,17 @@ decode_graph: fn(
     target_machine: foundation.TargetMachine,
     threads: threads_mod.CompilerThreads,
     trace_sink: trace_mod.CompilerTraceSink?{None},
+) -> Decoded? Err! {
+    decode_graph_sections(bytes, target_machine, threads, trace_sink)!
+}
+
+// Direct recovery needs independent mutable registration state. Immutable
+// declarations, values, IR headers and saved effects come from the first read.
+priv decode_graph_sections: fn(
+    bytes: [U8],
+    target_machine: foundation.TargetMachine,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace_mod.CompilerTraceSink?,
 ) -> Decoded? Err! {
     if bytes.len() < 16 { return None }
     hdr_len: get_u32_le(bytes, 0)
@@ -2332,10 +2407,37 @@ decode_graph: fn(
         cursor += len
         fn_ends.push(cursor)
     }
+    source_count: get_u32_le(bytes, cursor)
+    cursor += 4
+    if source_count < 0 || source_count > (bytes.len() - cursor) /% 4 { return None }
+    ^original_sources: [foundation.Span]{}
+    original_sources.try_reserve(source_count) !! ()
+    loop _ in 0..<source_count {
+        size: get_u32_le(bytes, cursor)
+        cursor += 4
+        if size < 0 || size > bytes.len() - cursor { return None }
+        original_sources.push(foundation.Span{start: cursor, end: cursor + size})
+        cursor += size
+    }
     if cursor != bytes.len() { return None }
 
+    decode_sections_at(bytes, target_machine, threads, trace_sink, meta_end, decls_start, decls_end, mod_starts, mod_ends, fn_starts, fn_ends, ^^original_sources)!
+}
+
+priv DecodedHeader: struct {
+    graph: shared3.RegistrationGraph,
+    fixed_len: [shared3.WindowParam],
+    mod_peer_groups: [Int],
+    bi_names: [String],
+    bi_refs: [shared3.RegistrationRowRef],
+    all_decls: [foundation.DeclID],
+    cv0: Int,
+    r0: Int,
+}
+
+priv decode_world_header: fn(bytes: [U8], target_machine: foundation.TargetMachine, source_count: Int, meta_end: Int, decls_start: Int, trace_sink: trace_mod.CompilerTraceSink?) -> DecodedHeader? {
     if trace_sink == .Val(sink) { sink.begin("devworld.decode.hdr", "", -1, -1) }
-    hdr_end: meta_end + hdr_len
+    hdr_end: decls_start
     ^hdr_in: raw_in(bytes, meta_end, hdr_end, [foundation.DeclID]{})
     magic: codec.body_codec_get_string(bytes, ^hdr_in)
     ver: codec.body_codec_get_int(bytes, ^hdr_in)
@@ -2432,9 +2534,12 @@ decode_graph: fn(
             fixed_len.push(shared3.WindowParam{function: wf, param: wp})
         }
         if input.failed || input.at != hdr_end { hdr_ok = false }
-        if threads_mod.compiler_threads_joined(i_task) == .Val(v) { interner_box.push(v) } else { hdr_ok = false }
-        if threads_mod.compiler_threads_joined(s_task) == .Val(v) { symbols_box.push(v) } else { hdr_ok = false }
-        if threads_mod.compiler_threads_joined(d_task) == .Val(v) { decls_box.push(v) } else { hdr_ok = false }
+        interner_opt: threads_mod.compiler_threads_joined(i_task)
+        if ^^interner_opt == .Val(v) { interner_box.push(^^v) } else { hdr_ok = false }
+        symbols_opt: threads_mod.compiler_threads_joined(s_task)
+        if ^^symbols_opt == .Val(v) { symbols_box.push(^^v) } else { hdr_ok = false }
+        decls_opt: threads_mod.compiler_threads_joined(d_task)
+        if ^^decls_opt == .Val(v) { decls_box.push(^^v) } else { hdr_ok = false }
     }
     if trace_sink == .Val(sink) { sink.end("devworld.decode.hdr", fixed_len.len()) }
     if !hdr_ok { return None }
@@ -2444,64 +2549,16 @@ decode_graph: fn(
     module_table: module_table_box.pop() ?? return None
     build_facts: build_facts_box.pop() ?? return None
 
-    // Parallel decode of ComptimeItemValues, DeclsBlob, RegistrationModule[], and light FnBody[] + FnEffectFact[] simultaneously!
-    if trace_sink == .Val(sink) { sink.begin("devworld.decode.parallel", "", -1, -1) }
-    ^modules: [shared3.RegistrationModule]{}
-    ^light_fns: [foundation.FnBody]{}
-    ^fn_effects: [FnEffectFact]{}
-    ^checked_types: [foundation.TTypeDef]{}
-    ^all_impls: [foundation.TImplDef]{}
-    ^all_constants: [foundation.TConstantDef]{}
-    ^all_foreign: [shared3.ForeignFunction]{}
-    ^comptime_values: [shared3.ComptimeItemValue]{}
-    ^decode_ok: true
-    devworld_dec_both: #Task(.Group) {
-        cv_task: #Task decode_cv_blob(bytes, cv0, r0, decls_dec.all_decls)
-        decls_task: #Task decode_decls_blob(bytes, decls_start, decls_end, decls_dec.all_decls)
-        mod_task: #Task decode_reg_modules_parts(bytes, mod_starts, mod_ends, 0, decls_dec.all_decls)
-        fn_parts: decode_light_fns_parts(bytes, fn_starts, fn_ends, 0, decls_dec.all_decls)
-        if threads_mod.compiler_threads_joined(cv_task) == .Val(v) { comptime_values = v } else { decode_ok = false }
-        decls_opt: threads_mod.compiler_threads_joined(decls_task)
-        if decls_opt == .Val(db) {
-            checked_types = ^^db.checked_types
-            all_impls = ^^db.all_impls
-            all_constants = ^^db.all_constants
-            all_foreign = ^^db.all_foreign
-        } else { decode_ok = false }
-        mod_parts: threads_mod.compiler_threads_joined(mod_task)
-        loop mp in ^^mod_parts {
-            if mp == .Val(chunk) { modules.extend(chunk) } else { decode_ok = false }
-        }
-        loop fp in ^^fn_parts {
-            if fp == .Val(chunk) {
-                light_fns.extend(^^chunk.fns)
-                fn_effects.extend(^^chunk.effects)
-            } else { decode_ok = false }
-        }
-    }
-    if trace_sink == .Val(sink) { sink.end("devworld.decode.parallel", modules.len() + light_fns.len()) }
-    if !decode_ok { return None }
-
-    // Rebuild RegistrationGraph & derived lookup indexes.
-    if trace_sink == .Val(sink) { sink.begin("devworld.decode.index", "", -1, -1) }
-    ^module_rows: [Int]{}
-    loop _ in 0..<names.module_count(module_table) { module_rows.push(-1) }
-    loop row_i in 0..<modules.len() {
-        if row_i < mod_peer_groups.len() { modules[row_i].peer_group = mod_peer_groups[row_i] }
-        midx: names.module_index(modules[row_i].module_identity)
-        if midx >= 0 && midx < module_rows.len() { module_rows[midx] = row_i }
-    }
-    mod_len: modules.len()
-    ^graph: shared3.RegistrationGraph{
+    graph: shared3.RegistrationGraph{
         package_identity: pkg_id,
         entry_module_identity: entry_mid,
         canonical_effect_module_identity: canon_eff_mid,
         target_machine: target_machine.copy(),
         build_facts: build_facts,
-        modules: ^^modules,
+        modules: [shared3.RegistrationModule]{},
         peer_groups: ^^peer_groups,
         module_table: module_table,
-        module_rows: ^^module_rows,
+        module_rows: [Int]{},
         symbols: symbols,
         edges: ^^edges,
         foreign_providers: [shared3.ForeignProviderInput]{},
@@ -2514,7 +2571,7 @@ decode_graph: fn(
         internal_problem: None,
         diagnostics: [foundation.Diagnostic]{},
         complete: true,
-        unknown_rule_diagnostics: [loop _ in 0..<mod_len { [foundation.Diagnostic]{} }],
+        unknown_rule_diagnostics: [loop _ in 0..<source_count { [foundation.Diagnostic]{} }],
         decls: ^^decls_dec.table,
         nominal_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}},
         impl_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}},
@@ -2530,32 +2587,95 @@ decode_graph: fn(
         derive_demand: [shared3.DeriveDemand]{shared3.derive_demand_new()},
         interner: interner,
     }
-    graph.import_slots = [loop i in 0..<graph.modules.len() { shared3.registration_import_slots(graph.modules[i].imports) }]
-    loop bi in 0..<bi_names.len() {
-        reg_items.registration_set_compiler_builtin(^graph, bi_names[bi], bi_refs[bi])
+    Val(DecodedHeader{
+        graph: ^^graph, fixed_len: ^^fixed_len, mod_peer_groups: ^^mod_peer_groups,
+        bi_names: ^^bi_names, bi_refs: ^^bi_refs, all_decls: ^^decls_dec.all_decls,
+        cv0: cv0, r0: r0,
+    })
+}
+
+priv recovery_header: fn(bytes: [U8], target_machine: foundation.TargetMachine, source_count: Int, meta_end: Int, decls_start: Int, fork: Bool) -> RecoveryGraph? {
+    if !fork { return None }
+    header: decode_world_header(bytes, target_machine, source_count, meta_end, decls_start, None) ?? return None
+    Val(RecoveryGraph{graph: ^^header.graph, fixed_length_write_params: ^^header.fixed_len})
+}
+
+priv decode_sections_at: fn(
+    bytes: [U8], target_machine: foundation.TargetMachine, threads: threads_mod.CompilerThreads,
+    trace_sink: trace_mod.CompilerTraceSink?,
+    meta_end: Int, decls_start: Int, decls_end: Int,
+    mod_starts: [Int], mod_ends: [Int], fn_starts: [Int], fn_ends: [Int],
+    original_sources: ^^[foundation.Span],
+) -> Decoded? Err! {
+    source_count: original_sources.len()
+    header: decode_world_header(bytes, target_machine, source_count, meta_end, decls_start, trace_sink) ?? return None
+    ^graph: ^^header.graph
+    fixed_len: ^^header.fixed_len
+    mod_peer_groups: ^^header.mod_peer_groups
+    bi_names: ^^header.bi_names
+    bi_refs: ^^header.bi_refs
+    all_decls: ^^header.all_decls
+    cv0: header.cv0
+    r0: header.r0
+    if trace_sink == .Val(sink) { sink.begin("devworld.decode.parallel", "", -1, -1) }
+    ^modules: [shared3.RegistrationModule]{}
+    ^baseline: [shared3.RegistrationModule]{}
+    fork: loop span in original_sources {
+        if span.end > span.start { break true }
+    } ?? false
+    ^light_fns: [foundation.FnBody]{}
+    ^fn_effects: [FnEffectFact]{}
+    ^checked_types: [foundation.TTypeDef]{}
+    ^all_impls: [foundation.TImplDef]{}
+    ^all_constants: [foundation.TConstantDef]{}
+    ^all_foreign: [shared3.ForeignFunction]{}
+    ^comptime_values: [shared3.ComptimeItemValue]{}
+    ^decode_ok: true
+    ^recovery: [RecoveryGraph]{}
+    // Start both indexes as soon as the modules are ready. Checked
+    // values, declarations and light headers finish independently.
+    devworld_dec_both: #Task(.Group) {
+        // Decode the independent mutable header beside the module chunks.
+        prior_task: #Task recovery_header(bytes, target_machine, source_count, meta_end, decls_start, fork)
+        cv_task: #Task decode_cv_blob(bytes, cv0, r0, all_decls)
+        decls_task: #Task decode_decls_blob(bytes, decls_start, decls_end, all_decls)
+        fn_task: #Task decode_light_rows(bytes, fn_starts, fn_ends, all_decls)
+        modules.try_reserve(source_count) !! ()
+        if fork { baseline.try_reserve(source_count) !! () }
+        mod_parts: decode_reg_modules_parts(bytes, mod_starts, mod_ends, 0, all_decls, fork)
+        loop mp in ^^mod_parts {
+            if ^^mp == .Val(chunk) {
+                modules.extend(^^chunk.current)
+                if fork { baseline.extend(^^chunk.prior) }
+            } else { decode_ok = false }
+        }
+        prior_header: threads_mod.compiler_threads_joined(prior_task)
+        if trace_sink == .Val(sink) { sink.end("devworld.decode.parallel", modules.len()) }
+        if decode_ok && modules.len() == source_count {
+            decode_ok = index_module_pair(^graph, ^^modules, ^^baseline, mod_peer_groups, bi_names, bi_refs, threads, trace_sink, ^^prior_header, ^recovery)!
+        } else { decode_ok = false }
+
+        if trace_sink == .Val(sink) { sink.begin("devworld.decode.join", "", -1, -1) }
+        cv_opt: threads_mod.compiler_threads_joined(cv_task)
+        decls_opt: threads_mod.compiler_threads_joined(decls_task)
+        fn_rows: threads_mod.compiler_threads_joined(fn_task)
+        if ^^cv_opt == .Val(v) { comptime_values = ^^v } else { decode_ok = false }
+        if ^^decls_opt == .Val(db) {
+            checked_types = ^^db.checked_types
+            all_impls = ^^db.all_impls
+            all_constants = ^^db.all_constants
+            all_foreign = ^^db.all_foreign
+        } else { decode_ok = false }
+        if ^^fn_rows == .Val(chunk) {
+            light_fns = ^^chunk.fns
+            fn_effects = ^^chunk.effects
+        } else { decode_ok = false }
+        if trace_sink == .Val(sink) { sink.end("devworld.decode.join", light_fns.len()) }
     }
-    loop fi in 0..<graph.unit_facts.len() {
-        slot: Int{names.name_intern(^graph.unit_fact_names, graph.unit_facts[fi].name).id}
-        loop graph.unit_fact_buckets.len() <= slot { graph.unit_fact_buckets.push([Int]{}) }
-        graph.unit_fact_buckets[slot].push(fi)
-    }
-    reg_items.registration_index_module_names(^graph)
-    reg_items.registration_index_all_nominal_rows(^graph)
-    reg_items.registration_index_source_impls(^graph)
-    shared3.codec_index_methods(^graph)
-    shared3.derive_index_methods(^graph)
-    graph.marker_catalog = shared3.with_format_names(shared3.PRELUDE_MARKER_REGISTRY, graph)
-    reg_items.registration_index_package_reach(^graph)
-    reg_items.registration_bind_extensions(^graph)
-    reg_items.registration_index_callables(^graph)
-    ^type_delta: [foundation.InternerDelta]{}
-    reg_items.registration_index_impl_traits(^type_delta, ^graph, threads)!
-    shared3.registration_flush_delta(^graph, ^type_delta)
-    reg_items.registration_index_canonical_nominals(^graph)
-    shared3.registration_index_nominal_views(^type_delta, ^graph)
-    shared3.registration_flush_delta(^graph, ^type_delta)
-    if trace_sink == .Val(sink) { sink.end("devworld.decode.index", graph.modules.len()) }
+    if !decode_ok { return None }
     Val(Decoded{
+        recovery: ^^recovery,
+        original_sources: ^^original_sources,
         graph: ^^graph,
         comptime_values: ^^comptime_values,
         fixed_length_write_params: ^^fixed_len,
@@ -2566,6 +2686,84 @@ decode_graph: fn(
         light_fns: ^^light_fns,
         fn_effects: ^^fn_effects,
     })
+}
+
+priv index_module_pair: fn(
+    graph: ^shared3.RegistrationGraph, rows_in: ^^[shared3.RegistrationModule], prior_in: ^^[shared3.RegistrationModule],
+    mod_peer_groups: [Int], bi_names: [String], bi_refs: [shared3.RegistrationRowRef],
+    threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?,
+    prior_header: ^^RecoveryGraph?, recovery: ^[RecoveryGraph],
+) -> Bool Err! {
+    ^modules: ^^rows_in
+    ^baseline: ^^prior_in
+    if baseline.len() > 0 && baseline.len() != modules.len() { return false }
+    // Rebuild RegistrationGraph & derived lookup indexes.
+    if trace_sink == .Val(sink) { sink.begin("devworld.decode.index", "", -1, -1) }
+    ^module_rows: [Int]{}
+    module_rows.try_reserve(names.module_count(graph.module_table)) !! ()
+    loop _ in 0..<names.module_count(graph.module_table) { module_rows.push(-1) }
+    loop row_i in 0..<modules.len() {
+        if row_i < mod_peer_groups.len() {
+            modules[row_i].peer_group = mod_peer_groups[row_i]
+            if baseline.len() > 0 { baseline[row_i].peer_group = mod_peer_groups[row_i] }
+        }
+        midx: names.module_index(modules[row_i].module_identity)
+        if midx >= 0 && midx < module_rows.len() { module_rows[midx] = row_i }
+    }
+    graph.modules = ^^modules
+    graph.module_rows = ^^module_rows
+    if baseline.len() > 0 {
+        ^saved: ^^prior_header ?? return false
+        saved.graph.modules = ^^baseline
+        saved.graph.module_rows = graph.module_rows.copy()
+        limit: threads_mod.compiler_threads_limit(threads)
+        if limit >= 2 {
+            background: threads_mod.compiler_threads_capped(threads, limit /% 2)
+            foreground: threads_mod.compiler_threads_beside(threads, limit /% 2)
+            devworld_index_pair: #Task(.Group) {
+                task: #Task index_recovery_graph(^^saved, bi_names, bi_refs, background)!
+                index_decoded(^graph, bi_names, bi_refs, foreground)!
+                recovery.push(threads_mod.compiler_threads_joined(task))
+            }
+        } else {
+            recovery.push(index_recovery_graph(^^saved, bi_names, bi_refs, threads)!)
+            index_decoded(^graph, bi_names, bi_refs, threads)!
+        }
+    } else {
+        index_decoded(^graph, bi_names, bi_refs, threads)!
+    }
+    if trace_sink == .Val(sink) { sink.end("devworld.decode.index", graph.modules.len()) }
+    true
+}
+
+priv index_recovery_graph: fn(prior: ^^RecoveryGraph, bi_names: [String], bi_refs: [shared3.RegistrationRowRef], threads: threads_mod.CompilerThreads) -> RecoveryGraph Err! {
+    ^saved: ^^prior
+    index_decoded(^saved.graph, bi_names, bi_refs, threads)!
+    ^^saved
+}
+
+priv index_decoded: fn(graph: ^shared3.RegistrationGraph, bi_names: [String], bi_refs: [shared3.RegistrationRowRef], threads: threads_mod.CompilerThreads) Err! {
+    graph.import_slots = [loop i in 0..<graph.modules.len() { shared3.registration_import_slots(graph.modules[i].imports) }]
+    loop bi in 0..<bi_names.len() {
+        reg_items.registration_set_compiler_builtin(^graph, bi_names[bi], bi_refs[bi])
+    }
+    loop fi in 0..<graph.unit_facts.len() {
+        slot: Int{names.name_intern(^graph.unit_fact_names, graph.unit_facts[fi].name).id}
+        loop graph.unit_fact_buckets.len() <= slot { graph.unit_fact_buckets.push([Int]{}) }
+        graph.unit_fact_buckets[slot].push(fi)
+    }
+    reg_items.registration_index_module_names(^graph)
+    reg_items.registration_index_module_facts(^graph, threads)!
+    graph.marker_catalog = shared3.with_format_names(shared3.PRELUDE_MARKER_REGISTRY, graph)
+    reg_items.registration_index_package_reach(^graph)
+    reg_items.registration_bind_extensions_parallel(^graph, threads)!
+    reg_items.registration_index_callables_parallel(^graph, threads)!
+    ^type_delta: [foundation.InternerDelta]{}
+    reg_items.registration_index_impl_traits(^type_delta, ^graph, threads)!
+    shared3.registration_flush_delta(^graph, ^type_delta)
+    reg_items.registration_index_canonical_nominals_parallel(^graph, threads)!
+    shared3.registration_index_nominal_views(^type_delta, ^graph)
+    shared3.registration_flush_delta(^graph, ^type_delta)
 }
 
 // --- Span update & single-module check + Soundness Gates #1 and #2 ---
@@ -2819,10 +3017,23 @@ priv list_is_subset: fn(sub: [String], sup: [String]) -> Bool {
     true
 }
 
-priv verify_fn_soundness: fn(decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: foundation.Interner, f: foundation.FnBody, fn_eff_idx: [String:Int], fn_effects: [FnEffectFact]) -> String {
-    sidx: fn_eff_idx.get(f.key) ?? return "missing_saved"
+// Reuse the cold encoder's ordered partitioner. Each task reads only its
+// own checked trees. Merge baseline facts and report failures in source order.
+priv checked_effects: fn(graph: shared3.RegistrationGraph, fns: [foundation.FnBody], threads: threads_mod.CompilerThreads, selected: [Int]{[Int]{}}) -> [FnEffectFact] {
+    weights: if selected.len() > 0 {
+        [loop row in selected { 1 + fns[row].tree.nodes.len() }]
+    } else { [loop f in fns { 1 + f.tree.nodes.len() }] }
+    ^work: 0
+    loop weight in weights { work += weight }
+    workers: threads_mod.compiler_threads_admit(threads, weights.len(), work, 512, 0, 0)
+    if workers <= 1 { return compute_fn_effects_range(graph.decls, graph.symbols, graph.interner, fns, 0, weights.len(), selected) }
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    compute_fn_effects_parts(graph.decls, graph.symbols, graph.interner, fns, bounds, bounds.len() - 2, selected)
+}
+
+priv verify_fn_soundness: fn(key: String, cur: FnEffectFact, fn_eff_idx: [String:Int], fn_effects: [FnEffectFact]) -> String {
+    sidx: fn_eff_idx.get(key) ?? return "missing_saved"
     saved: fn_effects[sidx]
-    cur: fn_effect_fact(decls, symbols, interner, f)
     strict: cur.strict_edges || saved.strict_edges || cur.has_special_node || saved.has_special_node || saved.pass_through_nonempty || saved.touches.len() > 0 || saved.touches_unknown || saved.touches_unknown_write
     if cur.direct != saved.direct {
         // Adding/removing `print(...)` inside a safe function whose solved envelope ALREADY
@@ -2919,12 +3130,267 @@ priv verify_module_divergence_unchanged: fn(type_delta: ^[foundation.InternerDel
     true
 }
 
+// Recover tree facts from the saved source, never from the proposed edit.
+// Use an independent graph so the baseline cannot affect name resolution,
+// demand, or ownership checking in the edited pass. Only edited modules
+// containing Direct shells need this extra check.
 check_changed_modules: fn(
     decoded_in: ^^Decoded,
     edits: [ModuleEdit],
     host_hooks: shared3.RegistrationHostHooks,
     threads: threads_mod.CompilerThreads,
     trace_sink: trace_mod.CompilerTraceSink?,
+    graph_bytes: [U8],
+    target_machine: foundation.TargetMachine,
+) -> CheckResult Err! {
+    ^decoded: ^^decoded_in
+    ^selected: [U32:Bool]{}
+    loop edit in edits {
+        m: edit.module_row
+        if m < 0 || m >= decoded.graph.modules.len() { return CheckResult.Fallback{reason: 11} }
+        selected[decoded.graph.modules[m].module_identity.id] = true
+    }
+    ^fn_eff_idx: [String:Int]{}
+    ^infallible: [Bool]{}
+    infallible.try_reserve(decoded.light_fns.len()) !! ()
+    ^missing: [String:Int]{}
+    ^recover: [U32:Bool]{}
+    loop i in 0..<decoded.light_fns.len() {
+        fn_eff_idx[decoded.light_fns[i].key.copy()] = i
+        infallible.push(decoded.fn_effects[i].was_infallible)
+        if decoded.light_fns[i].stand_in && selected.has_key(decoded.light_fns[i].module_identity.id) {
+            missing[decoded.light_fns[i].key.copy()] = i
+            recover[decoded.light_fns[i].module_identity.id] = true
+        }
+    }
+    if missing.len() > 0 {
+        ^originals: [ModuleEdit]{}
+        loop edit in edits {
+            if !recover.has_key(decoded.graph.modules[edit.module_row].module_identity.id) { skip }
+            span: decoded.original_sources[edit.module_row]
+            if span.start >= span.end || span.end > graph_bytes.len() { return CheckResult.Fallback{reason: 22} }
+            source: String.from_bytes(graph_bytes[span.start..<span.end]) !! return CheckResult.Fallback{reason: 22}
+            originals.push(ModuleEdit{
+                module_row: edit.module_row, source_file: edit.source_file.copy(), source: ^^source,
+                saved_inferred_hash: edit.saved_inferred_hash.copy(), saved_window_hash: edit.saved_window_hash.copy(),
+                saved_migration_hash: edit.saved_migration_hash.copy(),
+            })
+        }
+        // The proposed bodies only need the saved infallibility vector.
+        // Join recovery before comparing any inferred effect or returning a hit.
+        values: replace(^decoded.comptime_values, [shared3.ComptimeItemValue]{})
+        types: replace(^decoded.checked_types, [foundation.TTypeDef]{})
+        ^recovered: [RecoveredFacts]{}
+        ^edited_facts: [[FnEffectFact]]{}
+        checked: check_direct_pair(^^decoded, edits, originals, host_hooks, threads, trace_sink, fn_eff_idx, infallible, values, types, missing, ^recovered, ^edited_facts)!
+        original: threads_mod.compiler_threads_taken(^recovered)
+        if original.reason != 0 { return CheckResult.Fallback{reason: original.reason} }
+        if ^^checked == {
+            .Fallback(reason) -> return CheckResult.Fallback{reason: reason}
+            .Ok(edited_modules, updated) -> {
+                ^result: ^^updated
+                result.comptime_values = ^^values
+                result.checked_types = ^^types
+                loop row in ^^original.rows {
+                    i: missing.remove(row.key) ?? skip
+                    if row.stand_in || row.module_identity != result.light_fns[i].module_identity { return CheckResult.Fallback{reason: 22} }
+                    // Preserve the globally solved envelope and failure reconciliation.
+                    local: ^^row.fact
+                    result.fn_effects[i].direct = ^^local.direct
+                    result.fn_effects[i].call_edges = ^^local.call_edges
+                    result.fn_effects[i].value_edges = ^^local.value_edges
+                    result.fn_effects[i].direct_context = ^^local.direct_context
+                    result.fn_effects[i].direct_context_keys = ^^local.direct_context_keys
+                    result.fn_effects[i].has_special_node = local.has_special_node
+                    if local.strict_edges { result.fn_effects[i].strict_edges = true }
+                }
+                if missing.len() != 0 { return CheckResult.Fallback{reason: 22} }
+                return verify_edited(^^edited_modules, ^^result, fn_eff_idx, trace_sink, threads, ^^edited_facts)
+            }
+        }
+    }
+    decoded.recovery = [RecoveryGraph]{}
+    values: replace(^decoded.comptime_values, [shared3.ComptimeItemValue]{})
+    types: replace(^decoded.checked_types, [foundation.TTypeDef]{})
+    checked: check_module_bodies(^^decoded, edits, host_hooks, threads, trace_sink, fn_eff_idx, infallible, values, types)!
+    if ^^checked == {
+        .Fallback(reason) -> CheckResult.Fallback{reason: reason}
+        .Ok(modules, updated) -> {
+            ^result: ^^updated
+            result.comptime_values = ^^values
+            result.checked_types = ^^types
+            verify_edited(^^modules, ^^result, fn_eff_idx, trace_sink, threads, [[FnEffectFact]]{})
+        }
+    }
+}
+
+// Keep the registration graph and body trees local to recovery. Only
+// stand-ins lack tree facts. Unchanged source alone cannot supply those.
+priv RecoveredRow: struct {
+    key: String,
+    module_identity: names.ModuleID,
+    stand_in: Bool,
+    fact: FnEffectFact,
+}
+
+priv RecoveredFacts: struct {
+    reason: Int,
+    rows: [RecoveredRow]{[RecoveredRow]{}},
+}
+
+priv recover_original: fn(
+    ready: ^^[RecoveryGraph],
+    originals: [ModuleEdit],
+    host_hooks: shared3.RegistrationHostHooks,
+    threads: threads_mod.CompilerThreads,
+    fn_eff_idx: [String:Int],
+    infallible: [Bool],
+    values: [shared3.ComptimeItemValue],
+    types: [foundation.TTypeDef],
+    missing: [String:Int],
+) -> RecoveredFacts {
+    ^saved: ^^ready
+    prior: saved.pop() ?? return RecoveredFacts{reason: 22}
+    baseline: Decoded{
+        graph: ^^prior.graph, fixed_length_write_params: ^^prior.fixed_length_write_params,
+        original_sources: [foundation.Span]{}, comptime_values: [shared3.ComptimeItemValue]{},
+        checked_types: [foundation.TTypeDef]{}, all_impls: [foundation.TImplDef]{},
+        all_constants: [foundation.TConstantDef]{}, all_foreign: [shared3.ForeignFunction]{},
+        light_fns: [foundation.FnBody]{}, fn_effects: [FnEffectFact]{},
+    }
+    checked: check_module_bodies(^^baseline, originals, host_hooks, threads, None, fn_eff_idx, infallible, values, types) !! return RecoveredFacts{reason: 22}
+    if ^^checked == {
+        .Fallback(reason) -> RecoveredFacts{reason: reason}
+        .Ok(modules, old) -> {
+            ^rows: [RecoveredRow]{}
+            rows.try_reserve(missing.len()) !! ()
+            loop cm in modules {
+                selected: [loop (row, f) in cm.functions {
+                    if !missing.has_key(f.key) { skip }
+                    row
+                }]
+                if selected.len() == 0 { skip }
+                facts: checked_effects(old.graph, cm.functions, threads, selected)
+                loop (position, fact) in ^^facts {
+                    f: cm.functions[selected[position]]
+                    rows.push(RecoveredRow{
+                        key: f.key.copy(), module_identity: f.module_identity, stand_in: f.stand_in,
+                        fact: ^^fact,
+                    })
+                }
+            }
+            if threads_mod.compiler_threads_limit(threads) > 1 {
+                released: #Task ^^old { old.graph.modules.len() }
+                released_modules: #Task ^^modules { modules.len() }
+                released_modules.detach()
+                released.detach()
+            }
+            RecoveredFacts{reason: 0, rows: ^^rows}
+        }
+    }
+}
+
+// Registration hooks can hold host readers. Only the unit conversion mode
+// crosses the task boundary, as in the ordinary body workers.
+priv recover_direct_worker: fn(
+    ready: ^^[RecoveryGraph],
+    originals: [ModuleEdit],
+    conversion: shared3.UnitConversion,
+    threads: threads_mod.CompilerThreads,
+    fn_eff_idx: [String:Int],
+    infallible: [Bool],
+    values: [shared3.ComptimeItemValue],
+    types: [foundation.TTypeDef],
+    missing: [String:Int],
+) -> RecoveredFacts {
+    hooks: shared3.RegistrationHostHooks{unit_conversion: conversion}
+    recover_original(^^ready, originals, hooks, threads, fn_eff_idx, infallible, values, types, missing)
+}
+
+priv check_direct_pair: fn(
+    owned: ^^Decoded,
+    edits: [ModuleEdit],
+    originals: [ModuleEdit],
+    host_hooks: shared3.RegistrationHostHooks,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace_mod.CompilerTraceSink?,
+    fn_eff_idx: [String:Int],
+    infallible: [Bool],
+    values: [shared3.ComptimeItemValue],
+    types: [foundation.TTypeDef],
+    missing: [String:Int],
+    recovered: ^[RecoveredFacts],
+    edited_facts: ^[[FnEffectFact]],
+) -> CheckResult Err! {
+    limit: threads_mod.compiler_threads_limit(threads)
+    ^decoded: ^^owned
+    ready: replace(^decoded.recovery, [RecoveryGraph]{})
+    if limit <= 1 || host_hooks.core_seal != None || host_hooks.core_bodies != None || host_hooks.core_bodies_records != None || host_hooks.core_jci != None || host_hooks.core_jci_records != None {
+        original: recover_original(^^ready, originals, host_hooks, threads, fn_eff_idx, infallible, values, types, missing)
+        reason: original.reason
+        recovered.push(^^original)
+        if reason != 0 { return CheckResult.Fallback{reason: reason} }
+        return check_module_bodies(^^decoded, edits, host_hooks, threads, trace_sink, fn_eff_idx, infallible, values, types)!
+    }
+    // Recovery also reconstructs the original effect rows before joining.
+    edit_lanes: if limit >= 6 { limit /% 3 } else { limit /% 2 }
+    foreground: threads_mod.compiler_threads_capped(threads, edit_lanes)
+    background: threads_mod.compiler_threads_beside(threads, edit_lanes)
+    conversion: if host_hooks.unit_conversion == .Exact { shared3.UnitConversion.Exact } else { shared3.UnitConversion.Unavailable }
+    ^editeds: [CheckResult]{}
+    devworld_direct_pair: #Task(.Group) {
+        recovery: #Task ^^ready { recover_direct_worker(^^ready, originals, conversion, background, fn_eff_idx, infallible, values, types, missing) }
+        edited_res: check_module_bodies(^^decoded, edits, host_hooks, foreground, trace_sink, fn_eff_idx, infallible, values, types)!
+        // Only extraction is independent. Compare against the saved envelope
+        // after all original stand-ins have been recovered and reconciled.
+        if edited_res == .Ok(modules, updated) {
+            loop cm in modules {
+                edited_facts.push(edited_effect_rows(updated.graph, cm.functions, foreground, trace_sink))
+            }
+        }
+        if trace_sink == .Val(sink) { sink.begin("devworld.recovery.wait", "", -1, -1) }
+        recovered.push(threads_mod.compiler_threads_joined(recovery))
+        if trace_sink == .Val(sink) { sink.end("devworld.recovery.wait", originals.len()) }
+        editeds.push(^^edited_res)
+    }
+    threads_mod.compiler_threads_taken(^editeds)
+}
+
+priv edited_effect_rows: fn(graph: shared3.RegistrationGraph, fns: [foundation.FnBody], threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?) -> [FnEffectFact] {
+    if trace_sink == .Val(sink) { sink.begin("devworld.effects.edited", "", -1, -1) }
+    facts: checked_effects(graph, fns, threads)
+    if trace_sink == .Val(sink) { sink.end("devworld.effects.edited", facts.len()) }
+    ^^facts
+}
+
+priv verify_edited: fn(modules: ^^[shared3.GraphModuleResult], result: ^^Decoded, fn_eff_idx: [String:Int], trace_sink: trace_mod.CompilerTraceSink?, threads: threads_mod.CompilerThreads, prepared: ^^[[FnEffectFact]]) -> CheckResult {
+    ^ready: ^^prepared
+    loop (mi, cm) in modules {
+        facts: if ready.len() > 0 { replace(^ready[mi], [FnEffectFact]{}) } else { edited_effect_rows(result.graph, cm.functions, threads, trace_sink) }
+        loop (row, f) in cm.functions {
+            bad: verify_fn_soundness(f.key, facts[row], fn_eff_idx, result.fn_effects)
+            if bad != "" {
+                if trace_sink == .Val(sink) {
+                    sink.begin("devworld.reason21", "{f.key} ({bad})", -1, -1)
+                    sink.end("devworld.reason21", 0)
+                }
+                return CheckResult.Fallback{reason: 21}
+            }
+        }
+    }
+    CheckResult.Ok{modules: ^^modules, decoded: ^^result}
+}
+
+priv check_module_bodies: fn(
+    decoded_in: ^^Decoded,
+    edits: [ModuleEdit],
+    host_hooks: shared3.RegistrationHostHooks,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace_mod.CompilerTraceSink?,
+    fn_eff_idx: [String:Int],
+    infallible: [Bool],
+    values: [shared3.ComptimeItemValue],
+    types: [foundation.TTypeDef],
 ) -> CheckResult Err! {
     if edits.len() == 0 { return CheckResult.Fallback{reason: 10} }
     ^decoded: ^^decoded_in
@@ -2947,13 +3413,20 @@ check_changed_modules: fn(
         }
         ^prog: remap_mod.ast_program_remap_names(^^parsed.program, names.NAME_WELL_KNOWN_COUNT, nremap)
         ^prep_diags: [foundation.Diagnostic]{}
-        ^fold_names: graph.interner.names.copy()
-        shared3.fold_items(graph.interner, ^type_delta, ^fold_names, ^prog.tables, ^prog.items, ^prep_diags)
-        graph.interner.names = ^^fold_names
-        peers: if graph.modules[m].peer_group >= 0 && graph.modules[m].peer_group < graph.peer_groups.len() {
-            graph.peer_groups[graph.modules[m].peer_group].members.copy()
-        } else { [shared3.InlinePeer]{} }
-        lower_bindings: shared3.lower2(^graph.interner.names, ^prog, ^prep_diags, peers, graph.modules[m].module_identity)
+        has_heads: loop item in prog.items {
+            if item == .Func(f) && f.head_pattern != None { break true }
+        } ?? false
+        if has_heads {
+            ^fold_names: graph.interner.names.copy()
+            shared3.fold_items(graph.interner, ^type_delta, ^fold_names, ^prog.tables, ^prog.items, ^prep_diags)
+            graph.interner.names = ^^fold_names
+        }
+        peer: graph.modules[m].peer_group
+        lower_bindings: if peer >= 0 && peer < graph.peer_groups.len() {
+            shared3.lower2(^graph.interner.names, ^prog, ^prep_diags, graph.peer_groups[peer].members, graph.modules[m].module_identity)
+        } else {
+            shared3.lower2(^graph.interner.names, ^prog, ^prep_diags, [shared3.InlinePeer]{}, graph.modules[m].module_identity)
+        }
         graph.modules[m].inline_bindings = ^^lower_bindings
         ^has_prep_err: false
         ^prep_msg: ""
@@ -3008,7 +3481,7 @@ check_changed_modules: fn(
     }
     shared3.registration_flush_delta(^graph, ^type_delta)
     ^ct_trail: shared3.graph_trail_init()
-    shared3.comptime_graph_apply_values(^graph, decoded.comptime_values, ^ct_trail)
+    shared3.comptime_graph_apply_values(^graph, values, ^ct_trail)
 
     // Prepare PassFacts reusing saved `fixed_length_write_params` (since WindowFacts
     // matched on every edited module!) and computing boxed_edges / copy_facts / memory_plan
@@ -3026,7 +3499,7 @@ check_changed_modules: fn(
     ^checked_mods: [shared3.GraphModuleResult]{}
     shared3.derive_demand_reset(^graph.derive_demand[0])
     graph.skip_compiler_generated_bodies = true
-    out_graph: shared3.check_modules(^type_delta, ^^graph, decoded.comptime_values, decoded.checked_types, selected, false, host_hooks, ^core_cache, threads, "devworld.check", trace_sink, ^carried, ^checked_mods)!
+    out_graph: shared3.check_modules(^type_delta, ^^graph, values, types, selected, false, host_hooks, ^core_cache, threads, "devworld.check", trace_sink, ^carried, ^checked_mods)!
     // Drop the large PassFacts asynchronously on a detached worker (zero-copy move).
     dead_carried: ^^carried
     free_carried: #Task ^^dead_carried { dead_carried.len() }
@@ -3036,10 +3509,6 @@ check_changed_modules: fn(
     // and Soundness Gate #2 (effect/context/storage/failure/callback envelope)!
     if names.name_count(out_graph.derive_demand[0].keys) > 1 || out_graph.codec_demand[0].order.len() > 0 {
         return CheckResult.Fallback{reason: 18}
-    }
-    ^fn_eff_idx: [String:Int]{}
-    loop i in 0..<decoded.light_fns.len() {
-        fn_eff_idx[decoded.light_fns[i].key.copy()] = i
     }
     ^out_graph_mut: ^^out_graph
     loop cmi in 0..<checked_mods.len() {
@@ -3075,7 +3544,7 @@ check_changed_modules: fn(
         loop fi in 0..<checked_mods[cmi].functions.len() {
             if checked_mods[cmi].functions[fi].failure_carrier == .Result(_, _) {
                 fkey: checked_mods[cmi].functions[fi].key
-                if fn_eff_idx.get(fkey) == .Val(sidx) && decoded.fn_effects[sidx].was_infallible {
+                if fn_eff_idx.get(fkey) == .Val(sidx) && infallible[sidx] {
                     ^still_infallible: true
                     if ff_by_key.get(fkey) == .Val(ffi) {
                         ff: checked_mods[cmi].failure_facts[ffi]
@@ -3084,7 +3553,7 @@ check_changed_modules: fn(
                         } else {
                             loop edge in ff.edges {
                                 if fn_eff_idx.get(edge) == .Val(eidx) {
-                                    if !decoded.fn_effects[eidx].was_infallible { still_infallible = false; break }
+                                    if !infallible[eidx] { still_infallible = false; break }
                                 } else {
                                     still_infallible = false; break
                                 }
@@ -3099,16 +3568,6 @@ check_changed_modules: fn(
             }
         }
         if rec_td.len() > 0 { shared3.registration_flush_delta(^out_graph_mut, ^rec_td) }
-        loop f in checked_mods[cmi].functions {
-            bad: verify_fn_soundness(out_graph_mut.decls, out_graph_mut.symbols, out_graph_mut.interner, f, fn_eff_idx, decoded.fn_effects)
-            if bad != "" {
-                if trace_sink == .Val(sink) {
-                    sink.begin("devworld.reason21", "{f.key} ({bad})", -1, -1)
-                    sink.end("devworld.reason21", 0)
-                }
-                return CheckResult.Fallback{reason: 21}
-            }
-        }
     }
     decoded.graph = ^^out_graph_mut
     CheckResult.Ok{modules: ^^checked_mods, decoded: ^^decoded}

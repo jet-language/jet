@@ -81,10 +81,10 @@ LEAVES: #run common.vocabulary_names(common.VOCABULARY_ROWS, true)
 
 // The machine roots (service traits from Core/Effects/Providers.jet plus
 // non-service machine roots from Compiler/Prelude/Effects.jet), in source order.
-MACHINE_ROOTS: #run common.vocabulary_names(vocabulary_machine_rows(embed_file("toolchain:Core/Effects/Providers.jet"), embed_file("toolchain:Compiler/Prelude/Effects.jet"))!, false)
+MACHINE_ROOTS: #run EFFECT_SCAN.machine_roots
 
 // The service effect roots declared in Core/Effects/Providers.jet, in source order.
-SERVICE_ROOTS: #run provider_roots(embed_file("toolchain:Core/Effects/Providers.jet"))
+SERVICE_ROOTS: #run EFFECT_SCAN.service_roots
 
 provider_roots: fn(source: String) -> [String] {
     scan: providers_scan(source, PROVIDERS_PATH, 0)
@@ -96,13 +96,13 @@ provider_roots: fn(source: String) -> [String] {
 // The canonical effect module, made while the compiler builds so a compile
 // registers it without parsing it: the three files in order, each without
 // its trailing blank lines, one blank line between them.
-EFFECT_CANONICAL_MODULE: #run canonical_module(embed_file("toolchain:Core/Effects/Providers.jet"), embed_file("toolchain:Compiler/Prelude/Effects.jet"), embed_file("toolchain:Core/Compiler/Meta.jet"))!
+EFFECT_CANONICAL_MODULE: #run EFFECT_SCAN.canonical
 
 PROVIDERS_PATH: "Core/Effects/Providers.jet"
 
 // The bundles Compiler/Prelude/Effects.jet declares, in source order: each a
 // name for its member effects (EffectVocabularyBundle).
-BUNDLES: #run source_scan_with_seed(embed_file("toolchain:Compiler/Prelude/Effects.jet"), common.MACHINE_PATH, None, 0, providers_scan(embed_file("toolchain:Core/Effects/Providers.jet"), PROVIDERS_PATH, 0).machine_rows).bundles
+BUNDLES: #run EFFECT_SCAN.bundles
 
 #Test("a bundle names its members and is no effect; Ambient expands to Mem.Alloc and Panic") {
     scan: source_scan("Net: struct {{\n    impl Effect {{}}\n}}\nFS: enum {{\n    Read,\n\n    impl Effect {{}}\n}}\nBoth: struct {{\n    impl Effect {{\n        members: [Net, FS.Read],\n    }}\n}}\n", "the effect source", None, 0)
@@ -195,23 +195,55 @@ EffectModuleSource: struct {
     decls: [common.EffectEntry],
 }
 
+// All projections share the validated scan, including the source-relative
+// declaration spans. Only the canonical module consumes those spans.
+priv EffectScan: struct {
+    machine_roots: [String],
+    service_roots: [String],
+    bundles: [Bundle],
+    rows: [common.VocabularyRow],
+    canonical: EffectModuleSource,
+}
+
+priv EFFECT_SCAN: #run effect_scan(embed_file("toolchain:Core/Effects/Providers.jet"), embed_file("toolchain:Compiler/Prelude/Effects.jet"), embed_file("toolchain:Core/Compiler/Meta.jet"))!
+
 canonical_module: fn(providers_source: String, machine_source: String, meta_source: String) -> EffectModuleSource {
+    effect_scan(providers_source, machine_source, meta_source).canonical
+}
+
+priv effect_scan: fn(providers_source: String, machine_source: String, meta_source: String) -> EffectScan {
     providers_text: providers_source.trim_end()
     machine_text: machine_source.trim_end()
     providers: providers_scan(providers_source, PROVIDERS_PATH, 0)
-    machine_base: providers_text.bytes().len() + 2
+    machine_base: providers_text.count_bytes() + 2
     machine: source_scan_with_seed(machine_source, common.MACHINE_PATH, None, machine_base, providers.machine_rows)
+    ^services: common.vocabulary_names(providers.machine_rows, false)
+    services.extend(common.vocabulary_names(providers.core_rows, false))
     ^all_machine: ^^providers.machine_rows
-    all_machine.extend(^^machine.rows)
+    append_effect_rows(^all_machine, machine.rows, common.MACHINE_PATH)
+    roots: common.vocabulary_names(all_machine, false)
     effect_vocabulary_verify_core_kernels(providers.core_rows, all_machine, PROVIDERS_PATH)
-    meta_base: machine_base + machine_text.bytes().len() + 2
-    meta: source_scan(meta_source, "Core/Compiler/Meta.jet", Val(all_machine), meta_base)
+    meta_base: machine_base + machine_text.count_bytes() + 2
+    meta: source_scan(meta_source, "Core/Compiler/Meta.jet", Val(all_machine.copy()), meta_base)
     ^decls: [common.EffectEntry]{}
     loop declaration in providers.machine_decls { decls.push(declaration) }
     loop declaration in machine.decls { decls.push(declaration) }
     loop declaration in providers.core_decls { decls.push(declaration) }
     loop declaration in meta.decls { decls.push(declaration) }
-    module_source("{providers_text}\n\n{machine_text}\n\n{meta_source.trim_end()}\n", decls)
+    append_effect_rows(^all_machine, providers.core_rows, PROVIDERS_PATH)
+    append_effect_rows(^all_machine, meta.rows, "Core/Compiler/Meta.jet")
+    canonical: module_source("{providers_text}\n\n{machine_text}\n\n{meta_source.trim_end()}\n", decls)
+    EffectScan{machine_roots: roots, service_roots: services, bundles: ^^machine.bundles, rows: ^^all_machine, canonical: canonical}
+}
+
+priv append_effect_rows: fn(rows: ^[common.VocabularyRow], more: [common.VocabularyRow], path: String) {
+    ^seen: [String:Bool]{}
+    loop row in rows { seen[row.name] = true }
+    loop row in more {
+        if seen.has_key(row.name) { build_time.time_refused("{path}: duplicate effect {row.name}") }
+        seen[row.name] = true
+        rows.push(row.copy())
+    }
 }
 
 // The effect module of one source written as Compiler/Prelude/Effects.jet
@@ -222,8 +254,11 @@ vocabulary_module: fn(source: String) -> EffectModuleSource {
 
 module_source: fn(source: String, decls: [common.EffectEntry]) -> EffectModuleSource {
     ^line_starts: [Int]{0}
-    loop (index, byte) in source.bytes() {
-        if byte == (U8{10}) { line_starts.push(index + 1) }
+    size: source.count_bytes()
+    ^offset: 0
+    loop line in source.split("\n") {
+        offset += line.count_bytes() + 1
+        if offset <= size { line_starts.push(offset) }
     }
     EffectModuleSource{source: source.copy(), line_starts: line_starts, decls: decls.copy()}
 }
@@ -234,46 +269,14 @@ vocabulary_machine_rows: fn(providers_source: String, machine_source: String) ->
     providers: providers_scan(providers_source, PROVIDERS_PATH, 0)
     prelude: source_scan_with_seed(machine_source, common.MACHINE_PATH, None, 0, providers.machine_rows)
     ^rows: ^^providers.machine_rows
-    loop row in prelude.rows {
-        if row_at(rows, row.name) >= 0 {
-            build_time.time_refused("{common.MACHINE_PATH}: duplicate effect {row.name}")
-        }
-        rows.push(row)
-    }
+    append_effect_rows(^rows, prelude.rows, common.MACHINE_PATH)
     rows
 }
 
 // The rows of the three sources, in order: machine service traits, non-service
 // machine effects, Core service traits, and Meta effects.
 vocabulary_rows: fn(providers_source: String, machine_source: String, meta_source: String) -> [common.VocabularyRow] {
-    providers: providers_scan(providers_source, PROVIDERS_PATH, 0)
-    prelude: source_scan_with_seed(machine_source, common.MACHINE_PATH, None, 0, providers.machine_rows)
-    ^machine: ^^providers.machine_rows
-    loop row in prelude.rows {
-        if row_at(machine, row.name) >= 0 {
-            build_time.time_refused("{common.MACHINE_PATH}: duplicate effect {row.name}")
-        }
-        machine.push(row)
-    }
-    effect_vocabulary_verify_core_kernels(providers.core_rows, machine, PROVIDERS_PATH)
-    ^meta_rows: source_rows(meta_source, "Core/Compiler/Meta.jet", Val(machine))
-    ^rows: machine
-    loop row in providers.core_rows {
-        if row_at(rows, row.name) >= 0 {
-            build_time.time_refused("{PROVIDERS_PATH}: duplicate effect {row.name}")
-        }
-        rows.push(row)
-    }
-    loop meta_rows.len() > 0 {
-        row: meta_rows.remove(0, .Slot) ?? break
-        loop seen in rows {
-            if seen.name == row.name {
-                build_time.time_refused("Core/Compiler/Meta.jet: duplicate effect {row.name}")
-            }
-        }
-        rows.push(row)
-    }
-    rows
+    effect_scan(providers_source, machine_source, meta_source).rows
 }
 
 // The cases of `<type_name>: enum { … }` in `text`: the words of a one-line
@@ -449,18 +452,19 @@ priv effect_vocabulary_is_core_kernel_entry: fn(root_name: String, entry: String
 // Time, Rand, Env, Exec) from Core service roots (DB, Log, Secret) and
 // attaching each Core service's machine-effect kernel.
 providers_scan: fn(source: String, path: String, base: Int) -> ProvidersScan {
-    lines: source.split("\n").to_list()
     ^groups: [EffectVocabularyProviderGroup]{}
     ^pending_fx: [String]?{None}
     ^pending_effect: String?{None}
     ^offset: base
-    loop index in 0..<lines.len() {
-        raw: lines[index]
-        start: offset + raw.bytes().len() - raw.trim_start().bytes().len()
-        offset += raw.bytes().len() + 1
-        line: if textparse.find(raw, syntax_registry.COMMENT_PREFIX) == .Val(comment) { common.byte_text(raw.bytes(), 0, comment).trim() } else { raw.trim() }
+    ^line_number: 0
+    loop raw in source.split("\n") {
+        line_number += 1
+        line_base: offset
+        offset += raw.count_bytes() + 1
+        // Without pending metadata only a top-level attribute can matter.
+        if pending_fx == None && pending_effect == None && (raw.starts_with(" ") || raw.starts_with("\t") || !raw.contains("#")) { skip }
+        line: if raw.contains(syntax_registry.COMMENT_PREFIX) { raw.partition(syntax_registry.COMMENT_PREFIX).head.trim() } else { raw.trim() }
         if line == "" { skip }
-        place: "{path}:{index + 1}"
         if !raw.starts_with(" ") && !raw.starts_with("\t") && line.starts_with("#FX(") && line.ends_with(")") {
             pending_fx = Val(effect_vocabulary_fx_entries(line))
             skip
@@ -472,7 +476,9 @@ providers_scan: fn(source: String, path: String, base: Int) -> ProvidersScan {
         if !raw.starts_with(" ") && !raw.starts_with("\t") && pending_effect == .Val(effect_args) {
             fields: vocabulary_words(line)
             if fields.len() >= 3 && fields[0].ends_with(":") && fields[1] == "trait" && (fields[2] == "{{" || fields[2] == "{{}}") {
+                place: "{path}:{line_number}"
                 trait_name: fields[0].removesuffix(":")
+                start: line_base + raw.count_bytes() - raw.trim_start().count_bytes()
                 trait_span: common.Span{start: start, end: start + trait_name.bytes().len()}
                 ^parent_name: ""
                 ^leaf_name: ""
@@ -589,7 +595,6 @@ source_scan: fn(source: String, path: String, machine: [common.VocabularyRow]?, 
 source_scan_with_seed: fn(source: String, path: String, machine: [common.VocabularyRow]?, base: Int, seed_rows: [common.VocabularyRow]) -> VocabularyScan {
     ^rows: [common.VocabularyRow]{}
     ^decls: [common.EffectEntry]{}
-    lines: source.split("\n").to_list()
     ^type_name_value: ""
     ^type_span: common.Span{start: 0, end: 0}
     ^family: false
@@ -623,15 +628,16 @@ source_scan_with_seed: fn(source: String, path: String, machine: [common.Vocabul
     parent_head: "parent: "
     members_head: "members: "
     ^offset: base
-    loop index in 0..<lines.len() {
-        raw: lines[index]
+    ^line_number: 0
+    loop raw in source.split("\n") {
+        line_number += 1
+        line_base: offset
+        offset += raw.count_bytes() + 1
         // The byte where the line's first word starts.
-        start: offset + raw.bytes().len() - raw.trim_start().bytes().len()
-        offset += raw.bytes().len() + 1
-        line: if textparse.find(raw, syntax_registry.COMMENT_PREFIX) == .Val(comment) { common.byte_text(raw.bytes(), 0, comment).trim() } else { raw.trim() }
+        start: line_base + raw.count_bytes() - raw.trim_start().count_bytes()
+        line: if raw.contains(syntax_registry.COMMENT_PREFIX) { raw.partition(syntax_registry.COMMENT_PREFIX).head.trim() } else { raw.trim() }
         if line == "" { skip }
-        fields: vocabulary_words(line)
-        place: "{path}:{index + 1}"
+        place: "{path}:{line_number}"
         if type_name_value == "" {
             if machine == .Val(known) {
                 if line == "#FX()" && !listed {
@@ -648,6 +654,7 @@ source_scan_with_seed: fn(source: String, path: String, machine: [common.Vocabul
                     build_time.time_refused("{place}: expected the `#FX()` or `#FX(…)` line above a Core effect")
                 }
             }
+            fields: vocabulary_words(line)
             if fields.len() != 3 || !fields[0].ends_with(":") || (fields[1] != "struct" && fields[1] != "enum") || fields[2] != "{{" {
                 build_time.time_refused("{place}: expected `Name: struct {{` or `Name: enum {{`")
             }
@@ -849,7 +856,7 @@ source_scan_with_seed: fn(source: String, path: String, machine: [common.Vocabul
             }
             else -> {}
         }
-        if !family || fields.len() != 1 || impl_seen {
+        if !family || vocabulary_words(line).len() != 1 || impl_seen {
             build_time.time_refused("{place}: expected an effect family case name, `impl Effect` or `}}`")
         }
         // A case ends at its comma.
@@ -1090,7 +1097,7 @@ root_ancestors: fn(name: String) -> [String] {
 }
 
 // Every declared root and leaf, in source order.
-VOCABULARY_ROWS: #run vocabulary_rows(embed_file("toolchain:Core/Effects/Providers.jet"), embed_file("toolchain:Compiler/Prelude/Effects.jet"), embed_file("toolchain:Core/Compiler/Meta.jet"))!
+VOCABULARY_ROWS: #run EFFECT_SCAN.rows
 
 // The declared roots, in source order.
 ROOTS: #run vocabulary_names(VOCABULARY_ROWS, false)

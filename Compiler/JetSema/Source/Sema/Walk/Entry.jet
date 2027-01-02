@@ -15,6 +15,8 @@ CoreWorker: struct {
     program: shared5.Program,
     body: shared5.Body,
     marks: CoreMarks,
+    open_index: shared5.OpenIndex{shared5.OpenIndex{}},
+    always_scratch: AlwaysScratch{AlwaysScratch{}},
     kept: CorePart{CorePart{}},
     kept_trees: [Int:Int]{[Int:Int]{}},
     program_ready: Bool{false},
@@ -88,13 +90,17 @@ core_mark: fn(column: ^[U8], row: Int) {
 }
 
 core_marks_join: fn(into: ^CoreMarks, part: CoreMarks) {
+    core_marks_merge_counts(^into, part)
+    loop call in part.always { into.always.push(call.copy()) }
+    loop candidate in part.candidates { into.candidates.push(candidate.copy()) }
+    loop rep in part.reports { into.reports.push(rep.copy()) }
+}
+
+priv core_marks_merge_counts: fn(into: ^CoreMarks, part: CoreMarks) {
     loop (at, seen) in part.field { if seen != U8{0} { core_mark(^into.field, at) } }
     loop (at, seen) in part.variant { if seen != U8{0} { core_mark(^into.variant, at) } }
     loop (at, seen) in part.ty { if seen != U8{0} { core_mark(^into.ty, at) } }
-    loop call in part.always { into.always.push(call.copy()) }
-    loop candidate in part.candidates { into.candidates.push(candidate.copy()) }
     loop (why, count) in part.bodies { into.bodies[why] = (into.bodies.get(why) ?? 0) + count }
-    loop rep in part.reports { into.reports.push(rep.copy()) }
     loop (why, count) in part.bytes { into.bytes[why] = (into.bytes.get(why) ?? 0) + count }
     loop (why, tb) in part.top_bytes {
         if tb > (into.top_bytes.get(why) ?? -1) {
@@ -104,11 +110,8 @@ core_marks_join: fn(into: ^CoreMarks, part: CoreMarks) {
     }
 }
 
-// Joins one finished worker's marks and moves its kept bodies and type table
-// into `into.parts` without copying the program table.
-core_worker_finish: fn(into: ^CoreMarks, worker: ^^CoreWorker) {
+priv core_worker_prepare: fn(worker: ^^CoreWorker, garbage: ^[CoreWorkerGarbage]) -> CoreMarks {
     ^owned: ^^worker
-    core_marks_join(^into, owned.marks)
     ^stripped: shared5.program_empty()
     if owned.kept.bodies.len() > 0 && owned.program_ready {
         owned.kept.bodies.sort_by(fn(x: CoreKeptBody, y: CoreKeptBody) {
@@ -116,12 +119,12 @@ core_worker_finish: fn(into: ^CoreMarks, worker: ^^CoreWorker) {
         })
         stripped = shared5.program_strip_for_kept(^owned.program)
         owned.kept.program.push(^^owned.program)
-        into.parts.push(^^owned.kept)
+        owned.marks.parts.push(^^owned.kept)
     } else if owned.program_ready {
         stripped = ^^owned.program
     }
     if owned.program_ready || owned.mc_size.len() > 0 {
-        release_worker_garbage_aside(CoreWorkerGarbage{
+        garbage.push(CoreWorkerGarbage{
             program: ^^stripped,
             body: ^^owned.body,
             mc_size: ^^owned.mc_size,
@@ -130,6 +133,34 @@ core_worker_finish: fn(into: ^CoreMarks, worker: ^^CoreWorker) {
             mc_inline: ^^owned.mc_inline,
         })
     }
+    ^^owned.marks
+}
+
+priv core_worker_publish: fn(into: ^CoreMarks, ready: ^CoreMarks) {
+    core_marks_merge_counts(^into, ready)
+    foundation.compiler_transfer_rows<CoreAlways>(^into.always, ^ready.always)
+    foundation.compiler_transfer_rows<CoreCandidate>(^into.candidates, ^ready.candidates)
+    foundation.compiler_transfer_rows<foundation.Diagnostic>(^into.reports, ^ready.reports)
+    foundation.compiler_transfer_rows<CorePart>(^into.parts, ^ready.parts)
+}
+
+priv core_worker_publish_shared: fn(cell: Shared<CoreMarks>, ready: ^CoreMarks) {
+    ^marks: cell.guard_edit()
+    core_worker_publish(^marks.value, ^ready)
+}
+
+core_worker_finish_shared: fn(cell: Shared<CoreMarks>, worker: ^^CoreWorker) {
+    ^garbage: [CoreWorkerGarbage]{}
+    ^ready: core_worker_prepare(^^worker, ^garbage)
+    core_worker_publish_shared(cell, ^ready)
+    loop item in ^^garbage { release_worker_garbage_aside(^^item) }
+}
+
+core_worker_finish: fn(into: ^CoreMarks, worker: ^^CoreWorker) {
+    ^garbage: [CoreWorkerGarbage]{}
+    ^ready: core_worker_prepare(^^worker, ^garbage)
+    core_worker_publish(^into, ^ready)
+    loop item in ^^garbage { release_worker_garbage_aside(^^item) }
 }
 
 // Every declared type a type is made of. A type a worker made itself has a
@@ -412,10 +443,22 @@ core_filled: fn(body: shared5.Body, node: Int) -> Bool {
     false
 }
 
+// Reused only within a worker. No row number survives the next body.
+AlwaysScratch: struct {
+    maybe: [Bool]{[Bool]{}},
+    state: [Int]{[Int]{}},
+    frames: [CoreFrame]{[CoreFrame]{}},
+    out: CoreWays{CoreWays{}},
+}
+
 // The rows of the calls the body makes on every way out of it, by return, by
 // an error passed on, by a stop or off its end, each function once at its first
 // call (Recursion.jet's must-calls), read off the ways the core filed.
-core_always: fn(body: shared5.Body, program: shared5.Program, tables: foundation.ASTTables) -> [Int] {
+core_always: fn(body: shared5.Body, program: shared5.Program, tables: foundation.ASTTables, scratch: ^AlwaysScratch) {
+    scratch.out.calls.clear()
+    scratch.out.any = false
+    scratch.state.clear()
+    scratch.frames.clear()
     ^calls: false
     loop (at, kind) in body.node_kind {
         if kind == shared5.NODE_CALL && shared5.calls_function(body, at) {
@@ -423,13 +466,10 @@ core_always: fn(body: shared5.Body, program: shared5.Program, tables: foundation
             break
         }
     }
-    if !calls { return [Int]{} }
-    maybe: core_maybe_rows(body, program, tables)
-    ^out: CoreWays{}
-    ^state: [Int]{}
+    if !calls { return }
+    core_maybe_rows(body, program, tables, ^scratch.maybe)
     ^ended: false
     ^here: U32{1}
-    ^frames: [CoreFrame]{}
     ^row: 0
     loop step in 0..<body.own_op.len() + 1 {
         last: step == body.own_op.len()
@@ -441,66 +481,66 @@ core_always: fn(body: shared5.Body, program: shared5.Program, tables: foundation
             row += 1
             if ended { skip }
             kind: body.node_kind[at]
-            if kind == shared5.NODE_CALL && shared5.calls_function(body, at) && !maybe[at] && !core_called(body, state, body.node_b[at]) { state.push(at) }
+            if kind == shared5.NODE_CALL && shared5.calls_function(body, at) && (at >= scratch.maybe.len() || !scratch.maybe[at]) && !core_called(body, scratch.state, body.node_b[at]) { scratch.state.push(at) }
             if core_may_leave(body, tables, at) {
-                core_way(body, ^out, state)
-                if out.calls.len() == 0 { return [Int]{} }
+                core_way(body, ^scratch.out, scratch.state)
+                if scratch.out.calls.len() == 0 { return }
             }
         }
         if last { break }
         b: body.own_b[step]
         c: body.own_c[step]
-        top: frames.len() - 1
+        top: scratch.frames.len() - 1
         if {
             op == shared5.OWN_FORK -> {
                 closes: c != here
-                frames.push(CoreFrame{kind: U8{body.own_op[step] >> 8}, base: state.copy(), ways: CoreWays{}, dead: ended, inside: false, closes: closes, block: here})
+                scratch.frames.push(CoreFrame{kind: U8{body.own_op[step] >> 8}, base: scratch.state.copy(), ways: CoreWays{}, dead: ended, inside: false, closes: closes, block: here})
             }
             op == shared5.OWN_ENTER -> {
-                if top < 0 || frames[top].inside {
-                    frames.push(CoreFrame{kind: shared5.FRAME_CLOSED, base: state.copy(), ways: CoreWays{}, dead: ended, inside: true, closes: true, block: here})
+                if top < 0 || scratch.frames[top].inside {
+                    scratch.frames.push(CoreFrame{kind: shared5.FRAME_CLOSED, base: scratch.state.copy(), ways: CoreWays{}, dead: ended, inside: true, closes: true, block: here})
                 } else {
-                    frames[top].inside = true
+                    scratch.frames[top].inside = true
                     // What a condition called stays so on every way after it.
-                    frames[top].base = state.copy()
+                    scratch.frames[top].base = scratch.state.copy()
                     here = b
                 }
             }
             op == shared5.OWN_EXIT -> {
-                if !ended && frames[top].kind == shared5.FRAME_FORK { core_way(body, ^frames[top].ways, state) }
-                state = frames[top].base.copy()
-                ended = frames[top].dead
-                here = frames[top].block
-                frames[top].inside = false
-                if frames[top].kind == shared5.FRAME_CLOSED { ^_: frames.pop() }
+                if !ended && scratch.frames[top].kind == shared5.FRAME_FORK { core_way(body, ^scratch.frames[top].ways, scratch.state) }
+                scratch.state.clear()
+                loop call in scratch.frames[top].base { scratch.state.push(call) }
+                ended = scratch.frames[top].dead
+                here = scratch.frames[top].block
+                scratch.frames[top].inside = false
+                if scratch.frames[top].kind == shared5.FRAME_CLOSED { ^_: scratch.frames.pop() }
             }
             op == shared5.OWN_JOIN -> {
-                if b != U32{1} && !frames[top].dead { core_way(body, ^frames[top].ways, state) }
+                if b != U32{1} && !scratch.frames[top].dead { core_way(body, ^scratch.frames[top].ways, scratch.state) }
                 // Code that may not run at all calls nothing for sure.
-                if frames[top].closes { ended = frames[top].dead } else {
-                    ended = !frames[top].ways.any
-                    if !ended { state = frames[top].ways.calls.copy() }
+                if scratch.frames[top].closes { ended = scratch.frames[top].dead } else {
+                    ended = !scratch.frames[top].ways.any
+                    if !ended { swap(^scratch.state, ^scratch.frames[top].ways.calls) }
                 }
-                here = frames[top].block
-                ^_: frames.pop()
+                here = scratch.frames[top].block
+                ^_: scratch.frames.pop()
             }
             else -> {
                 if !ended && c == U32{0} {
                     ^at: top
-                    loop at >= 0 && frames[at].kind != shared5.FRAME_LOOP && frames[at].kind != shared5.FRAME_FOREVER { at -= 1 }
-                    if at >= 0 { core_way(body, ^frames[at].ways, state) }
+                    loop at >= 0 && scratch.frames[at].kind != shared5.FRAME_LOOP && scratch.frames[at].kind != shared5.FRAME_FOREVER { at -= 1 }
+                    if at >= 0 { core_way(body, ^scratch.frames[at].ways, scratch.state) }
                 }
                 if !ended && c == U32{2} {
-                    core_way(body, ^out, state)
-                    if out.calls.len() == 0 { return [Int]{} }
+                    core_way(body, ^scratch.out, scratch.state)
+                    if scratch.out.calls.len() == 0 { return }
                 }
                 // `value ?? return` goes on when there is a value.
                 if b == here { ended = true }
             }
         }
     }
-    if !ended { core_way(body, ^out, state) }
-    out.calls
+    if !ended { core_way(body, ^scratch.out, scratch.state) }
 }
 
 // The calls every way that reached a place made; `any`: one did.
@@ -529,14 +569,22 @@ core_called: fn(body: shared5.Body, calls: [Int], function: U32) -> Bool {
 core_way: fn(body: shared5.Body, ways: ^CoreWays, state: [Int]) {
     if !ways.any {
         ways.any = true
-        ways.calls = state.copy()
+        loop at in state { ways.calls.push(at) }
         return
     }
-    ^kept: [Int]{}
-    loop at in ways.calls {
-        loop other in state { if body.node_b[other] == body.node_b[at] { kept.push(if other < at { other } else { at }) } }
+    // State contains at most one call per function. Compact the
+    // intersection in place, keeping the earliest call on either path.
+    ^kept: 0
+    loop i in 0..<ways.calls.len() {
+        at: ways.calls[i]
+        loop other in state {
+            if body.node_b[other] != body.node_b[at] { skip }
+            ways.calls[kept] = if other < at { other } else { at }
+            kept += 1
+            break
+        }
     }
-    ways.calls = ^^kept
+    loop ways.calls.len() > kept { ^_: ways.calls.pop() }
 }
 
 // Whether row `at` may leave the function though it makes a value: an error
@@ -553,17 +601,24 @@ core_may_leave: fn(body: shared5.Body, tables: foundation.ASTTables, at: Int) ->
 
 // The rows that run only sometimes and stand between no ways of their own:
 // the right side of `&&` and `||`, the value after `??`, an arm's test.
-core_maybe_rows: fn(body: shared5.Body, program: shared5.Program, tables: foundation.ASTTables) -> [Bool] {
-    ^maybe: [loop _ in 0..<body.node_kind.len() { false }]
+core_maybe_rows: fn(body: shared5.Body, program: shared5.Program, tables: foundation.ASTTables, maybe: ^[Bool]) {
+    // Unmaterialized suffix is false. Straight-line bodies need no writes.
+    maybe.clear()
     loop at in 0..<body.node_kind.len() {
         kind: body.node_kind[at]
         lazy: kind == shared5.NODE_BINARY + U8{20} || kind == shared5.NODE_BINARY + U8{21} || (kind == shared5.NODE_FALLBACK && (body.node_b[at] != U32{0} || core_may_leave(body, tables, at)))
-        if lazy { loop row in Int{body.node_a[at]} + 1..<at { maybe[row] = true } }
+        if lazy {
+            loop maybe.len() < at { maybe.push(false) }
+            loop row in Int{body.node_a[at]} + 1..<at { maybe[row] = true }
+        }
     }
     loop at in 0..<body.stmt_kind.len() {
-        if body.stmt_kind[at] == shared5.STMT_GUARD { loop row in shared5.row_first(body, program, Int{body.stmt_value[at]})..<Int{body.stmt_value[at]} + 1 { maybe[row] = true } }
+        if body.stmt_kind[at] == shared5.STMT_GUARD {
+            last: Int{body.stmt_value[at]}
+            loop maybe.len() <= last { maybe.push(false) }
+            loop row in shared5.row_first(body, program, last)..<last + 1 { maybe[row] = true }
+        }
     }
-    maybe
 }
 
 core_map_index: fn(body: shared5.Body, program: shared5.Program) -> Bool {
@@ -586,52 +641,110 @@ priv core_add_direct_effect: fn(effects: ^foundation.TEffectFacts, name: String,
     }
 }
 
-priv core_body_has_node_kind_at: fn(body: shared5.Body, kind: U8, expr_id: U32) -> Bool {
-    loop i in 0..<body.node_kind.len() {
-        if body.node_kind[i] == kind && body.node_expr[i] == expr_id { return true }
+// One syntax expression can produce several walk nodes. Keep the first
+// call, channel and text row in walk order, and union all copy/default facts.
+priv OpenEvidence: struct {
+    called: Int{-1},
+    channel: Int{-1},
+    text_row: Int{-1},
+    explicit_copy: Bool{false},
+    implicit_copy: Bool{false},
+    task: Bool{false},
+    default_value: Bool{false},
+    default_call: Bool{false},
+}
+
+// Build only after repeated probes. Reverse insertion preserves source
+// order within each bucket; expression ids are checked even on collisions.
+priv core_open_index: fn(body: shared5.Body, index: ^shared5.OpenIndex) {
+    index.heads.clear()
+    index.links.clear()
+    count: body.node_kind.len()
+    buckets: count /% 4 + 1
+    index.heads.try_reserve(buckets) !! ()
+    loop _ in 0..<buckets { index.heads.push(-1) }
+    index.links.try_reserve(count) !! ()
+    ^i: count
+    loop i > 0 {
+        i -= 1
+        slot: Int{body.node_expr[i]} % buckets
+        index.links.push(index.heads[slot])
+        index.heads[slot] = i
     }
-    false
+}
+
+priv core_open_evidence: fn(body: shared5.Body, expr: U32, index: shared5.OpenIndex, indexed: Bool) -> OpenEvidence {
+    ^evidence: OpenEvidence{}
+    count: body.node_kind.len()
+    ^row: if indexed { index.heads[Int{expr} % index.heads.len()] } else { 0 }
+    loop row >= 0 && row < count {
+        i: row
+        row = if indexed { index.links[count - 1 - i] } else { i + 1 }
+        if body.node_expr[i] != expr { skip }
+        kind: body.node_kind[i]
+        b: body.node_b[i]
+        if kind == shared5.NODE_CALLED && evidence.called < 0 { evidence.called = Int{b} }
+        if kind == shared5.NODE_CHANNEL && evidence.channel < 0 { evidence.channel = Int{b} }
+        if kind == shared5.NODE_TEXT && evidence.text_row < 0 { evidence.text_row = i }
+        if kind == shared5.NODE_COPY { evidence.explicit_copy = true }
+        if kind == shared5.NODE_TASK { evidence.task = true }
+        if kind == shared5.NODE_DEFAULT && b == U32{0} { evidence.default_value = true }
+        if kind == shared5.NODE_DEFAULT && b == U32{1} { evidence.default_call = true }
+        if (i < body.node_taken.len() && body.node_taken[i] == U8{2}) || (kind == shared5.NODE_FALLBACK && b == U32{0}) || (kind == shared5.NODE_COPY && b == U32{4}) {
+            evidence.implicit_copy = true
+        }
+    }
+    evidence
+}
+
+#Test("open effect lookup preserves duplicate rows, collisions and first call order") {
+    ^body: shared5.body_new()
+    ^index: shared5.OpenIndex{}
+    loop i in 0..<8 {
+        kind: if i == 2 { shared5.NODE_COPY } else { shared5.NODE_CALLED }
+        expr: if i == 0 { U32{4} } else { U32{1} }
+        ^_: shared5.node_add(^body, kind, shared5.TYPE_UNIT, U32{0}, U32{i}, expr)
+        body.node_taken.push(if i == 5 { U8{2} } else { U8{0} })
+    }
+    core_open_index(body, ^index)
+    direct: core_open_evidence(body, U32{1}, index, false)
+    assert_eq(direct.called, 1)
+    assert_eq(direct.explicit_copy, true)
+    assert_eq(direct.implicit_copy, true)
+    assert_eq(core_open_evidence(body, U32{1}, index, true), direct)
+    assert_eq(core_open_evidence(body, U32{7}, index, true), OpenEvidence{})
+    shared5.body_reset(^body, 0)
+    core_open_index(body, ^index)
+    assert_eq(core_open_evidence(body, U32{1}, index, true), OpenEvidence{})
 }
 
 // A direct parameter call carries its written bound. Unbounded callbacks
 // need the full pass-through solver, as do scoped and library effects.
-priv core_parameter_call: fn(body: shared5.Body, func: foundation.Func, params: Int, expr: U32, span: foundation.Span, owner_key: String, effects: ^foundation.TEffectFacts, calls: ^[CallSiteFact]) -> Bool {
-    if params != func.params.len() { return false }
-    loop i in 0..<body.node_kind.len() {
-        if body.node_kind[i] != shared5.NODE_CALLED || body.node_expr[i] != expr { skip }
-        local: Int{body.node_b[i]}
-        if local >= params || local >= body.local_flags.len() || (body.local_flags[local] & shared5.LOCAL_CHANGEABLE) != U8{0} { return false }
-        if func.params[local].convention != .Read { return false }
-        if func.params[local].ty == .Fn(_, _, .Val(bound), _, _, _) {
-            loop entry in bound {
-                if entry.name == "!Panic" { skip }
-                if entry.name.contains("(") || effect_parse_name(entry.name) == None { return false }
-            }
-            loop entry in bound {
-                if entry.name != "!Panic" { core_add_direct_effect(^effects, entry.name, span) }
-            }
-            if !ownership_effects_deny_panic(Val(bound.copy())) && !effects.call_edges.contains("__jet_panic__") {
-                effects.call_edges.push("__jet_panic__")
-            }
-            calls.push(CallSiteFact{span: span, caller_key: owner_key.copy(), callee: None, facts: CallSiteFacts{effect_bound: Val(bound.copy())}, discarded: false})
-            return true
+priv core_parameter_call: fn(body: shared5.Body, func: foundation.Func, params: Int, local: Int, span: foundation.Span, owner_key: String, effects: ^foundation.TEffectFacts, calls: ^[CallSiteFact]) -> Bool {
+    if local < 0 || params != func.params.len() { return false }
+    if local >= params || local >= body.local_flags.len() || (body.local_flags[local] & shared5.LOCAL_CHANGEABLE) != U8{0} { return false }
+    if func.params[local].convention != .Read { return false }
+    if func.params[local].ty == .Fn(_, _, .Val(bound), _, _, _) {
+        loop entry in bound {
+            if entry.name == "!Panic" { skip }
+            if entry.name.contains("(") || effect_parse_name(entry.name) == None { return false }
         }
-        return false
+        loop entry in bound {
+            if entry.name != "!Panic" { core_add_direct_effect(^effects, entry.name, span) }
+        }
+        if !ownership_effects_deny_panic(Val(bound.copy())) && !effects.call_edges.contains("__jet_panic__") {
+            effects.call_edges.push("__jet_panic__")
+        }
+        calls.push(CallSiteFact{span: span, caller_key: owner_key.copy(), callee: None, facts: CallSiteFacts{effect_bound: Val(bound.copy())}, discarded: false})
+        return true
     }
     false
 }
 
-// True only when `expr_id` is a `NODE_CALLED` invoking an immutable local variable
+// True only when the first `NODE_CALLED` invokes an immutable local variable
 // initialized directly from a `NODE_FN` in this body (matches `effect_local_lambda_call`
 // in `Effects/Checks.jet`, which adds zero direct effects beyond the lambda's own facts).
-priv core_body_local_lambda_call_at: fn(body: shared5.Body, params: Int, expr_id: U32) -> Bool {
-    ^loc: -1
-    loop i in 0..<body.node_kind.len() {
-        if body.node_kind[i] == shared5.NODE_CALLED && body.node_expr[i] == expr_id {
-            loc = Int{body.node_b[i]}
-            break
-        }
-    }
+priv core_body_local_lambda_call_at: fn(body: shared5.Body, params: Int, loc: Int) -> Bool {
     if loc < params || loc >= body.local_flags.len() { return false }
     if (body.local_flags[loc] & shared5.LOCAL_CHANGEABLE) != U8{0} { return false }
     loop s in 0..<body.stmt_kind.len() {
@@ -662,39 +775,6 @@ priv core_body_has_effect_suppress_marker: fn(body: shared5.Body, tables: founda
         }
     }
     false
-}
-
-priv core_body_has_default_at: fn(body: shared5.Body, expr_id: U32, want_b: U32) -> Bool {
-    loop i in 0..<body.node_kind.len() {
-        if body.node_kind[i] == shared5.NODE_DEFAULT && body.node_expr[i] == expr_id && body.node_b[i] == want_b { return true }
-    }
-    false
-}
-
-// Returns `node_b` of a `NODE_CHANNEL` at `expr_id` (0 = unbounded, >0 = bounded
-// capacity which panics on `cap < 1`), or -1 if no `NODE_CHANNEL` exists there.
-priv core_body_channel_node_at: fn(body: shared5.Body, expr_id: U32) -> Int {
-    loop i in 0..<body.node_kind.len() {
-        if body.node_kind[i] == shared5.NODE_CHANNEL && body.node_expr[i] == expr_id { return Int{body.node_b[i]} }
-    }
-    -1
-}
-
-// True when `expr_id` has an implicit or explicit value copy (`Own.jet`, `Views.jet`,
-// `Options.jet`, `Methods.jet`, `Collections.jet`) which adds zero direct effects in full sema.
-priv core_body_has_implicit_copy_at: fn(body: shared5.Body, expr_id: U32) -> Bool {
-    loop i in 0..<body.node_kind.len() {
-        if body.node_expr[i] != expr_id { skip }
-        if body.node_taken[i] == U8{2} { return true }
-        k: body.node_kind[i]
-        if (k == shared5.NODE_FALLBACK && body.node_b[i] == U32{0}) || (k == shared5.NODE_COPY && body.node_b[i] == U32{4}) { return true }
-    }
-    false
-}
-
-// True when `expr_id` has a `NODE_CALLED` that is NOT a provable local lambda call.
-priv core_body_has_non_local_lambda_called_at: fn(body: shared5.Body, params: Int, expr_id: U32) -> Bool {
-    core_body_has_node_kind_at(body, shared5.NODE_CALLED, expr_id) && !core_body_local_lambda_call_at(body, params, expr_id)
 }
 
 // Records any user `display`/`debug` call edges reachable when formatting `ty`
@@ -775,15 +855,8 @@ priv core_collect_type_display_calls: fn(program: shared5.Program, facts: CoreFa
     false
 }
 
-priv core_collect_text_display_calls: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, owner_key: String, expr_id: U32, calls: ^[CallSiteFact], text_done: ^[U32:Bool]) -> Bool {
+priv core_collect_text_display_calls: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, owner_key: String, expr_id: U32, text_row: Int, calls: ^[CallSiteFact], text_done: ^[U32:Bool]) -> Bool {
     if text_done.get(expr_id) != None { return true }
-    ^text_row: -1
-    loop i in 0..<body.node_kind.len() {
-        if body.node_kind[i] == shared5.NODE_TEXT && body.node_expr[i] == expr_id {
-            text_row = i
-            break
-        }
-    }
     if text_row < 0 { return false }
     display_id: if names_mod.name_find(facts.names, "display") == .Val(dn) { dn.id } else { U32{0} }
     debug_id: if names_mod.name_find(facts.names, "debug") == .Val(dbn) { dbn.id } else { U32{0} }
@@ -871,6 +944,7 @@ core_finish_stand_in: fn(worker: ^[CoreWorker], program: ProgramTables, environm
     ^skip_open_at: -1
     ^open_row_at: -1
     ^text_done: [U32:Bool]{}
+    ^probes: 0
     params_count: if row >= 0 && row + 1 < worker[0].program.func_start.len() { Int{worker[0].program.func_start[row + 1] - worker[0].program.func_start[row]} } else { 0 }
     loop at in 0..<worker[0].body.fact_kind.len() {
         if at < answered { skip }
@@ -950,64 +1024,70 @@ core_finish_stand_in: fn(worker: ^[CoreWorker], program: ProgramTables, environm
                     // Full sema (`Effects/Checks.jet:13858`) only adds `__jet_panic__` for `.Slice`, never `Mem`.
                     if !effects.call_edges.contains("__jet_panic__") { effects.call_edges.push("__jet_panic__") }
                     handled_open = true
-                } else if etag == .Str {
-                    if core_body_has_node_kind_at(worker[0].body, shared5.NODE_TEXT, node.id) {
-                        handled_open = core_collect_text_display_calls(worker[0].body, worker[0].program, program.core[0], tables, owner_key, node.id, ^calls, ^text_done)
-                    } else if core_body_has_implicit_copy_at(worker[0].body, node.id) {
-                        handled_open = true
-                    }
-                } else if etag == .CallValue {
-                    // Only provable local lambda calls add zero extra effects (never set `effects.maximal = true`).
-                    if core_body_local_lambda_call_at(worker[0].body, params_count, node.id) {
-                        handled_open = true
-                    } else if !core_body_has_non_local_lambda_called_at(worker[0].body, params_count, node.id) && core_body_has_implicit_copy_at(worker[0].body, node.id) {
-                        handled_open = true
-                    }
-                } else if etag == .Call {
-                    if core_body_local_lambda_call_at(worker[0].body, params_count, node.id) || core_parameter_call(worker[0].body, func, params_count, node.id, foundation.ast_expr_span(tables, node), owner_key, ^effects, ^calls) {
-                        handled_open = true
-                    } else if core_body_has_node_kind_at(worker[0].body, shared5.NODE_TEXT, node.id) {
-                        // `print(...)` already emitted `FACT_EFFECT("IO")`; collect any user display/debug edges.
-                        handled_open = core_collect_text_display_calls(worker[0].body, worker[0].program, program.core[0], tables, owner_key, node.id, ^calls, ^text_done)
-                    } else {
-                        ch_cap: core_body_channel_node_at(worker[0].body, node.id)
-                        if ch_cap >= 0 {
-                            // `channel<T>(cap)` panics if `cap < 1`; unbounded `channel<T>()` is pure.
-                            if ch_cap > 0 && !effects.call_edges.contains("__jet_panic__") { effects.call_edges.push("__jet_panic__") }
-                            handled_open = true
-                        } else if !core_body_has_non_local_lambda_called_at(worker[0].body, params_count, node.id) && (core_body_has_default_at(worker[0].body, node.id, U32{1}) || core_body_has_implicit_copy_at(worker[0].body, node.id)) {
+                } else {
+                    probes += 1
+                    indexed: probes >= 3 && worker[0].body.node_kind.len() >= 64
+                    if probes == 3 && indexed { core_open_index(worker[0].body, ^worker[0].open_index) }
+                    evidence: core_open_evidence(worker[0].body, node.id, worker[0].open_index, indexed)
+                    if etag == .Str {
+                        if evidence.text_row >= 0 {
+                            handled_open = core_collect_text_display_calls(worker[0].body, worker[0].program, program.core[0], tables, owner_key, node.id, evidence.text_row, ^calls, ^text_done)
+                        } else if evidence.implicit_copy {
                             handled_open = true
                         }
-                    }
-                } else if etag == .MethodCall {
-                    mbase: Int{tables.expr_a[erow]}
-                    ^is_guard: false
-                    if mbase + 1 < tables.extra.len() {
-                        mname_id: tables.extra[mbase + 1]
-                        mname: if Int{mname_id} < program.core[0].names.texts.len() { program.core[0].names.texts[Int{mname_id}].copy() } else { "" }
-                        is_guard = mname == "guard_read" || mname == "guard_edit"
-                        if mname == "copy" && core_body_has_node_kind_at(worker[0].body, shared5.NODE_COPY, node.id) {
-                            // Full sema (`Effects/Checks.jet:13924`) adds zero direct effects for `.ExplicitCopy`.
+                    } else if etag == .CallValue {
+                        // Only provable local lambda calls add zero extra effects (never set `effects.maximal = true`).
+                        if core_body_local_lambda_call_at(worker[0].body, params_count, evidence.called) {
                             handled_open = true
-                        } else if mname_id == names_mod.NAME_TASK_SPAWN.id && core_body_has_node_kind_at(worker[0].body, shared5.NODE_TASK, node.id) {
-                            // Full sema (`TaskGroups.jet:1079`) treats `#Task` spawn as an intrinsic; the task body's own facts are already in `body.fact_kind`.
-                            handled_open = true
-                        } else if is_guard && unconstrained_fn && core_body_has_node_kind_at(worker[0].body, shared5.NODE_COPY, node.id) {
-                            // Full sema (`SharedAccess.jet:774`) emits `Time.Wait` for local-rooted `Shared<T>` guards.
-                            core_add_direct_effect(^effects, "Time.Wait", foundation.ast_expr_span(tables, node))
+                        } else if evidence.called < 0 && evidence.implicit_copy {
                             handled_open = true
                         }
-                    }
-                    if !handled_open && !is_guard && (core_body_has_default_at(worker[0].body, node.id, U32{1}) || core_body_has_implicit_copy_at(worker[0].body, node.id)) {
+                    } else if etag == .Call {
+                        if core_body_local_lambda_call_at(worker[0].body, params_count, evidence.called) || core_parameter_call(worker[0].body, func, params_count, evidence.called, foundation.ast_expr_span(tables, node), owner_key, ^effects, ^calls) {
+                            handled_open = true
+                        } else if evidence.text_row >= 0 {
+                            // `print(...)` already emitted `FACT_EFFECT("IO")`; collect any user display/debug edges.
+                            handled_open = core_collect_text_display_calls(worker[0].body, worker[0].program, program.core[0], tables, owner_key, node.id, evidence.text_row, ^calls, ^text_done)
+                        } else {
+                            ch_cap: evidence.channel
+                            if ch_cap >= 0 {
+                                // `channel<T>(cap)` panics if `cap < 1`; unbounded `channel<T>()` is pure.
+                                if ch_cap > 0 && !effects.call_edges.contains("__jet_panic__") { effects.call_edges.push("__jet_panic__") }
+                                handled_open = true
+                            } else if evidence.called < 0 && (evidence.default_call || evidence.implicit_copy) {
+                                handled_open = true
+                            }
+                        }
+                    } else if etag == .MethodCall {
+                        mbase: Int{tables.expr_a[erow]}
+                        ^is_guard: false
+                        if mbase + 1 < tables.extra.len() {
+                            mname_id: tables.extra[mbase + 1]
+                            mname: if Int{mname_id} < program.core[0].names.texts.len() { program.core[0].names.texts[Int{mname_id}].copy() } else { "" }
+                            is_guard = mname == "guard_read" || mname == "guard_edit"
+                            if mname == "copy" && evidence.explicit_copy {
+                                // Full sema (`Effects/Checks.jet:13924`) adds zero direct effects for `.ExplicitCopy`.
+                                handled_open = true
+                            } else if mname_id == names_mod.NAME_TASK_SPAWN.id && evidence.task {
+                                // Full sema (`TaskGroups.jet:1079`) treats `#Task` spawn as an intrinsic; the task body's own facts are already in `body.fact_kind`.
+                                handled_open = true
+                            } else if is_guard && unconstrained_fn && evidence.explicit_copy {
+                                // Full sema (`SharedAccess.jet:774`) emits `Time.Wait` for local-rooted `Shared<T>` guards.
+                                core_add_direct_effect(^effects, "Time.Wait", foundation.ast_expr_span(tables, node))
+                                handled_open = true
+                            }
+                        }
+                        if !handled_open && !is_guard && (evidence.default_call || evidence.implicit_copy) {
+                            handled_open = true
+                        }
+                    } else if etag == .StructLit || etag == .TypedLit {
+                        // `Keep.jet` already proved every `NODE_DEFAULT` (`b == 0`) is a pure constant.
+                        if evidence.default_value || evidence.implicit_copy {
+                            handled_open = true
+                        }
+                    } else if evidence.implicit_copy {
                         handled_open = true
                     }
-                } else if etag == .StructLit || etag == .TypedLit {
-                    // `Keep.jet` already proved every `NODE_DEFAULT` (`b == 0`) is a pure constant.
-                    if core_body_has_default_at(worker[0].body, node.id, U32{0}) || core_body_has_implicit_copy_at(worker[0].body, node.id) {
-                        handled_open = true
-                    }
-                } else if core_body_has_implicit_copy_at(worker[0].body, node.id) {
-                    handled_open = true
                 }
                 if !handled_open {
                     loop calls.len() > first_call { ^_: calls.pop() }
@@ -1029,7 +1109,8 @@ core_finish_stand_in: fn(worker: ^[CoreWorker], program: ProgramTables, environm
         span: foundation.ast_expr_span(tables, foundation.ExprNode{id: worker[0].body.node_expr[at]})
         references.push(NameReferenceFact{span: span, symbol: NameReferent{id: symbol, kind: types.SymbolKind.Constant, name: "", module_identity: environment.module_identity, owner: "", span: span}, kind: Val(types.SymbolKind.Constant)})
     }
-    loop at in core_always(worker[0].body, worker[0].program, tables) {
+    core_always(worker[0].body, worker[0].program, tables, ^worker[0].always_scratch)
+    loop at in worker[0].always_scratch.out.calls {
         callee: program.core[0].func_symbol[Int{worker[0].body.node_b[at]}]
         if types.symbol_is_none(callee) { skip }
         worker[0].marks.always.push(CoreAlways{caller: program.core[0].func_symbol[row], callee: callee, span: foundation.ast_expr_span(tables, foundation.ExprNode{id: worker[0].body.node_expr[at]})})

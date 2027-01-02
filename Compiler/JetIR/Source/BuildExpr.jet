@@ -9,6 +9,7 @@ use {
     err_layout: jet_backend.err_layout
 }
 use {
+    build_lazy
     checked_mod: jet_foundation.checked_mod
     comptime_mod: jet_foundation.comptime_mod
     constants
@@ -520,7 +521,11 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             }
             if binding.indirect >= 0 {
                 shared3.close_disarm(^b, owned)
-                shared3.emit2(^b.f, shared3.Op2.Store, -1, binding.slot, 0, owned, b.line)
+                if binding.packed_option >= 0 {
+                    shared3.store_packed_option(m, ^b, binding.slot, binding.packed_option, owned)
+                } else {
+                    shared3.emit2(^b.f, shared3.Op2.Store, -1, binding.slot, 0, owned, b.line)
+                }
                 b.fresh[owned] = false
                 shared3.close_rearm(^b, binding.slot)
                 if binding.write {
@@ -684,6 +689,11 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
         .Range(label, variable, source, start, end, step, exclusive, vectorization, body, span) -> {
             shared3.masked_loop(^b)
             if source == .Val(collection) {
+                // A fresh range already carries both bounds and its end
+                // convention. Avoid materializing and unpacking the record.
+                if step == None && shared3.body_node2(p, b, collection).kind == .Range(lo, hi, open_end) {
+                    return range_loop(^m, p, ^b, label, variable, lo, hi, None, open_end, body, vectorization, span, snapshot: true)
+                }
                 return range_value_loop(^m, p, ^b, label, variable, collection, step, body, span)
             }
             range_loop(^m, p, ^b, label, variable, start, end, step, exclusive, body, vectorization, span)
@@ -1333,7 +1343,7 @@ task_group: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, grou
     shared3.scope_open(^b)
     shared3.bind_local(^m, p, ^b, group, handle, span)
     binding: shared3.lookup_local(b, group) ?? return shared3.fail(^b, span, "task group {group.name} without its binding")
-    outer_lends: replace(^b.lends, group_lends(^m, p, b, binding.slot, span))
+    outer_lends: replace(^b.lends, group_lends(^m, p, b, binding.slot, body))
     b.groups.push(binding.slot)
     shared3.stmts2(^m, p, ^b, body)
     if shared3.failed2(b) {
@@ -1345,25 +1355,30 @@ task_group: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, grou
     shared3.scope_close(^m, ^b)
 }
 
-// The slots of the variables a child of the task group at `span` may read
-// where they lie instead of taking a copy (ir_lambda_box). Such a variable is
-// bound outside the group, which joins every child before it closes, and owns
-// a value with a drop on every path. Nothing in the group writes it, moves it
-// or takes it apart, so a child reads the bytes its copy would have held.
-// A changeable variable is left out when the group names it outside a child.
-priv group_lends: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, handle: Int, span: foundation.Span) -> [Int] {
+use cost_facts: jet_foundation.cost_facts
+
+// A direct parameter or an owned local survives the join. A conditional
+// drop flag stays with its owner: lending reads the value without changing
+// that flag, transferring ownership or adding a second cleanup.
+priv group_lends: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, handle: Int, body: [Int]) -> [Int] {
     ^lends: [Int]{}
     if b.row == None { return lends }
     ^kept: [String]{}
-    if !group_changes(p, b, shared3.builder_body(p, b.row)[0].tree, span, ^kept) { return lends }
+    if !group_changes(p, b, shared3.builder_body(p, b.row)[0].tree, body, ^kept) { return lends }
+    // A write through another name of the same slot also vetoes a loan.
+    ^changed: [Int]{}
+    loop binding in b.bindings {
+        if kept.contains(binding.name) { changed.push(binding.slot) }
+    }
     ^at: b.bindings.len() - 1
     loop at >= 0 {
         binding: b.bindings[at].copy()
         at -= 1
-        if binding.name == "" || binding.slot == handle || kept.contains(binding.name) { skip }
+        if binding.name == "" || binding.slot == handle || changed.contains(binding.slot) || kept.contains(binding.name) { skip }
         // An outer variable of the same name is not the one the group names.
         kept.push(binding.name.copy())
-        if !binding.owned || binding.write || binding.moved || binding.indirect >= 0 || binding.live >= 0 || binding.cleanup >= 0 || shared3.lent2(b, binding.slot) { skip }
+        if binding.slot < 0 || binding.moved || binding.indirect >= 0 || binding.cleanup >= 0 || shared3.lent2(b, binding.slot) { skip }
+        if !binding.owned && b.f.slot_kind[binding.slot] != .Param { skip }
         row: b.f.slot_type[binding.slot]
         // An aggregate has no clone routine of its own: its copy helper copies
         // each part (ir_copy_fixup).
@@ -1374,67 +1389,137 @@ priv group_lends: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder,
     lends
 }
 
-// The names of the variables that code of `tree` inside `span` changes, moves
-// or takes apart, into `names`. False when a payload moves out of a matched
-// subject there, since that subject is not named at the move.
-priv group_changes: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, span: foundation.Span, names: ^[String]) -> Bool {
-    ^children: [foundation.Span]{}
-    loop (row, node) in tree.nodes {
-        if !span_meets(node.span, span) { skip }
-        if body_mod.kind_at(tree, row) == .CoreClosureCall(.Spawn(_, _, _, executable)) { children.push(executable.source_span) }
+// The canonical child visitor returns expression IDs, including those in
+// nested statements. Walk statement IDs separately for assignment places,
+// which need not have an expression ID at all. Neither walk uses spans.
+priv group_changes: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, body: [Int], names: ^[String]) -> Bool {
+    ^nodes: [Int]{}
+    ^stmts: body.copy()
+    ^subjects: [String]{}
+    ^takes_payload: false
+    loop statement in body {
+        if statement >= shared3.FIRST_STMT_INDEX { return false }
+        body_mod.each_stmt_index_child(tree, statement, fn(^nodes, child: Int) { nodes.push(child) })
     }
-    loop (row, node) in tree.nodes {
-        if !span_meets(node.span, span) { skip }
-        if body_mod.kind_at(tree, row) == {
-            .Local(local) -> {
-                if local.payload_take { return false }
-                if local.mutable || local.deref {
-                    ^in_child: false
-                    loop child in children {
-                        if child.start <= node.span.start && node.span.end <= child.end && node.span.start < node.span.end { in_child = true }
-                    }
-                    if !in_child { names.push(local.name.copy()) }
-                }
-            }
-            .Move(value) | .Drop(value) | .Close(value) | .RawOf(value) -> { group_change(p, b, value, ^names) }
-            .Borrow(value, access) -> {
-                if access == .Write { group_change(p, b, value, ^names) }
-            }
-            .RawAddressOf(place) -> { group_change_place(p, b, place, ^names) }
-            .Lambda(lambda) -> { group_change_captures(lambda, ^names) }
-            .CoreClosureCall(kind) -> {
-                if kind == {
-                    .Spawn(_, _, _, lambda) | .UIClickSlot(lambda) | .UIDropSlot(lambda) | .ReactiveDerived(lambda) | .ReactiveEffect(lambda) | .UIReactiveRender(lambda) -> { group_change_captures(lambda, ^names) }
-                }
-            }
-            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
+    loop nodes.len() > 0 {
+        id: nodes.pop() ?? break
+        kind: shared3.body_node2(p, b, id).kind
+        body_mod.each_node_kind_child(tree, kind, fn(^nodes, child: Int) { nodes.push(child) })
+        if kind == .HandleMethod(_, .TaskDetach, _) { return false }
+        if kind == .Local(local) {
+            if local.deref { names.push(local.name.copy()) }
+            if local.payload_take { takes_payload = true }
         }
+        if kind == .InlineBlock(block) { stmts.extend(block.copy()) }
+        if kind == .IfExpr(condition, yes, _, no, _) {
+            group_condition(p, b, condition, ^subjects)
+            stmts.extend(yes.copy())
+            stmts.extend(no.copy())
+        }
+        if kind == .Lambda(lambda) { group_change_captures(lambda, ^names, ^stmts) }
+        if kind == .SharedGuardWait(_, _, lambda) { group_change_captures(lambda, ^names, ^stmts) }
+        if kind == .FnValue(.NamedFn(_, .Val(lambda))) { group_change_captures(lambda, ^names, ^stmts) }
+        if kind == .CoreClosureCall(closure) {
+            if closure == {
+                .Spawn(_, _, _, lambda) | .UIClickSlot(lambda) | .UIDropSlot(lambda) | .ReactiveDerived(lambda) | .ReactiveEffect(lambda) | .UIReactiveRender(lambda) -> { group_change_captures(lambda, ^names, ^stmts) }
+            }
+        }
+        if kind == .MethodCall(receiver, method, _, args) {
+            row: shared3.function_symbol_row(p, tree, method.symbol) ?? -1
+            if row < 0 || shared3.receiver_access2(p.functions[row].kind) != "read" { group_change(p, b, receiver, ^names) }
+            group_write_args(p, b, args, ^names)
+        }
+        if kind == .BuiltinMethod(receiver, operation, _) && cost_facts.checked_builtin_mutates_receiver(operation) { group_change(p, b, receiver, ^names) }
+        if kind == .Call(_, _, args) { group_write_args(p, b, args, ^names) }
+        if kind == .StaticCall(_, _, _, _, args) { group_write_args(p, b, args, ^names) }
+        if kind == .IndirectCall(_, _, args, _) { group_write_args(p, b, args, ^names) }
+        if kind == .FnValue(.Call(_, args)) { group_write_args(p, b, args, ^names) }
+        if kind == .Move(value) { group_change(p, b, value, ^names) }
+        if kind == .Drop(value) { group_change(p, b, value, ^names) }
+        if kind == .Close(value) { group_change(p, b, value, ^names) }
+        if kind == .RawOf(value) { group_change(p, b, value, ^names) }
+        if kind == .RawAddressOf(place) { group_change_place(p, b, place, ^names) }
+        if kind == .Borrow(value, access) && access != .Read { group_change(p, b, value, ^names) }
     }
-    loop row in 0..<tree.stmts.len() {
-        if !span_meets(shared3.body_stmt_span(p, b, row), span) { skip }
-        if body_mod.stmt_at(tree, row) == {
+    loop stmts.len() > 0 {
+        row: stmts.pop() ?? break
+        if shared3.body_stmt2(p, b, row) == {
             .Assign(place, _, _, _, _) -> { group_change_place(p, b, place, ^names) }
             .TupleDestructure(_, value, _, _, _) | .StructDestructure(_, value, _, _, _) | .ListDestructure(_, value, _, _, _, _) | .BreakValue(_, value, _) | .DeferClose(value, _, _) -> { group_change(p, b, value, ^names) }
             .Return(value, _) -> {
                 if value == .Val(returned) { group_change(p, b, returned, ^names) }
             }
-            .Transact(snapshots, _, _, _) -> {
+            .Transact(snapshots, _, block, _) -> {
                 loop snapshot in snapshots { names.push(snapshot.local.name.copy()) }
+                stmts.extend(block.copy())
             }
-            .Reactive(lambda, _) -> { group_change_captures(lambda, ^names) }
-            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .TaskGroup(_, _, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) -> {}
+            .Reactive(lambda, _) -> { group_change_captures(lambda, ^names, ^stmts) }
+            .If(condition, yes, no, _, _) -> {
+                group_condition(p, b, condition, ^subjects)
+                stmts.extend(yes.copy())
+                if no == .Val(other) { stmts.extend(other.copy()) }
+            }
+            .RefutableBind(_, subject, fallback, _) -> {
+                group_change(p, b, subject, ^subjects)
+                stmts.extend(fallback.copy())
+            }
+            .Match(subject, arms, _, _) -> {
+                group_change(p, b, subject, ^subjects)
+                loop arm in arms { stmts.extend(arm.body.copy()) }
+            }
+            .EnumMatch(subject, arms, other, _, _) -> {
+                group_change(p, b, subject, ^subjects)
+                loop arm in arms { stmts.extend(arm.body.copy()) }
+                if other == .Val(block) { stmts.extend(block.copy()) }
+            }
+            .RangeSwitch(_, arms, other, _) -> {
+                loop arm in arms { stmts.extend(arm.body.copy()) }
+                stmts.extend(other.copy())
+            }
+            .MixedSwitch(_, _, arms, other, _) -> {
+                loop arm in arms { stmts.extend(arm.body.copy()) }
+                if other == .Val(block) { stmts.extend(block.copy()) }
+            }
+            .CountedLoop(_, init, _, step, _, block, _) -> {
+                stmts.push(init)
+                if step == .Val(next) { stmts.push(next) }
+                stmts.extend(block.copy())
+            }
+            .ForIn(_, _, _, source, collection, _, _, _, by_value, _, block, _) -> {
+                if by_value {
+                    group_change(p, b, source, ^names)
+                    group_change(p, b, collection, ^names)
+                }
+                stmts.extend(block.copy())
+            }
+            .ContractScope(_, block, _, _, _) | .ForRange(_, _, _, _, _, _, block, _, _) | .Range(_, _, _, _, _, _, _, _, block, _) | .TaskGroup(_, _, block, _) | .Loop(_, block, _) | .While(_, _, block, _) | .Inline(block, _) | .DebugOnly(block, _) | .DeepCheck(block, _) | .Unsafe(_, block) | .UnsafeBlock(_, block, _) | .Impure(block, _) | .Region(block, _) | .Layout(_, _, block, _) | .ContextBlock(_, block, _) | .Live(block, _) | .Shield(block, _) | .Defer(_, block, _) | .ScopeMember(_, block, _) -> { stmts.extend(block.copy()) }
+            .Contract(_) | .Let(_, _, _, _) | .ExprStmt(_, _) | .Break(_, _) | .Continue(_, _) -> {}
         }
     }
+    if takes_payload { names.extend(^^subjects) }
     true
 }
 
-// Whether code at `inner` may run inside `outer`: all but code whose place in
-// the source lies wholly before or after it.
-priv span_meets: fn(inner: foundation.Span, outer: foundation.Span) -> Bool {
-    inner.start >= inner.end || inner.start >= foundation.TEMPLATE_SPAN_BASE || (inner.start < outer.end && inner.end > outer.start)
+// A payload take names its pattern binding, so protect the matched carrier.
+priv group_condition: fn(p: shared3.Program, b: shared3.Builder, condition: foundation.IfCond, names: ^[String]) {
+    if condition == {
+        .Plain(_) -> {}
+        .And(left, right) -> {
+            group_condition(p, b, left, ^names)
+            group_condition(p, b, right, ^names)
+        }
+        .IfLet(_, subject) -> { group_change(p, b, subject, ^names) }
+    }
 }
 
-priv group_change_captures: fn(lambda: foundation.Lambda2, names: ^[String]) {
+priv group_write_args: fn(p: shared3.Program, b: shared3.Builder, args: [foundation.CallArg2], names: ^[String]) {
+    loop arg in args {
+        if arg.mut_borrow { group_change(p, b, arg.value, ^names) }
+    }
+}
+
+priv group_change_captures: fn(lambda: foundation.Lambda2, names: ^[String], stmts: ^[Int]) {
+    if lambda.executable == .Block(block) { stmts.extend(block.copy()) }
     loop name in lambda.capture_facts.moved { names.push(name.copy()) }
     loop name in lambda.capture_facts.mutable { names.push(name.copy()) }
 }
@@ -2303,7 +2388,7 @@ loop_frame: fn(b: shared3.Builder, label: String?) -> shared3.LoopFrame? {
 // proof (`vectorization`, JetSema LoopFacts.jet) is recorded on the function
 // (IRFunction.loop_proofs), and the body's accesses at its proven indexes
 // build without a bounds check (ir_checked_element).
-range_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label: String?, local: foundation.TLocal, start: Int, end: Int, step: Int?, exclusive: Bool, body: [Int], vectorization: foundation.AutoVectorizationFacts?, span: foundation.Span) {
+range_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label: String?, local: foundation.TLocal, start: Int, end: Int, step: Int?, exclusive: Bool, body: [Int], vectorization: foundation.AutoVectorizationFacts?, span: foundation.Span, snapshot: Bool{false}) {
     start_ty: shared3.ty2(^m, p, b, start)
     end_ty: shared3.ty2(^m, p, b, end)
     if start_ty != foundation.TYPE_ID_INT || end_ty != foundation.TYPE_ID_INT {
@@ -2319,12 +2404,17 @@ range_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, labe
     } else {
         shared3.ir_settle_pair(^m, p, ^b, start, end)
     }
-    first: shared3.expr2(^m, p, ^b, start)
+    // Value ranges own each endpoint before evaluating the next one.
+    // Keep that snapshot if the body writes the original bound.
+    start_value: shared3.expr2(^m, p, ^b, start)
+    if shared3.failed2(b) || start_value < 0 { return }
+    first: if snapshot { shared3.ir_own_pending(^m, p, ^b, start_value) } else { start_value }
     if shared3.failed2(b) {
         return
     }
     first_guard: shared3.guard_operand(^m, p, ^b, first, span)
-    last: shared3.expr2(^m, p, ^b, end)
+    end_value: shared3.expr2(^m, p, ^b, end)
+    last: if snapshot && !shared3.failed2(b) && end_value >= 0 { shared3.ir_own_pending(^m, p, ^b, end_value) } else { end_value }
     if shared3.failed2(b) {
         shared3.unguard_operand1(^b, first_guard)
         return
@@ -3676,6 +3766,12 @@ priv expr_slot_in_typed: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
         .Ok(value) -> return result_ctor(^m, p, ^b, expression_ty, value, true, span)
         .Err(value) -> return expr_err(^m, p, ^b, expression, expression_ty, value, span)
         .Try(value, conversion, _) -> {
+            // iter_cursor_value can wrap the concrete terminal in an
+            // infallible carrier. Fuse at the payload boundary only.
+            if conversion == .Never && shared3.body_node2(p, b, value).kind == .Call(callee, _, args) && args.len() > 0 {
+                row: shared3.decl_row(p, callee)
+                if shared3.core_pull_call(^m, p, ^b, row, args, expression_ty, span) == .Val(fused) { return fused }
+            }
             tried: try2(^m, p, ^b, value, conversion, None, span)
             return never_ends(m, p, ^b, expression_ty, tried)
         }
@@ -3725,7 +3821,12 @@ priv expr_slot_in_typed: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
         .List(values, coercion) -> return expr_list(^m, p, ^b, expression_ty, values, coercion, span)
         .BuiltinMethod(receiver, operation, args) -> return shared3.builtin2(^m, p, ^b, expression_ty, receiver, operation, args, span)
         .RequireStop(kind, location, always_stops) -> return require_stop(^m, p, ^b, kind, location, always_stops, span)
-        .ClosureMethod(receiver, operation, args) -> return shared3.closure_method(^m, p, ^b, expression_ty, receiver, operation, args, span)
+        .ClosureMethod(receiver, operation, args) -> {
+            // Checked reduce(initial, step) has the same left-to-right
+            // contract as fold. Keep the normal route for non-Iter values.
+            if operation == .Reduce && shared3.lazy_pull(^m, p, ^b, expression_ty, receiver, Val(foundation.TClosureOp.Fold), args, span) == .Val(reduced) { return reduced }
+            return shared3.closure_method(^m, p, ^b, expression_ty, receiver, operation, args, span)
+        }
         .Index(base, index, kind, _, _, _) -> {
             // `c.get(key)?.path` read inside its write (an exact number's
             // compound update, Sema sema_stmt_precise_compound): the element
@@ -4128,7 +4229,7 @@ drop_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, valu
 payload_binding: fn(m: shared3.Module, p: shared3.Program, b: shared3.Builder, carrier: Int) -> Bool {
     if carrier < 0 { return false }
     row: b.f.slot_type[carrier]
-    shared3.box_row2(m, row) || shared3.option_inline(m, row) || shared3.enum_inline(m, p, row)
+    shared3.box_row2(m, row) || shared3.option_inline(m, row) || shared3.enum_inline(m, p, row) || m.types[row].result_inline
 }
 
 // `close(x)`: a Core file owner, an arena or a handle closes by its drop; a
@@ -4533,10 +4634,12 @@ plugin_invoke_words: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     shared3.emit2(^b.f, shared3.Op2.ConstText, spelled, shared3.intern_text(^m, "T({kinds.join(",")})"), -1, -1, b.line)
     word_row: shared3.word_row2(^m)
     held: shared3.ir_guard_pending(^m, p, ^b, plugin, span)
-    boxed: shared3.result_box2(^m, p, ^b, ty, true, -1)
+    box_row: shared3.value_type2(^m, p, ty) ?? shared3.pointer_row2(^m)
+    inline_box: m.types[box_row].result_inline
+    boxed: if inline_box { shared3.result_storage(m, ^b, box_row) } else { shared3.result_box2(^m, p, ^b, ty, true, -1) }
     guard: shared3.ir_route_guard_box(^m, p, ^b, boxed)
     selector: shared3.runtime3(^m, ^b, "jet_plugin_call_words", [Int]{plugin, name, out, room, spelled}, word_row)
-    shared3.emit2(^b.f, shared3.Op2.Store, -1, boxed, 0, selector, b.line)
+    if !inline_box { shared3.result_store_tag(^m, p, ^b, boxed, selector) }
     zero: shared3.word_const(^m, ^b, 0)
     ok_flag: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, selector, zero)
     shared3.open_if(^b.f, ok_flag, b.line)
@@ -4547,13 +4650,21 @@ plugin_invoke_words: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
         success: shared3.word_op(p, ^m, ^b, shared3.Op2.Sub, one, tag)
         text: shared3.text_at2(p, ^m, ^b, out, 8)
         inner: shared3.result_box2(^m, p, ^b, ok, true, text)
-        shared3.emit2(^b.f, shared3.Op2.Store, -1, inner, 0, success, b.line)
-        shared3.store_at(^m, p, ^b, boxed, 8, inner)
+        shared3.result_store_tag(^m, p, ^b, inner, success)
+        shared3.store_at(^m, p, ^b, boxed, shared3.result_offset(m, b, boxed), inner)
     } else {
-        shared3.route_store_tuple(^m, p, ^b, boxed, 8, ok, items, roots, labels, out, span)
+        shared3.route_store_tuple(^m, p, ^b, boxed, shared3.result_offset(m, b, boxed), ok, items, roots, labels, out, span)
+    }
+    if inline_box {
+        ok_tag: shared3.word_const(^m, ^b, 1)
+        shared3.result_store_tag(^m, p, ^b, boxed, ok_tag)
     }
     shared3.else2(^b.f, b.line)
-    shared3.route_store_payload(^m, p, ^b, boxed, 8, failure, [runtime_routes.RouteCarrier]{{kind: .Handle, name: "PluginError"}}, 0, out, span)
+    shared3.route_store_payload(^m, p, ^b, boxed, shared3.result_offset(m, b, boxed), failure, [runtime_routes.RouteCarrier]{{kind: .Handle, name: "PluginError"}}, 0, out, span)
+    if inline_box {
+        err_tag: shared3.word_const(^m, ^b, 0)
+        shared3.result_store_tag(^m, p, ^b, boxed, err_tag)
+    }
     shared3.end2(^b.f, b.line)
     shared3.unguard_lent_handle_base(^b, guard)
     shared3.unguard_lent_handle_base(^b, held)
@@ -5786,6 +5897,7 @@ call_decl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, calle
         }
     }
     if row >= 0 {
+        if args.len() > 0 && !foundation.type_is_none(call_ty) && shared3.core_pull_call(^m, p, ^b, row, args, call_ty, span) == .Val(fused) { return fused }
         if type_args.len() == 1 {
             if shared3.lineage_query(^m, p, ^b, p.functions[row].key, type_args[0]) == .Val(folded) { return folded }
         }
@@ -6325,6 +6437,14 @@ place_address_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     }
     if node_kind == .Local(local) {
         binding: shared3.lookup_local(b, local) ?? return shared3.fail_slot(^b, span, "write of unknown local {local.name}")
+        if binding.packed_option >= 0 {
+            // A write parameter expects the standalone payload's width.
+            value: shared3.read_binding(m, ^b, binding)
+            cell: shared3.out_slot(p, ^m, ^b, 1)
+            shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, 0, value, b.line)
+            backs.push(shared3.WriteBack{cell: cell, slot: value, packed_option: binding.packed_option, packed_address: binding.slot})
+            return cell
+        }
         if binding.indirect >= 0 && shared3.kind_of(m, b, binding.slot) == .Word {
             // `loop ^item in list` binds a scalar's address as the word it
             // computed; whoever takes the place takes a pointer.
@@ -7578,7 +7698,7 @@ take_pattern: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
         selector = shared3.runtime3(^m, ^b, "jet_rt_cursor_take_pattern", [Int]{handle, rows, count_word, error}, word)
     }
     boxed: shared3.result_box2(^m, p, ^b, ty, true, -1)
-    shared3.emit2(^b.f, shared3.Op2.Store, -1, boxed, 0, selector, b.line)
+    shared3.result_store_tag(^m, p, ^b, boxed, selector)
     zero: shared3.word_const(^m, ^b, 0)
     matched: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, selector, zero)
     shared3.open_if(^b.f, matched, b.line)
@@ -7602,12 +7722,12 @@ take_pattern: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
             // The runtime made the capture for this cell alone, so it moves
             // on: a copy would leave the cell's own value behind.
             value: shared3.ir_take_value_at(m, ^b, capture.subject, capture.offset, target.ty)
-            shared3.store_at(^m, p, ^b, boxed, 8 + target.offset, value)
+            shared3.store_at(^m, p, ^b, boxed, shared3.result_offset(m, b, boxed) + target.offset, value)
         }
     }
     shared3.else2(^b.f, b.line)
     message: shared3.text_at2(p, ^m, ^b, error, 0)
-    shared3.store_at(^m, p, ^b, boxed, 8, message)
+    shared3.store_at(^m, p, ^b, boxed, shared3.result_offset(m, b, boxed), message)
     shared3.end2(^b.f, b.line)
     b.fresh[boxed] = true
     boxed
@@ -7726,11 +7846,11 @@ subject2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, subjec
     }
     if value >= 0 && b.moving == value && shared3.movable_binding(b, value) {
         row: b.f.slot_type[value]
-        if !shared3.box_row2(m, row) && !shared3.enum_inline(m, p, row) { return value }
+        if !shared3.box_row2(m, row) && !shared3.enum_inline(m, p, row) && !m.types[row].result_inline { return value }
         held: shared3.fresh_like(m, ^b, value)
         if m.types[row].kind == .Aggregate {
             shared3.emit2(^b.f, shared3.Op2.StackAddress, held, m.types[row].size, 8, -1, b.line)
-            shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, held, value, m.types[row].size, b.line)
+            shared3.ir_transfer_bytes(^b, held, value, m.types[row].size)
         } else { shared3.emit2(^b.f, shared3.Op2.Move, held, value, -1, -1, b.line) }
         shared3.close_disarm(^b, value)
         shared3.disown(^b, value)
@@ -7790,7 +7910,7 @@ move_carrier_payload: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
         return -2
     }
     carrier: binding.carrier
-    inline_enum: shared3.enum_inline(m, p, b.f.slot_type[carrier])
+    inline_enum: shared3.enum_inline(m, p, b.f.slot_type[carrier]) || m.types[b.f.slot_type[carrier]].result_inline
     // Sema marks the subject variable moved where `payload_take` is set, so
     // nothing reads the payload there again: the subject a match of several
     // arms names (`jet.table.subject`), or the program's own variable.
@@ -7894,15 +8014,15 @@ carrier_shape_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
         is_ok: shared3.result_is_ok(p, ^m, ^b, value)
         if shape == {
             .Ok(binding, _, inner, _) -> {
-                pend2(^m, p, ^b, binding, value, 8, 1, ok, span)
-                refine_payload(^m, p, ^b, is_ok, value, 8, 1, ok, inner, span)
+                pend2(^m, p, ^b, binding, value, shared3.result_offset(m, b, value), 1, ok, span)
+                refine_payload(^m, p, ^b, is_ok, value, shared3.result_offset(m, b, value), 1, ok, inner, span)
                 return is_ok
             }
             .Err(binding, _, inner, _) -> {
-                pend2(^m, p, ^b, binding, value, 8, 0, err, span)
+                pend2(^m, p, ^b, binding, value, shared3.result_offset(m, b, value), 0, err, span)
                 test: shared3.temp2(m, ^b, bool_row)
                 shared3.emit2(^b.f, shared3.Op2.Not, test, is_ok, -1, -1, b.line)
-                refine_payload(^m, p, ^b, test, value, 8, 0, err, inner, span)
+                refine_payload(^m, p, ^b, test, value, shared3.result_offset(m, b, value), 0, err, inner, span)
                 return test
             }
             .Or(_, _) -> return pattern_test(^m, p, ^b, value, shape, span)
@@ -8579,13 +8699,21 @@ ok_lent: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: fou
         return shared3.note_lent(^b, boxed, lent)
     }
     row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+    if m.types[row].result_inline {
+        slot: shared3.result_storage(m, ^b, row)
+        selector: shared3.word_const(^m, ^b, 1)
+        shared3.result_store_tag(^m, p, ^b, slot, selector)
+        shared3.store_lent(m, ^b, slot, shared3.result_row_offset(m, row), payload, payload_row)
+        b.fresh[slot] = false
+        return slot
+    }
     box_bytes: shared3.result_box_bytes(^m, p, ty)
     guards: guard_lends(^m, p, ^b, lends, held)
     boxed: shared3.box_alloc(p, ^m, ^b, box_bytes, row)
     shared3.unguard_operands(^b, guards)
     selector: shared3.word_const(^m, ^b, 1)
     shared3.emit2(^b.f, shared3.Op2.Store, -1, boxed, 0, selector, b.line)
-    lend_box(m, ^b, boxed, box_bytes, payload, payload_row, 8, ^lends)
+    lend_box(m, ^b, boxed, box_bytes, payload, payload_row, shared3.result_payload_offset(), ^lends)
 }
 
 // A tuple literal of type `ty`, lent (ir_carrier_lent). When every member
@@ -8729,19 +8857,28 @@ return2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, value: 
         return
     }
     result_row: b.f.result
-    shape: shared3.ir_return_shape(p, b, returned)
+    // Strip only the infallible function's outer Ok. Its payload can
+    // itself be a Result, in which case value_as keeps that inner tag.
+    ^tail: returned
+    if b.plain && shared3.is_result2(m, p, shared3.row_ty2(m, p, result_row)) {
+        if shared3.ir_body_ok_inner(p, b, returned) == .Val(inner) {
+            carrier: shared3.ty2(^m, p, b, returned)
+            if shared3.plain_result_success(^m, p, carrier, result_row) { tail = inner }
+        }
+    }
+    shape: shared3.ir_return_shape(p, b, tail)
     // An `Err(...)` the tail of a valued `if` or block hands back starts its
     // failure where it is built (the `.Err` arm of ir_expr).
     tail_mark: b.origins.len()
     mark_tail_children(p, ^b, shape)
-    propagated: return_propagated(^m, p, b, returned, result_row)
+    propagated: return_propagated(^m, p, b, tail, result_row)
     // A value it creates leaving the open `#Context(allocator: a)` blocks is
     // built where the caller keeps it (BuildMove.jet ir_place_leaving).
-    placed: shared3.place_leaving(^m, p, ^b, returned, 0)
+    placed: shared3.place_leaving(^m, p, ^b, tail, 0)
     slot: if {
         propagated == .Val(call) -> shared3.expr2(^m, p, ^b, call)
-        b.transactions.len() == 0 && !shared3.defers_open(b) -> return_move_value(^m, p, ^b, returned, shape, result_row, span)
-        else -> shared3.value_as(^m, p, ^b, returned, result_row, span)
+        b.transactions.len() == 0 && !shared3.defers_open(b) -> return_move_value(^m, p, ^b, tail, shape, result_row, span)
+        else -> shared3.value_as(^m, p, ^b, tail, result_row, span)
     }
     shared3.place_close(^m, p, ^b, placed, slot, span)
     loop b.origins.len() > tail_mark { _: b.origins.pop() }
@@ -9200,7 +9337,7 @@ failure_stop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
             _: shared3.type_fail(m, p, ^b, span, err_ty)
             return
         }
-        error: shared3.load_at2(m, ^b, subject, 8, error_row)
+        error: shared3.load_at2(m, ^b, subject, shared3.result_offset(m, b, subject), error_row)
         message = shared3.render2(^m, p, ^b, err_ty, error, shared3.Render.Debug, span)
         if shared3.failed2(b) {
             return
@@ -9253,9 +9390,9 @@ or_fallback: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
     ^error_ty: foundation.TYPE_ID_INT
     ^is_result: false
     if shared3.type_view2(m, p, expected) == .Result(ok_ty, err_ty) {
-        if !shared3.is_result2(m, p, held) { return subject }
+        if !shared3.is_result2(m, p, held) || shared3.plain_result_success(^m, p, expected, b.f.slot_type[subject]) { return subject }
         is_result = true
-        offset = 8
+        offset = shared3.result_offset(m, b, subject)
         payload_ty = ok_ty
         error_ty = err_ty
     } else if shared3.type_view2(m, p, expected) == .Option(inner) {
@@ -9288,7 +9425,7 @@ or_fallback: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
     // holds nothing, so a fallback that leaves (`?? return`) strands no
     // value; a Result's error would be, so a Result keeps the lend.
     carrier_row: b.f.slot_type[subject]
-    takes_payload: shared3.box_row2(m, carrier_row) || shared3.option_inline(m, carrier_row)
+    takes_payload: shared3.box_row2(m, carrier_row) || shared3.option_inline(m, carrier_row) || m.types[carrier_row].result_inline
     if b.moving == subject && !is_result && takes_payload && shared3.movable_binding(b, subject) {
         shared3.disown(^b, subject)
         b.fresh[subject] = true
@@ -9375,11 +9512,11 @@ or_fallback: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
         // may already have ended.
         if reads {
             error_row: shared3.value_type2(^m, p, error_ty) ?? return shared3.type_fail(m, p, ^b, span, error_ty)
-            error: shared3.load_at2(m, ^b, subject, 8, error_row)
+            error: shared3.load_at2(m, ^b, subject, shared3.result_offset(m, b, subject), error_row)
             if error >= 0 {
                 _: shared3.binder_holds(^m, p, ^b, local, error, span)
                 // The error is the Err side (selector 0) of the closing carrier.
-                if closing { shared3.close_note(^m, p, ^b, error, subject, shared3.PartStep{selector: 0, offset: 8}) }
+                if closing { shared3.close_note(^m, p, ^b, error, subject, shared3.PartStep{selector: 0, offset: shared3.result_offset(m, b, subject)}) }
                 b.bindings.push(shared3.Binding{name: local.name.copy(), slot: error, symbol: local.symbol_id ?? foundation.symbol_none()})
             }
         }
@@ -9452,7 +9589,7 @@ or_split: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: fo
     // A failure whose error closes is a hidden closing variable of the
     // fallback, as ir_or_fallback's discarded carrier is: it closes once
     // where the fallback ends or leaves, but for the parts moved out of `err`.
-    closing: failure >= 0 && b.fresh[failure] && shared3.box_row2(m, b.f.slot_type[failure]) && shared3.close_glue2(^m, p, ^b, b.f.slot_type[failure], false, span) >= 0
+    closing: failure >= 0 && b.fresh[failure] && (shared3.box_row2(m, b.f.slot_type[failure]) || m.types[b.f.slot_type[failure]].result_inline) && shared3.close_glue2(^m, p, ^b, b.f.slot_type[failure], false, span) >= 0
     if shared3.failed2(b) { return -1 }
     own_fallback_failure(^m, p, ^b, failure, closing, reads, span)
     // A failure handled here ends its journey (ir_or_fallback).
@@ -9460,10 +9597,10 @@ or_split: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: fo
     fallback_leaves: fallback_leaves2(^m, p, b, fallback)
     if reads && ambient == .Val(local) {
         error_row: shared3.value_type2(^m, p, error_ty) ?? return shared3.type_fail(m, p, ^b, span, error_ty)
-        error: shared3.load_at2(m, ^b, failure, 8, error_row)
+        error: shared3.load_at2(m, ^b, failure, shared3.result_offset(m, b, failure), error_row)
         if error >= 0 {
             _: shared3.binder_holds(^m, p, ^b, local, error, span)
-            if closing { shared3.close_note(^m, p, ^b, error, failure, shared3.PartStep{selector: 0, offset: 8}) }
+            if closing { shared3.close_note(^m, p, ^b, error, failure, shared3.PartStep{selector: 0, offset: shared3.result_offset(m, b, failure)}) }
             b.bindings.push(shared3.Binding{name: local.name.copy(), slot: error, symbol: local.symbol_id ?? foundation.symbol_none()})
         }
     }
@@ -9797,7 +9934,13 @@ list_literal: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
     if element_row < 0 { return shared3.fail_slot(^b, span, "list literal of {shared3.type_name2(m, p, ty)}") }
     ^elements: [Int]{}
     ^guards: [Int]{}
+    elements.try_reserve(values.len()) !! ()
+    ^held: [Int]{}
+    track: values.len() >= 32 && m.stop_points && !b.stopping
+    if track { held.try_reserve(values.len()) !! () }
     loop value in values {
+        first_slot: b.f.slot_type.len()
+        first_guard: b.statement_guards.len()
         read: shared3.value_as(^m, p, ^b, value, element_row, span)
         // A moved element is taken before the next one is built: `b.moving`
         // names one slot, so an earlier move would end as a copy.
@@ -9807,11 +9950,17 @@ list_literal: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
             return -1
         }
         elements.push(slot)
-        guard: shared3.guard_operand(^m, p, ^b, slot, span)
+        // An operand created without adding a guard cannot already be
+        // guarded by an earlier element. Native tasks need settle glue.
+        fresh_slot: slot >= first_slot && slot < b.f.slot_type.len() && b.f.slot_type[slot] >= 0 && b.statement_guards.len() == first_guard
+        guard: if track && fresh_slot && shared3.name2(m, m.types[b.f.slot_type[slot]].drop) != "jet_rt_native_task_drop" {
+            shared3.guard_lent_handle_base(^m, p, ^b, slot, span)
+        } else { shared3.guard_operand(^m, p, ^b, slot, span) }
+        if track { held.push(guard) }
         if guard >= 0 { guards.push(guard) }
     }
     // Buffer allocation can stop even for a single element.
-    list: shared3.list_from(^m, p, ^b, row, element_row, elements)
+    list: shared3.list_from(^m, p, ^b, row, element_row, elements, held)
     shared3.unguard_operands(^b, guards)
     list
 }
@@ -10230,7 +10379,7 @@ encoding_reader_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     shared3.open_if(^b.f, failed, b.line)
     owned: b.fresh[outcome]
     mark: b.statement_guards.len()
-    error: shared3.box_take(^m, p, ^b, outcome, 8, error_row)
+    error: shared3.box_take(^m, p, ^b, outcome, shared3.result_offset(m, b, outcome), error_row)
     shared3.ir_guard_release(^m, p, ^b, error, span)
     text: shared3.render2(^m, p, ^b, error_ty, error, shared3.Render.Debug, span)
     if shared3.failed2(b) || text < 0 {
@@ -10246,7 +10395,7 @@ encoding_reader_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     shared3.emit2(^b.f, shared3.Op2.Unreachable, -1, -1, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     b.fresh[outcome] = owned
-    option: shared3.box_take(^m, p, ^b, outcome, 8, option_row)
+    option: shared3.box_take(^m, p, ^b, outcome, shared3.result_offset(m, b, outcome), option_row)
     walk_present(^m, p, ^b, option, exit)
     step_block: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     b.loops.push(shared3.LoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, lives: ^^loop_lives.lives, before: ^^loop_lives.before, scope_stop: scope_stop})
@@ -11917,6 +12066,261 @@ stop_context: fn(path: String, line: Int, at: Int, source_line: String, column: 
 }
 
 shared3: module {
+// Sema can peel the IteratorIter wrapper at a consuming call. Match
+// those concrete cursor constructors by declaration, never by spelling
+// alone. No operand is emitted until the whole chain checks out.
+priv core_iter_member: fn(p: Program, row: Int) -> String {
+    if row < 0 { return "" }
+    key: p.functions[row].key
+    if !key.starts_with("function:<corelib>/") { return "" }
+    name: p.functions[row].name
+    if key == "function:<corelib>/core.collections.iter.{name}" || key == "function:<corelib>/__core_collections_iter.{name}" { return name.copy() }
+    ""
+}
+
+priv core_pull_plain: fn(args: [foundation.CallArg2]) -> Bool {
+    loop arg in args {
+        if arg.spread || arg.mut_borrow || arg.fn_coerce != None || arg.widen_to_vec || !foundation.type_is_none(arg.widen_to_union) || !foundation.type_is_none(arg.box_as_trait) { return false }
+    }
+    true
+}
+
+priv core_pull_plan: fn(m: ^Module, p: Program, b: Builder, receiver: Int) -> PullPlan? {
+    ^node: receiver
+    // Checked expression IDs include negative function-local IDs starting
+    // at -2. Only -1 denotes a positional stage without a callback.
+    ^steps: [PullStage]{}
+    ^source: -1
+    loop {
+        kind: body_node2(p, b, node).kind
+        if kind == .BuiltinMethod(list, op, _) && op == .ListLazy {
+            source = list
+            break
+        }
+        if kind == .Try(inner, conversion, _) && conversion == .Never {
+            node = inner
+            skip
+        }
+        if kind == .HandleMethod(cursor, op, flags) && op == .IteratorIter(_) {
+            if flags.len() > 1 || (flags.len() == 1 && !(body_node2(p, b, flags[0]).kind == .IntLit(_, _))) { return None }
+            node = cursor
+            skip
+        }
+        if kind == .Call(callee, _, args) && args.len() > 0 && core_pull_plain(args) {
+            member: core_iter_member(p, decl_row(p, callee))
+            if member == "list_source" && args.len() == 1 {
+                source = args[0].value
+                break
+            }
+            if member == "zip_source" && args.len() == 1 {
+                node = args[0].value
+                skip
+            }
+            if args.len() != 2 { return None }
+            stage: if member == {
+                "map_source" | "map_iter" -> PullKind.Map
+                "filter_source" | "filter_iter" -> PullKind.Filter
+                "filter_map_option_source" | "filter_map_iter" -> PullKind.Choose
+                "flat_map_source" -> PullKind.Expand
+                "take_source" | "take_iter" -> PullKind.Take
+                "skip_source" | "skip_iter" -> PullKind.Skip
+                else -> return None
+            }
+            arg: args[1].value
+            if stage == .Take || stage == .Skip {
+                if body_node2(p, b, arg).kind == .IntLit(n, _) && n >= 0 && n < 4611686018427387904 {
+                    steps.push(PullStage{kind: stage, row: -1, count: n})
+                } else { return None }
+            } else { steps.push(PullStage{kind: stage, row: -1, arg: arg}) }
+            node = args[0].value
+            skip
+        }
+        return None
+    }
+    list_ty: ty2(^m, p, b, source)
+    if type_view2(m, p, list_ty) == .List(element) {
+        if !build_lazy.lazy_scalar(^m, p, element) { return None }
+        first: value_type2(^m, p, element) ?? return None
+        ^item: element
+        steps.reverse()
+        loop i in 0..<steps.len() {
+            if steps[i].arg != -1 {
+                cb: ty2(^m, p, b, steps[i].arg)
+                if lazy_access(m, p, cb, 0) != .Read { return None }
+                if type_view2(m, p, cb) == .Fn(params, _, _, _, _, _) && params.len() == 1 && params[0] == item {
+                    ret: callback_result(m, p, cb)
+                    if foundation.type_is_none(ret) { return None }
+                    if steps[i].kind == .Filter {
+                        if ret != foundation.TYPE_ID_BOOL { return None }
+                    } else if steps[i].kind == .Choose {
+                        if type_view2(m, p, ret) == .Option(payload) { item = payload } else { return None }
+                    } else if steps[i].kind == .Expand {
+                        if type_view2(m, p, ret) == .List(inner) { item = inner } else { return None }
+                    } else { item = ret }
+                    if !build_lazy.lazy_scalar(^m, p, item) { return None }
+                    steps[i].callback_row = value_type2(^m, p, ret) ?? return None
+                } else { return None }
+            }
+            steps[i].row = value_type2(^m, p, item) ?? return None
+        }
+        return Val(PullPlan{source: source, row: first, stages: ^^steps})
+    }
+    None
+}
+
+priv(package) core_pull_call: fn(m: ^Module, p: Program, b: ^Builder, row: Int, args: [foundation.CallArg2], ty: foundation.TypeID, span: foundation.Span) -> Int? {
+    if row < 0 || args.is_empty() { return None }
+    name: p.functions[row].name
+    if name != "iter_sum" && name != "count_iter" && name != "collect_iter" && name != "fold_iter" && name != "any_iter" && name != "all_iter" && name != "find_iter" { return None }
+    member: core_iter_member(p, row)
+    if member == "" { return None }
+    sum: member == "iter_sum"
+    count: member == "count_iter"
+    collect: member == "collect_iter"
+    fold: member == "fold_iter"
+    any: member == "any_iter"
+    all: member == "all_iter"
+    is_find: member == "find_iter"
+    if args.len() != (if fold { 3 } else if any || all || is_find { 2 } else { 1 }) || !core_pull_plain(args) { return None }
+    // Fixed sums defer overflow until after draining. Floating sums use
+    // eight lanes. Only exact Int has this scalar addition contract.
+    if (sum || count) && ty != foundation.TYPE_ID_INT { return None }
+    plan: core_pull_plan(^m, p, b, args[0].value) ?? return None
+    output: if plan.stages.is_empty() { plan.row } else { plan.stages[plan.stages.len() - 1].row }
+    item_ty: row_ty2(m, p, output)
+    if sum && item_ty != ty { return None }
+    if collect {
+        if type_view2(m, p, ty) == .List(element) {
+            if element != item_ty { return None }
+        } else { return None }
+    }
+    if is_find {
+        if type_view2(m, p, ty) == .Option(payload) {
+            if payload != item_ty { return None }
+        } else { return None }
+    }
+    if (any || all) && ty != foundation.TYPE_ID_BOOL { return None }
+    result_row: value_type2(^m, p, ty) ?? return None
+    ^cb_ty: foundation.type_none()
+    if args.len() > 1 {
+        cb_ty = ty2(^m, p, b, args[args.len() - 1].value)
+        if type_view2(m, p, cb_ty) == .Fn(params, _, _, _, _, _) && params.len() == args.len() - 1 {
+            if params[params.len() - 1] != item_ty || lazy_access(m, p, cb_ty, params.len() - 1) != .Read { return None }
+            if fold && (params[0] != ty || !build_lazy.lazy_scalar(^m, p, ty) || lazy_access(m, p, cb_ty, 0) != .Move || ty2(^m, p, b, args[1].value) != ty) { return None }
+        } else { return None }
+        if callback_result(m, p, cb_ty) != (if fold { ty } else { foundation.TYPE_ID_BOOL }) { return None }
+    }
+    // A closed callback cannot mutate a local list through a capture.
+    // A checked list_source snapshot is an ExplicitCopy and stays intact.
+    ^borrow: body_node2(p, b, plan.source).kind == .Local(_)
+    if borrow {
+        loop stage in plan.stages {
+            if stage.arg == -1 { skip }
+            if body_node2(p, b, stage.arg).kind == .Lambda(lambda) && lambda.captures.is_empty() { skip }
+            borrow = false
+            break
+        }
+        loop i in 1..<args.len() {
+            kind: body_node2(p, b, args[i].value).kind
+            if kind == .Lambda(lambda) && lambda.captures.is_empty() { skip }
+            if kind == .IntLit(_, _) || kind == .BoolLit(_) { skip }
+            borrow = false
+            break
+        }
+    }
+    ^guards: [Int]{}
+    lhs: pull_input(^m, p, ^b, plan.source, borrow, ^guards, span)
+    if lhs.slot < 0 { return Val(-1) }
+    ^slots: [Int]{}
+    loop stage in plan.stages {
+        if stage.arg == -1 { slots.push(word_const(^m, ^b, stage.count)) } else {
+            slot: expr2(^m, p, ^b, stage.arg)
+            if failed2(b) || slot < 0 { return Val(-1) }
+            slots.push(slot)
+            guards.push(guard_operand(^m, p, ^b, slot, span))
+        }
+    }
+    ^result: -1
+    if collect { result = list_empty(^m, p, ^b, result_row) } else if fold {
+        seed: expr2(^m, p, ^b, args[1].value)
+        if failed2(b) || seed < 0 { return Val(-1) }
+        result = temp2(m, ^b, result_row)
+        store2(^m, p, ^b, result, seed)
+        b.fresh[result] = true
+    } else {
+        result = fresh_temp(m, ^b, result_row)
+        if is_find { option_none(m, ^b, result) } else { emit2(^b.f, Op2.Const, result, if all { 1 } else { 0 }, -1, -1, b.line) }
+    }
+    guards.push(ir_guard_pending(^m, p, ^b, result, span))
+    ^callback: -1
+    if args.len() > 1 {
+        callback = expr2(^m, p, ^b, args[args.len() - 1].value)
+        if failed2(b) || callback < 0 { return Val(-1) }
+        guards.push(guard_operand(^m, p, ^b, callback, span))
+    }
+    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    done: if any || all || is_find { int_constant(p, ^m, ^b, bool_row, 0) } else { -1 }
+    ^inners: [Int]{}
+    ^inner_guards: [Int]{}
+    pulled: pull_items(^m, p, ^b, lhs.slot, -1, plan, slots, done, ^inners, ^inner_guards, span, lhs: lhs)
+    item: pulled.item
+    if failed2(b) || item < 0 { return Val(-1) }
+    if collect {
+        unguard_lent_handle_base(^b, pulled.guard)
+        list_push(^m, p, ^b, result, output, item)
+    } else if sum || count || fold {
+        ^next: -1
+        if fold {
+            // The callback consumes its first argument. Keep the current
+            // accumulator guarded across its stop edge.
+            owned: copy_value(^m, p, ^b, result, span)
+            if failed2(b) || owned < 0 { return Val(-1) }
+            next = call_callback(^m, p, ^b, callback, cb_ty, [Int]{owned, item}, result_row, span)
+            if failed2(b) || next < 0 { return Val(-1) }
+        } else {
+            addend: if sum { item } else { int_constant(p, ^m, ^b, result_row, 1) }
+            next = fresh_temp(m, ^b, result_row)
+            emit2(^b.f, Op2.Add, next, result, addend, OVERFLOW_TRAP, b.line)
+        }
+        if has_drop2(m, b, result) { emit2(^b.f, Op2.Drop, -1, result, -1, -1, b.line) }
+        store2(^m, p, ^b, result, next)
+    } else {
+        test: call_callback(^m, p, ^b, callback, cb_ty, [Int]{item}, bool_row, span)
+        if failed2(b) || test < 0 { return Val(-1) }
+        open_if(^b.f, test, b.line)
+        if all { else2(^b.f, b.line) }
+        emit2(^b.f, Op2.Const, done, 1, -1, -1, b.line)
+        if is_find {
+            copied: copy_value(^m, p, ^b, item, span)
+            if failed2(b) || copied < 0 { return Val(-1) }
+            made: option_make(^m, p, ^b, result_row, copied, m.types[output].size)
+            option_set(m, ^b, result, made)
+        } else { emit2(^b.f, Op2.Const, result, if any { 1 } else { 0 }, -1, -1, b.line) }
+        end2(^b.f, b.line)
+    }
+    if !collect { unguard_lent_handle_base(^b, pulled.guard) }
+    release3(m, ^b, item)
+    loop {
+        emit2(^b.f, Op2.Br, -1, 0, -1, -1, b.line)
+        end2(^b.f, b.line)
+        end2(^b.f, b.line)
+        if inners.pop() == .Val(inner) {
+            unguard_lent_handle_base(^b, inner_guards.pop() ?? -1)
+            release3(m, ^b, inner)
+        } else { break }
+    }
+    unguard_operands(^b, guards)
+    if callback >= 0 { release_closure(m, ^b, callback) }
+    ^i: slots.len()
+    loop i > 0 {
+        i -= 1
+        if plan.stages[i].arg != -1 { release_closure(m, ^b, slots[i]) }
+    }
+    release3(m, ^b, lhs.bound)
+    release3(m, ^b, lhs.slot)
+    Val(result)
+}
+
 // A nested move may have created a live flag on the first arm alone.
 // Initialize that same flag on the second arm before control rejoins.
 // Selecting it by testing the condition again after End would merge
@@ -12523,19 +12927,35 @@ task_outcome: fn(m: ^Module, p: Program, b: ^Builder, export: String, args: [Int
     lazy_consumed(m, ^b, taken)
     outcome_stop_check(^m, p, ^b, export, verdict, out, ok_ty, span)
     if failed2(b) { return -1 }
-    boxed: result_box2(^m, p, ^b, result_ty, true, -1)
-    emit2(^b.f, Op2.Store, -1, boxed, 0, verdict, b.line)
+    result_row: value_type2(^m, p, result_ty) ?? pointer_row2(^m)
+    inline: m.types[result_row].result_inline
+    boxed: if inline { result_storage(m, ^b, result_row) } else { result_box2(^m, p, ^b, result_ty, true, -1) }
+    if !inline { result_store_tag(^m, p, ^b, boxed, verdict) }
     rebuilt: !is_handle2(m, err_row) && record_runtime(^m, p, err_ty) != None
     if rebuilt {
         zero: word_const(^m, ^b, 0)
         failed: bool_op(p, ^m, ^b, Op2.Eq, verdict, zero)
         open_if(^b.f, failed, b.line)
-        route_record_in(^m, p, ^b, boxed, 8, err_ty, out, span)
+        route_record_in(^m, p, ^b, boxed, result_offset(m, b, boxed), err_ty, out, span)
+        if inline {
+            err_tag: word_const(^m, ^b, 0)
+            result_store_tag(^m, p, ^b, boxed, err_tag)
+        }
         else2(^b.f, b.line)
     }
     if widest > 0 {
-        payload: address_at(^m, ^b, boxed, 8)
-        emit2(^b.f, Op2.CopyBytes, -1, payload, out, widest, b.line)
+        payload: address_at(^m, ^b, boxed, result_offset(m, b, boxed))
+        row: b.f.slot_type[boxed]
+        bytes: if m.types[row].result_inline { m.types[row].size - result_row_offset(m, row) } else { widest }
+        emit2(^b.f, Op2.CopyBytes, -1, payload, out, bytes, b.line)
+    }
+    if inline {
+        if rebuilt {
+            ok_tag: word_const(^m, ^b, 1)
+            result_store_tag(^m, p, ^b, boxed, ok_tag)
+        } else {
+            result_store_tag(^m, p, ^b, boxed, verdict)
+        }
     }
     if rebuilt { end2(^b.f, b.line) }
     b.fresh[boxed] = true
@@ -13793,18 +14213,28 @@ TrySite: struct {
     function: String,
 }
 
+// An infallible call returns T directly. When T itself is a Result,
+// its tag belongs to the caller's value, not the erased Never carrier.
+// Compare rows so aliases and generic substitutions use the same test.
+priv(package) plain_result_success: fn(m: ^Module, p: Program, carrier: foundation.TypeID, row: Int) -> Bool {
+    if !is_result2(m, p, row_ty2(m, p, row)) { return false }
+    success: never_carrier_success(m, p, carrier)
+    !foundation.type_is_none(success) && value_type2(^m, p, success) == Val((row))
+}
+
 // `?` on the value in `subject`, of checked type `carrier`. A fresh carrier
 // hands its success payload over (ir_box_take); a held one lends it.
 try_slot: fn(m: ^Module, p: Program, b: ^Builder, subject: Int, carrier: foundation.TypeID, conversion: foundation.TTryConvert, site: TrySite?, span: foundation.Span) -> Int {
     held: row_ty2(m, p, b.f.slot_type[subject])
     expected: untag2(m, p, carrier)
+    if plain_result_success(^m, p, expected, b.f.slot_type[subject]) { return subject }
     carrier_matches: (type_view2(m, p, expected) == .Result(_, _) && is_result2(m, p, held))
         || (type_view2(m, p, expected) == .Option(_) && is_option(m, p, held))
-    if carrier_matches && movable_binding(b, subject) && (box_row2(m, b.f.slot_type[subject]) || option_inline(m, b.f.slot_type[subject])) {
+    if carrier_matches && movable_binding(b, subject) && (box_row2(m, b.f.slot_type[subject]) || option_inline(m, b.f.slot_type[subject]) || m.types[b.f.slot_type[subject]].result_inline) {
         _: ir_own_pending(^m, p, ^b, subject)
     }
     was_fresh: b.fresh[subject]
-    owned_subject: was_fresh && (box_row2(m, b.f.slot_type[subject]) || option_inline(m, b.f.slot_type[subject]))
+    owned_subject: was_fresh && (box_row2(m, b.f.slot_type[subject]) || option_inline(m, b.f.slot_type[subject]) || m.types[b.f.slot_type[subject]].result_inline)
     // The payload of a lent carrier is lent too.
     lent: lent2(b, subject)
     if type_view2(m, p, expected) == .Result(ok_ty, err_ty) {
@@ -13821,7 +14251,7 @@ try_slot: fn(m: ^Module, p: Program, b: ^Builder, subject: Int, carrier: foundat
         ok_row: value_type2(^m, p, ok_ty) ?? return type_fail(m, p, ^b, span, ok_ty)
         // A view Result's Ok is a view of its allocator's storage.
         if view_result(m, p, held) { return view_result_payload(^m, p, ^b, subject, ok_row) }
-        payload: if owned_subject { box_take(^m, p, ^b, subject, 8, ok_row) } else { load_at2(m, ^b, subject, 8, ok_row) }
+        payload: if owned_subject { box_take(^m, p, ^b, subject, result_offset(m, b, subject), ok_row) } else { load_at2(m, ^b, subject, result_offset(m, b, subject), ok_row) }
         return note_lent(^b, payload, lent)
     }
     if type_view2(m, p, expected) == .Option(inner) {
@@ -14189,13 +14619,16 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
         guard_capture: !lambda.capture_facts.escapes && (lambda.capture_facts.guards.contains(capture.source) || lambda.capture_facts.guards.contains(capture.local.name))
         // A group child reads a variable nothing in the group changes where it
         // lies (group_lends), as if sema had lent it.
-        group_lent: group_child && binding.indirect < 0 && b.lends.contains(binding.slot) && !lambda.frozen_captures.contains(capture.source) && !lambda.capture_facts.frozen.contains(capture.source) && !lambda.materialized_captures.contains(capture.source) && !lambda.capture_facts.materialized.contains(capture.source)
+        writes_capture: lambda.capture_facts.mutable.contains(capture.source) || lambda.capture_facts.mutable.contains(capture.local.name)
+        frozen_capture: lambda.frozen_captures.contains(capture.source) || lambda.capture_facts.frozen.contains(capture.source) || lambda.frozen_captures.contains(capture.local.name) || lambda.capture_facts.frozen.contains(capture.local.name)
+        materialized_capture: lambda.materialized_captures.contains(capture.source) || lambda.capture_facts.materialized.contains(capture.source) || lambda.materialized_captures.contains(capture.local.name) || lambda.capture_facts.materialized.contains(capture.local.name)
+        group_lent: group_child && binding.indirect < 0 && b.lends.contains(binding.slot) && !writes_capture && !frozen_capture && !materialized_capture
         // A handle nothing can copy (a file, a task) stays the variable's while
         // a closure that does not escape reads it: the box would never end it.
         handle_read: !task_body && !lambda.capture_facts.escapes && m.types[value_row].kind != .Aggregate && m.types[value_row].drop.id != U32{0} && row_lacks_clone(^m, p, value_row)
         lent_capture: !moved && (lambda.capture_facts.lent.contains(index) || guard_capture || group_lent || handle_read)
         lent: lent_capture && m.types[value_row].kind == .Aggregate
-        by_ref: shares_cell || lent || (!moved && (!lambda.capture_facts.escapes || binding.write) && (lambda.capture_facts.mutable.contains(capture.source) || lambda.capture_facts.mutable.contains(capture.local.name)))
+        by_ref: shares_cell || lent || (!moved && (!lambda.capture_facts.escapes || binding.write) && writes_capture)
         borrowed: lent_capture && !by_ref
         size: if by_ref { 8 } else { align8(m.types[value_row].size) }
         ^owned_row: -1

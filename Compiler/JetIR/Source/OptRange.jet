@@ -105,6 +105,13 @@ Range2: struct {
     inline: Bool,
 }
 
+// Each function owns a return node followed by one node per parameter.
+// Empty columns mean the caller is running local range analysis only.
+CallBounds: struct {
+    start: [Int]{[Int]{}},
+    values: [Range2]{[Range2]{}},
+}
+
 Ranges: struct {
     // Per value: whether it has a range (an Int or a word), whether it is
     // an Int, whether it is an unsigned word, whether it is a word narrower
@@ -339,7 +346,7 @@ range_find_field_range: fn(field_ranges: [shared3.PredicateFieldRange], row: Int
     None
 }
 
-opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, field_ranges: [shared3.PredicateFieldRange]) -> Int {
+opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, field_ranges: [shared3.PredicateFieldRange], chain: Bool{false}, calls: CallBounds{CallBounds{}}, function_id: Int{-1}) -> Int {
     count: s.val_slot.len()
     if count == 0 || count > RANGE_VALUES { return 0 }
     ^r: Ranges{ranged: [Bool]{}, exact: [Bool]{}, unsigned: [Bool]{}, narrow: [Bool]{}, cap_lo: [Int]{}, cap_hi: [Int]{}, known: [Bool]{}, lo: [Int]{}, hi: [Int]{}, inline: [Bool]{}, cond: [Int]{}, holds: [Bool]{}, up: [Int]{}, home: [Int]{}, tested: [Bool]{}, length_hi: [Int]{}, seeded: [Bool]{}, seed_lo: [Int]{}, seed_hi: [Int]{}, seed_inline: [Bool]{}, to_i64: shared3.interned_name(m, "jet_int_owned_to_i64") ?? -2, from_i64: shared3.interned_name(m, "jet_int_owned_from_i64") ?? -2, clone: shared3.interned_name(m, "jet_rt_int_clone") ?? -2, fixed: shared3.interned_name(m, "jet_int_checked_fixed") ?? -2, native: shared3.interned_name(m, "jet_int_native_i64_at") ?? -2, poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2, trap: shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -2, turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2}
@@ -431,6 +438,19 @@ opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^s
                 }
             }
         }
+        // Seed only the entry SSA definition, never a later write to its
+        // slot. A call defines a fresh value even if it reuses an argument.
+        if exact && function_id >= 0 {
+            ^node: -1
+            if kind == .Param { node = calls.start[function_id] + 1 + s.val_slot[value] }
+            if kind == .Def {
+                at: s.val_at[value]
+                if f.op[at] == .Call && f.a[at] >= 0 && f.a[at] < calls.start.len() { node = calls.start[f.a[at]] }
+            }
+            if node >= 0 && range_inline(calls.values[node]) {
+                seed = if seed.known { range_intersect(seed, calls.values[node]) } else { calls.values[node].copy() }
+            }
+        }
         seed = range_for_value(r, value, seed)
         r.seeded.push(range_has_lo(seed) || range_has_hi(seed))
         r.seed_lo.push(seed.lo)
@@ -458,7 +478,7 @@ opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^s
             got: range_eval(m, f, s, r, value)
             _: range_store(^r, value, got)
         }
-        return range_rewrite(m, ^f, ^s, r)
+        return range_rewrite(m, ^f, ^s, r, chain)
     }
     // Ascending rounds, widening late phi growth. A value is evaluated again
     // only once a range it reads changed (`stale`, ir_range_readers) or its
@@ -508,7 +528,7 @@ opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^s
         loop value in 0..<count { stale[value] = true }
         range_descend(m, f, s, ^r, count, readers, ^found, ^stale)
     }
-    range_rewrite(m, ^f, ^s, r)
+    range_rewrite(m, ^f, ^s, r, chain)
 }
 
 // Per value, the values whose evaluation (ir_range_eval) reads its range:
@@ -1393,6 +1413,36 @@ range_shift: fn(op: shared3.Op2, a: Range2, n: Range2, unsigned: Bool{false}) ->
     range_make(a.lo << n.lo, a.hi << n.hi)
 }
 
+#Test("Only a dominating upper bound links a strict index test to another length") {
+    loop outer in ([shared3.Op2]{shared3.Op2.Le, shared3.Op2.Eq, shared3.Op2.Ge, shared3.Op2.Ne}) {
+        ^m: shared3.module_new()
+        word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+        flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+        ^f: shared3.function_new(^m, "bounds", "bounds", "bounds", "", 1)
+        i: shared3.slot2(^f, word, shared3.SlotKind.Param, -1, 1)
+        n: shared3.slot2(^f, word, shared3.SlotKind.Param, -1, 1)
+        length: shared3.slot2(^f, word, shared3.SlotKind.Param, -1, 1)
+        guard: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 1)
+        test: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 1)
+        result: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^f, outer, guard, n, length, -1, 1)
+        _: shared3.open_if(^f, guard, 1)
+        _: shared3.emit2(^f, shared3.Op2.Lt, test, i, n, -1, 1)
+        _: shared3.open_if(^f, test, 1)
+        check_at: shared3.emit2(^f, shared3.Op2.Lt, result, i, length, -1, 1)
+        shared3.end2(^f, 1)
+        shared3.end2(^f, 1)
+        outside: shared3.emit2(^f, shared3.Op2.Lt, result, i, length, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, result, -1, -1, 1)
+        ^s: shared3.build4(f)
+        _: shared3.opt_int_facts(m, ^f, ^s, true)
+        proven: outer == .Le || outer == .Eq
+        assert_eq(f.op[check_at] == .Const, proven)
+        if proven { assert_eq(f.a[check_at], 1) }
+        assert(f.op[outside] == .Lt, "the guards do not dominate the join")
+    }
+}
+
 #Test("Range ends of exact nonnegative products survive an open upper bound") {
     up: range_bounds(3, 0, true, false)
     product: range_binary(.Mul, up, up, true)
@@ -1639,7 +1689,7 @@ range_settled: fn(op: shared3.Op2, a: Range2, b: Range2, exact: Bool, unsigned: 
 }
 
 // The rewrites the ranges prove (the header comment).
-range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: Ranges) -> Int {
+range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: Ranges, chain: Bool) -> Int {
     to_i64: r.to_i64
     from_i64: r.from_i64
     clone: r.clone
@@ -1768,7 +1818,7 @@ range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: R
             ^decided: range_settled(op, a, b, r.exact[left] && r.exact[right], unsigned)
             if decided < 0 {
                 if loads.len() == 0 { loads = range_loads(m, f, s) }
-                decided = range_implied(f, s, r, loads, to_i64, op, left, right, block)
+                decided = range_implied(f, s, r, loads, to_i64, op, left, right, block, chain)
             }
             if decided >= 0 {
                 f.op[at] = .Const
@@ -2057,7 +2107,7 @@ range_root: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], to_
 // Whether the decided branches dominating `block` (ir_range_at's walk)
 // settle `left op right`: a deciding comparison of the same roots
 // (ir_range_root) and the relation it gives. 1 or 0; -1 when none does.
-range_implied: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], to_i64: Int, op: shared3.Op2, left: Int, right: Int, block: Int) -> Int {
+range_implied: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], to_i64: Int, op: shared3.Op2, left: Int, right: Int, block: Int, chain: Bool) -> Int {
     if block <= 0 { return -1 }
     l: range_root(f, s, r, loads, to_i64, left)
     rr: range_root(f, s, r, loads, to_i64, right)
@@ -2066,7 +2116,7 @@ range_implied: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], 
     ^at: r.up[block]
     ^steps: 0
     loop at > 0 && steps < RANGE_DEPTH {
-        decided: range_implied_by(f, s, r, loads, to_i64, op, l, rr, unsigned, r.cond[at], r.holds[at])
+        decided: range_implied_by(f, s, r, loads, to_i64, op, l, rr, unsigned, r.cond[at], r.holds[at], if chain && steps < 4 { at } else { -1 })
         if decided >= 0 { return decided }
         at = if s.idom[at] >= 0 && s.idom[at] < at { r.up[s.idom[at]] } else { -1 }
         steps += 1
@@ -2081,7 +2131,7 @@ range_implied: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], 
 // (`l <= rr`). Its relation carries to unsigned words when the operands are
 // nonnegative, or for `<` / `<=` when the smaller is (a negative larger one
 // is above every nonnegative word).
-range_implied_by: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], to_i64: Int, op: shared3.Op2, l: Int, rr: Int, unsigned: Bool, cond_in: Int, holds_in: Bool) -> Int {
+range_implied_by: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], to_i64: Int, op: shared3.Op2, l: Int, rr: Int, unsigned: Bool, cond_in: Int, holds_in: Bool, guard_block: Int) -> Int {
     ^cond: cond_in
     ^holds: holds_in
     loop s.val_kind[cond] == .Def && f.op[s.val_at[cond]] == .Not && s.use_a[s.val_at[cond]] >= 0 {
@@ -2105,7 +2155,10 @@ range_implied_by: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int
         ^through: if near == rx { rel } else { range_swap(rel) }
         if through == .Eq { through = shared3.Op2.Le }
         if through != .Lt && through != .Le { return -1 }
-        if !range_covers(f, s, r, loads, to_i64, if near == l { rr } else { l }, far) { return -1 }
+        other: if near == l { rr } else { l }
+        if !range_covers(f, s, r, loads, to_i64, other, far) {
+            if guard_block <= 0 || through != .Lt || !range_outer_bound(f, s, r, guard_block, far, other) { return -1 }
+        }
         rel = if near == l { through } else { range_swap(through) }
     }
     if unsigned && rel != .Eq && rel != .Ne {
@@ -2117,6 +2170,30 @@ range_implied_by: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int
     if range_implies(rel, op) { return 1 }
     if range_implies(rel, range_negate(op)) { return 0 }
     return -1
+}
+
+// Under i < n, an outer n <= len (including equality) proves i < len.
+// Match the actual signed SSA numbers, never two loads by field offset.
+// Only walk strict dominators of the inner guard, without chaining again.
+priv range_outer_bound: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, guard_block: Int, n: Int, length: Int) -> Bool {
+    if r.unsigned[n] || r.unsigned[length] { return false }
+    ^block: guard_block
+    loop _ in 0..<8 {
+        parent: s.idom[block]
+        if parent <= 0 || parent >= block { return false }
+        block = r.up[parent]
+        if block <= 0 { return false }
+        cond: r.cond[block]
+        if s.val_kind[cond] != .Def { skip }
+        at: s.val_at[cond]
+        if !range_is_compare(f.op[at]) || s.use_a[at] < 0 || s.use_b[at] < 0 { skip }
+        x: shared3.find2(s, s.use_a[at])
+        y: shared3.find2(s, s.use_b[at])
+        rel: if r.holds[block] { f.op[at].copy() } else { range_negate(f.op[at]) }
+        if x == n && y == length && range_implies(rel, shared3.Op2.Le) { return true }
+        if x == length && y == n && range_implies(rel, shared3.Op2.Ge) { return true }
+    }
+    false
 }
 
 // Whether the number of root `value` is at least that of root `y`: it is
@@ -2634,8 +2711,8 @@ range_collect_struct_predicates: fn(m: Module, struct_row: Int, predicates: [fou
 // (`m.field_ranges`, BuildTypes.jet ir_struct_row_laid). Every value of such
 // a row keeps its rules: written code is proved (Refinement.jet) and Core's
 // generated bodies validate what they build.
-opt_int_facts: fn(m: Module, f: ^Function, s: ^Ssa) -> Int {
-    opt_int_facts_with_predicates(m, ^f, ^s, m.field_ranges)
+opt_int_facts: fn(m: Module, f: ^Function, s: ^Ssa, chain: Bool{false}) -> Int {
+    opt_int_facts_with_predicates(m, ^f, ^s, m.field_ranges, chain)
 }
 
 // How many stop points (calls of the trap or a stop poll) `f` has.

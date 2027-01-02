@@ -143,7 +143,10 @@ control_resolve: fn(control: cli_controls.JetCLIControlSpec, written: [String], 
     from_variable: if environment == .Val(input) { control_environment(control, input) } else { status.Value2?{None} }
     from_written: control_written(control, written)
     from_settings: control_written(control, settings)
-    written_named: from_written != None || control_group_written(group, written)
+    // Keep explicit process-wide disable in session handoffs too. Otherwise
+    // --incremental-dir implies "on" and control_variables exports it as 1.
+    cold: control.name == "incremental" && environment == Val("0")
+    written_named: !cold && (from_written != None || control_group_written(group, written))
     variable_named: from_variable != None || group_variable != None
     settings_named: from_settings != None || control_group_written(group, settings)
     ^value: control_default(control)
@@ -503,6 +506,8 @@ control_environment_conflict: fn(color: Bool) -[Env]> Plan4? {
         if input == "" { skip }
         group_switch: cli_controls.jet_cli_control_named(control.of) ?? skip
         off: controls_sys.get(group_switch.variable) ?? skip
+        // A shared cache location can stay exported on a deliberately cold build.
+        if control.name == "incremental_dir" && off == "0" { skip }
         if off == "" || off == "1" || off == "true" { skip }
         return Val(fail2("E2104", "`{group_switch.variable}={off}` turns {group_switch.name} off, and `{control.variable}` turns it on", why3("E2104"), "unset `{group_switch.variable}` to use `{control.variable}`, or unset `{control.variable}` to keep {group_switch.name} off", color, verbs.EXIT_USAGE2))
     }

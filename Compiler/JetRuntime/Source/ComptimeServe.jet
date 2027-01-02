@@ -21,7 +21,7 @@
 // PROTECT(address, length, protection) -> DONE(mprotect result); 12
 // ADMIT(flag): the refusal handler reissues a trapped call while the flag is
 // set (an admitted `#Impure` block), with no reply.
-// Replies: 0 HELLO(count, shm, SHM_TEXTS) + count entry words; 1 DONE(words);
+// Replies: 0 HELLO(count, shm, SHM_TEXTS, code_size, SHM_VALUE) + count entry words; 1 DONE(words);
 // 2 HOST(kind, operands, count, result area); 3 STOP(kind, words); 4 REFUSED(system
 // call, first argument), or REFUSED(effect) with a negative effect
 // (comptime_serve_refuse).
@@ -48,6 +48,8 @@ COMPTIME_SERVE_COOKIE: I64{64}
 COMPTIME_SERVE_ADMITTED: I64{72}
 
 COMPTIME_SERVE_SHM: I64{80}
+
+COMPTIME_SERVE_CODE: I64{88}
 
 // The steps the running CALL has left (its seventh operand). Each turn poll
 // of compile-time code (a loop's iteration, a recursive body's entry)
@@ -211,17 +213,21 @@ comptime_serve_loop: fn(frame: I64) -> I64 {
 // The object's entry: `table` holds `count` words, the image's entries in
 // the compiler's order (ComptimeWire.jet). Serves until the compiler's EXIT.
 #Export(c) jet_rt_comptime_serve: fn(table: I64, count: I64) {
-    frame: jet_rt_alloc(I64{88}, I64{8})
+    frame: jet_rt_alloc(I64{96}, I64{8})
     sync_store(wrapping(frame + COMPTIME_SERVE_COOKIE), I64{0})
     sync_store(wrapping(frame + COMPTIME_SERVE_ADMITTED), I64{0})
     startup_claim(I64{0})
     stop: rt_comptime_serve_stop_address()
-    shm: comptime_serve_shm_init()
+    shm: comptime_serve_shm_init(I64{6}, COMPTIME_SERVE_SHM_SIZE, I64{3})
+    code: comptime_serve_shm_init(I64{7}, COMPTIME_SERVE_CODE_SIZE, I64{1})
+    sync_store(wrapping(frame + COMPTIME_SERVE_CODE), code)
     sync_store(wrapping(frame + COMPTIME_SERVE_SHM), shm)
     sync_store(wrapping(alloc_root + STARTUP_COMPTIME_STOP), stop)
     sync_store(wrapping(alloc_root + STARTUP_COMPTIME_ROOT), frame)
     startup_release()
-    comptime_serve_reply(frame, I64{0}, count, if (shm != I64{0}) { I64{1} } else { I64{0} }, COMPTIME_SERVE_SHM_TEXTS, I64{0})
+    comptime_serve_fill(frame, I64{0}, count, if (shm != I64{0}) { I64{1} } else { I64{0} }, COMPTIME_SERVE_SHM_TEXTS, if code != I64{0} { COMPTIME_SERVE_CODE_SIZE } else { I64{-1} })
+    trap_store(wrapping(frame + I64{40}), COMPTIME_SERVE_SHM_VALUE)
+    comptime_serve_send(frame, I64{64})
     comptime_serve_send(table, count * I64{8})
     ^_: comptime_serve_loop(frame)
     trap_defect_exit(I64{0})
@@ -229,13 +235,16 @@ comptime_serve_loop: fn(frame: I64) -> I64 {
 
 COMPTIME_SERVE_SHM_SIZE: I64{4194304}
 
+COMPTIME_SERVE_CODE_SIZE: I64{67108864}
+
 COMPTIME_SERVE_SHM_TEXTS: I64{16}
 
-// Maps the shared staging memfd passed on fd 6 and closes fd 6 immediately
-// so seccomp and `#Impure` file opens start cleanly from fd 6.
-comptime_serve_shm_init: fn() -> I64 {
-    mapped: host_sys_call_mmap(HostSysPages{address: I64{0}, size: COMPTIME_SERVE_SHM_SIZE}, I64{3}, I64{1}, HostSysFd{number: I64{6}}, I64{0}, HOST_SYS_PROGRAM)
-    ^_: host_sys_call_close(HostSysFd{number: I64{6}}, HOST_SYS_PROGRAM)
+COMPTIME_SERVE_SHM_VALUE: I64{17}
+
+// Close both staging descriptors before installing the filter.
+comptime_serve_shm_init: fn(fd: I64, size: I64, protection: I64) -> I64 {
+    mapped: host_sys_call_mmap(HostSysPages{address: I64{0}, size: size}, protection, I64{1}, HostSysFd{number: fd}, I64{0}, HOST_SYS_PROGRAM)
+    ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
     if (mapped > I64{0}) { mapped } else { I64{0} }
 }
 
@@ -256,11 +265,34 @@ comptime_serve_shm_cmd: fn(frame: I64, kind: I64, a: I64, b: I64) -> Bool {
         return true
     }
     if (kind == I64{15}) {
-        comptime_serve_reply(frame, I64{1}, comptime_serve_shm_load(shm, a), I64{0}, I64{0}, I64{0})
+        source: if b == I64{1} { sync_load(wrapping(root + COMPTIME_SERVE_CODE)) } else { shm }
+        status: if source == I64{0} { I64{-1} } else { comptime_serve_shm_load(source, a) }
+        comptime_serve_reply(frame, I64{1}, status, I64{0}, I64{0}, I64{0})
         return true
     }
     if kind == COMPTIME_SERVE_SHM_TEXTS {
         comptime_serve_reply(frame, I64{1}, comptime_serve_shm_texts(shm, a, b), I64{0}, I64{0}, I64{0})
+        return true
+    }
+    if kind == COMPTIME_SERVE_SHM_VALUE {
+        bytes: trap_word(wrapping(frame + I64{24}))
+        ^answer: I64{0}
+        if a > I64{0} && a <= COMPTIME_SERVE_SHM_SIZE - I64{8} && b > I64{0} {
+            if bytes == I64{0} {
+                rt_text_copy_into(b, shm, a)
+                if rt_text_len(b) == a { answer = b }
+            } else {
+                data_buf: jet_rt_alloc(if a < I64{8} { I64{8} } else { a }, I64{8})
+                if data_buf != I64{0} {
+                    rt_text_bytes_copy(data_buf, shm, a)
+                    trap_store(b, a)
+                    trap_store(wrapping(b + I64{8}), a)
+                    trap_store(wrapping(b + I64{16}), data_buf)
+                    answer = b
+                }
+            }
+        }
+        comptime_serve_reply(frame, I64{1}, answer, I64{0}, I64{0}, I64{0})
         return true
     }
     false

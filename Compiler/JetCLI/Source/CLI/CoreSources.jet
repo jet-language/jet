@@ -12,6 +12,7 @@ use {
     shared3: jet_sema.shared3
 }
 use {
+    declarations: jet_foundation.declarations
     effect_vocabulary: jet_foundation.effect_vocabulary
     sources_mod: jet_foundation.sources
     threads: jet_foundation.threads
@@ -24,17 +25,81 @@ CoreBundle: struct {
     manifest: String,
     sources: [foundation.CoreDeclarationFile],
     assets: [shared5.CoreAsset],
+    paths: [String],
+    extra: [shared5.CoreAsset],
 }
 
 core_bundle_build: fn() -> CoreBundle {
-    sources: [loop row in foundation.ROWS { foundation.CoreDeclarationFile{path: row.path.copy(), text: embed_file("toolchain:{row.path}")} }]
-    assets: [loop path in sources_mod.core_declarations_assets(sources) { shared5.CoreAsset{bytes: embed_bytes("toolchain:{path}"), path: path} }]
-    CoreBundle{manifest: embed_file("toolchain:{shared5.CORE_MANIFEST_PATH}"), sources: sources, assets: assets}
+    core_bundle_rows(foundation.ROWS, declarations.CORE_DECLARATIONS_RUNTIME_FILES)
 }
 
-core_bundle_asset_paths: fn() -> [String] {
-    sources: [loop row in foundation.ROWS { foundation.CoreDeclarationFile{path: row.path.copy(), text: embed_file("toolchain:{row.path}")} }]
-    sources_mod.core_declarations_assets(sources)
+// Borrow each comptime constant once, including the runtime texts used by
+// indexed reads inside the row loop.
+priv core_bundle_rows: fn(rows: [foundation.OwnedRow], runtime_files: [foundation.CoreDeclarationFile]) -> CoreBundle {
+    ^sources: [foundation.CoreDeclarationFile]{}
+    // Source rows come first. Later assets only need membership.
+    ^covered: [String:Int]{}
+    ^candidates: [{row: Int, marker: Int}]{}
+    // Runtime units were already embedded while deriving ROWS. Their
+    // discovery order can differ from row order, and pending units have
+    // no row. A private part can also name the same runtime file.
+    // Reuse its text in both rows and scan only its first occurrence.
+    ^runtime: [String:Int]{}
+    loop (index, file) in runtime_files {
+        runtime[file.path] = index
+    }
+    sources.try_reserve(rows.len()) !! ()
+    loop row in rows {
+        if covered.get(row.path) == .Val(prior) {
+            duplicate: sources[prior].copy()
+            sources.push(^^duplicate)
+            skip
+        }
+        text: if runtime.get(row.path) == .Val(index) {
+            runtime_files[index].text.copy()
+        } else { embed_file("toolchain:{row.path}") }
+        if text.find("embed_") == .Val(marker) {
+            candidates.push({row: sources.len(), marker: marker})
+        }
+        covered[row.path] = sources.len()
+        sources.push(foundation.CoreDeclarationFile{path: row.path.copy(), text: ^^text})
+    }
+    // Keep complete lines between the first and last marker. This
+    // preserves comment prefixes and per-line call order without copying
+    // the source prefix or splitting unrelated trailing declarations.
+    ^assets: [shared5.CoreAsset]{}
+    assets.try_reserve(candidates.len()) !! ()
+    loop candidate in candidates {
+        file: sources[candidate.row]
+        directory: file.path.rpartition("/").head
+        bytes: file.text.bytes()
+        ^start: candidate.marker
+        ^end: (file.text.rfind("embed_") ?? start) + 6
+        loop start > 0 && bytes[start - 1] != 10 { start -= 1 }
+        loop end < bytes.len() && bytes[end] != 10 { end += 1 }
+        loop name in sources_mod.core_decl_embedded_names(foundation.byte_text(bytes, start, end)) {
+            path: "{directory}/{name}"
+            if covered.has_key(path) { skip }
+            covered[path.copy()] = -1
+            assets.push(shared5.CoreAsset{bytes: embed_bytes("toolchain:{path}"), path: path})
+        }
+    }
+    covered[shared5.CORE_MANIFEST_PATH] = -1
+
+    // Like the toolchain source key, find and the walk leave dotfiles out.
+    paths: find("toolchain:Core/**/*")
+    ^extra: [shared5.CoreAsset]{}
+    if paths.len() > covered.len() { extra.try_reserve(paths.len() - covered.len()) !! () }
+    loop path in paths {
+        if !covered.has_key(path) {
+            // Pending runtime files have no source row but were read during discovery.
+            payload: if runtime.get(path) == .Val(index) {
+                runtime_files[index].text.bytes().copy()
+            } else { embed_bytes("toolchain:{path}") }
+            extra.push(shared5.CoreAsset{path: path.copy(), bytes: ^^payload})
+        }
+    }
+    CoreBundle{manifest: embed_file("toolchain:{shared5.CORE_MANIFEST_PATH}"), sources: ^^sources, assets: ^^assets, paths: ^^paths, extra: ^^extra}
 }
 
 // Maximum parallel partitions for verifying a toolchain tree's Core files
@@ -139,10 +204,6 @@ CoreAsset: struct {
 }
 
 CORE_BUNDLE: #run core_bundle_build()
-
-// Lightweight asset paths of the built-in Core rows without referencing
-// CORE_BUNDLE's multi-MB payload, so CORE_INVENTORY runs concurrently.
-CORE_ASSET_PATHS: #run core_bundle_asset_paths()
 
 // The built-in text of the Core source row at repository path `path`
 // (`Core/App/App.jet`), or None when no row has that path.

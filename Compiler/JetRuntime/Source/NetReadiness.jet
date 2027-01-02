@@ -52,3 +52,19 @@ net_ready_bool: fn(word: I64) -> Bool { (word & I64{255}) != I64{0} }
 #Export(c) jet_rt_handle_eq_jet_net_shutdown: fn(left: I64, right: I64) -> Bool {
     encoding_enum_eq(left, right)
 }
+
+// Linux POLL and EPOLL share these bits. A peer's write shutdown supplies
+// read EOF, but our own send buffer may still be full. ERR/HUP require a
+// syscall in either direction to obtain the terminal result.
+net_edge_mask: fn(bits: I64) -> I64 {
+    if ((bits & I64{24}) != I64{0}) { return I64{5} }
+    if ((bits & I64{8192}) != I64{0}) { return (bits & I64{4}) | I64{1} }
+    bits & I64{5}
+}
+
+#Test("peer half-close supplies read EOF without granting write readiness") {
+    assert(net_edge_mask(I64{8192}) == I64{1})
+    assert(net_edge_mask(I64{8196}) == I64{5})
+    assert(net_edge_mask(I64{8}) == I64{5})
+    assert(net_edge_mask(I64{16}) == I64{5})
+}

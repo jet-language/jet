@@ -667,6 +667,7 @@ PrecheckEntered: struct {
 // Workers only retain handles under the directory lock. Body publications,
 // thread demand and checked locals stay in the current worker/environment.
 ComptimeBase: struct {
+    // Only table owns the prepared bindings. light carries slot metadata.
     table: Shared<shared3.ScopeTable>,
     light: Shared<shared3.ComptimeModuleScope>,
 }
@@ -702,28 +703,16 @@ priv comptime_scope_pool_has: fn(pool: Shared<ComptimeScopePool>, row: Int) -> B
     guard.value.total > 0 && guard.value.buckets.has_key(row)
 }
 
-priv comptime_scope_pool_take_from: fn(pool: Shared<ComptimeScopePool>, row: Int, version: Int, trust_evicted: Bool{false}) -> shared3.ComptimeModuleScope? {
+// Callers first refresh the module base, which evicts stale slots before
+// publishing new types. A version change alone need not rebuild the scope.
+priv comptime_scope_pool_take_from: fn(pool: Shared<ComptimeScopePool>, row: Int, version: Int) -> shared3.ComptimeModuleScope? {
     if !comptime_scope_pool_has(pool, row) { return None }
-    ^stale: [shared3.ComptimeModuleScope]{}
-    ^found: shared3.ComptimeModuleScope?{None}
-    if true {
-        ^guard: pool.guard_edit()
-        ^bucket: guard.value.buckets.remove(row) ?? return None
-        removed_len: bucket.len()
-        loop bucket.len() > 0 {
-            ^slot: bucket.pop() ?? break
-            if trust_evicted || slot.version == version || slot.constants.len() == 0 {
-                slot.version = version
-                found = Val(^^slot)
-                break
-            }
-            stale.push(^^slot)
-        }
-        kept_len: bucket.len()
-        guard.value.total -= removed_len - kept_len
-        if kept_len > 0 { guard.value.buckets[row] = ^^bucket }
-    }
-    found
+    ^guard: pool.guard_edit()
+    ^bucket: guard.value.buckets.remove(row) ?? return None
+    guard.value.total -= bucket.len()
+    ^slot: bucket.pop() ?? return None
+    slot.version = version
+    Val(^^slot)
 }
 
 priv comptime_scope_pool_evict_row: fn(pool: Shared<ComptimeScopePool>, row: Int) {
@@ -738,42 +727,16 @@ priv comptime_scope_pool_evict_row: fn(pool: Shared<ComptimeScopePool>, row: Int
     }
 }
 
-priv ComptimeScopeReturn: struct {
-    row: Int,
-    slot: shared3.ComptimeModuleScope,
-}
-
-priv comptime_scope_pool_put_batch: fn(pool: Shared<ComptimeScopePool>, bases: Shared<ComptimeBases>, items: ^[ComptimeScopeReturn]) {
-    if items.len() == 0 { return }
-    ^valid: [ComptimeScopeReturn]{}
-    if true {
-        bguard: bases.guard_read()
-        loop items.len() > 0 {
-            item: items.pop() ?? break
-            if !bguard.value.modules.has_key(item.row) { skip }
-            if !item.slot.applied || item.slot.table.base_binding_count <= 0 || item.slot.table.bindings.len() != item.slot.table.base_binding_count || item.slot.table.light_types.len() != item.slot.table.bindings.len() {
-                skip
-            }
-            valid.push(^^item)
-        }
-    }
-    if valid.len() == 0 { return }
-    ^overflow: [shared3.ComptimeModuleScope]{}
-    if true {
-        ^guard: pool.guard_edit()
-        loop valid.len() > 0 {
-            item: valid.pop() ?? break
-            ^bucket: guard.value.buckets.remove(item.row) ?? [shared3.ComptimeModuleScope]{}
-            row_cap: if guard.value.total < 2048 { 16 } else { 4 }
-            if bucket.len() < row_cap {
-                bucket.push(^^item.slot)
-                guard.value.total += 1
-            } else {
-                overflow.push(^^item.slot)
-            }
-            guard.value.buckets[item.row] = ^^bucket
-        }
-    }
+// Each worker holds just its active scope. Once rollback has removed the
+// locals, any worker can take the idle slot. Keep one spare per module.
+priv comptime_scope_pool_put: fn(pool: Shared<ComptimeScopePool>, bases: Shared<ComptimeBases>, row: Int, slot: ^^shared3.ComptimeModuleScope) {
+    if !slot.applied || slot.table.base_binding_count <= 0 || slot.table.bindings.len() != slot.table.base_binding_count || slot.table.light_types.len() != slot.table.bindings.len() { return }
+    directory: bases.guard_read()
+    if !directory.value.modules.has_key(row) { return }
+    ^guard: pool.guard_edit()
+    if guard.value.buckets.has_key(row) { return }
+    guard.value.buckets[row] = [shared3.ComptimeModuleScope]{^^slot}
+    guard.value.total += 1
 }
 
 comptime_scope_pool_remove_rows: fn(bases: Shared<ComptimeBases>, rows: [Int]) {
@@ -867,9 +830,11 @@ priv comptime_base_changed: fn(graph: shared3.RegistrationGraph, row: Int, slot:
     false
 }
 
-priv comptime_base_needs_refresh: fn(base: ComptimeBase, graph: shared3.RegistrationGraph, row: Int, version: Int) -> Bool {
+priv comptime_base_needs_refresh: fn(base: ComptimeBase, version: Int) -> Bool {
     template: base.light.guard_read()
-    comptime_base_changed(graph, row, template.value, version)
+    // Scan waiting rows only under the refresh guard. Even a negative
+    // scan advances the watermark for all other workers on this frontier.
+    template.value.constants.len() > 0 && (version < 0 || template.value.version != version)
 }
 
 priv comptime_base_refresh_in_place: fn(base: ComptimeBase, graph: shared3.RegistrationGraph, row: Int, version: Int, pool: Shared<ComptimeScopePool>) -> Bool {
@@ -898,10 +863,9 @@ priv comptime_base_refresh_in_place: fn(base: ComptimeBase, graph: shared3.Regis
                 }
                 b_idx: light_guard.value.constants[index].binding
                 sym_ty: sym.ty
-                table_guard.value.bindings[b_idx].symbol = sym.copy()
-                light_guard.value.table.bindings[b_idx].symbol = ^^sym
-                if b_idx < light_guard.value.table.light_types.len() {
-                    light_guard.value.table.light_types[b_idx] = !foundation.type_is_none(sym_ty) && foundation.types_kind(graph.interner, [foundation.InternerDelta]{}, sym_ty) == foundation.TypeKind.Fn
+                table_guard.value.bindings[b_idx].symbol = ^^sym
+                if b_idx < table_guard.value.light_types.len() {
+                    table_guard.value.light_types[b_idx] = !foundation.type_is_none(sym_ty) && foundation.types_kind(graph.interner, [foundation.InternerDelta]{}, sym_ty) == foundation.TypeKind.Fn
                 }
             }
         }
@@ -920,11 +884,11 @@ priv comptime_base: fn(program: shared3.ProgramTables, module_identity: names.Mo
     if graph.mode == .Snapshot { return None }
     row: shared3.registration_module_index2(graph, module_identity) ?? return None
     if comptime_base_find(bases, row) == .Val(base) {
-        if !comptime_base_needs_refresh(base, graph, row, version) {
+        if !comptime_base_needs_refresh(base, version) {
             return Val(base.copy())
         }
         // Only waiting constants that became typed change; update the cached
-        // table and light snapshot in place instead of cloning the ScopeTable.
+        // table in place and discard outdated worker copies.
         pool: comptime_scope_pool_handle(bases)
         if comptime_base_refresh_in_place(base, graph, row, version, pool) {
             ^dir_guard: bases.guard_edit()
@@ -936,22 +900,19 @@ priv comptime_base: fn(program: shared3.ProgramTables, module_identity: names.Mo
     slot.applied = shared3.registration_apply_graph_module_rows(graph, module_identity, ^slot.table, ^slot.diagnostics, ^slot.constants)
     if !slot.applied { return None }
     slot.version = version
-    ^td: [foundation.InternerDelta]{}
-    light: shared3.scope_light_copy(graph.interner, ^td, slot.table)
-    raw: replace(^slot.table, light)
+    shared3.scope_prepare_comptime_root(graph.interner, ^slot.table)
+    raw: replace(^slot.table, shared3.scope_init(module_identity, false))
     built: ComptimeBase{table: Shared{^^raw}, light: Shared{^^slot}}
     rows: shared3.check_module_scope_rows(graph, row)
     row_cap: comptime_bases_row_cap(graph.modules.len())
     ^guard: bases.guard_edit()
-    if guard.value.modules.has_key(row) {
-        guard.value.refreshed += 1
+    // Concurrent cold claims read the same graph. Keep the first published
+    // root so all workers and returned slots share its name index.
+    if guard.value.modules.has_key(row) { return Val(guard.value.modules[row].copy()) }
+    guard.value.prepared += 1
+    if guard.value.rows + rows <= row_cap {
+        guard.value.rows += rows
         guard.value.modules[row] = built.copy()
-    } else {
-        guard.value.prepared += 1
-        if guard.value.rows + rows <= row_cap {
-            guard.value.rows += rows
-            guard.value.modules[row] = built.copy()
-        }
     }
     Val(built)
 }
@@ -1048,7 +1009,7 @@ wave2: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEn
     ^scope_items: 0
     // One row per entered wave module: its environment, holding the module's
     // prepared comptime scope as `module_scope`, and a shared read-only handle
-    // to that scope's light snapshot (copied once per claiming worker).
+    // to that scope's diagnostics and waiting constants.
     ^module_environments: [shared3.ScopeEnvironment]{}
     ^module_slots: [Shared<shared3.ComptimeModuleScope>]{}
     wave_modules: end - start
@@ -1115,10 +1076,21 @@ wave2: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEn
         ^order: [Int]{}
         ^chunk_starts: [Int]{}
         ^chunk_ends: [Int]{}
-        max_chunk_items: if positions.len() < workers * 2 { 1 } else if positions.len() < workers * 4 { 2 } else if positions.len() < workers * 8 { 4 } else { 16 }
-        max_chunk_weight: if positions.len() < workers * 2 { 1 } else { 8192 }
+        // When modules alone fill the team, keep a small module on one
+        // worker. Splitting it would materialize another entire scope for
+        // each small check. Large modules still expose parallel chunks.
+        module_parallel: heaviest.len() >= workers
+        max_chunk_items: if module_parallel { 16 } else if positions.len() < workers * 2 { 1 } else if positions.len() < workers * 4 { 2 } else if positions.len() < workers * 8 { 4 } else { 16 }
+        max_chunk_weight: if !module_parallel && positions.len() < workers * 2 { 1 } else { 8192 }
         loop wave_module in threads_mod.compiler_threads_heaviest_first(heaviest) {
             first: firsts[wave_module]
+            // A singleton is already ordered and owns its entire module.
+            if firsts[wave_module + 1] == first + 1 {
+                chunk_starts.push(order.len())
+                order.push(first)
+                chunk_ends.push(order.len())
+                skip
+            }
             module_weights: [loop job in first..<firsts[wave_module + 1] { weights[job] }]
             ^cur_start: order.len()
             ^cur_weight: 0
@@ -1139,9 +1111,10 @@ wave2: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEn
                 chunk_ends.push(order.len())
             }
         }
+        claimers: if workers > chunk_starts.len() { chunk_starts.len() } else { workers }
         plan: PrecheckPlan{positions: ^^positions, modules: ^^job_modules, order: ^^order, chunk_starts: ^^chunk_starts, chunk_ends: ^^chunk_ends, next: 0}
         ^done: [PrecheckDone]{}
-        claimers2(^type_delta, program, available, sources, services, module_environments, module_slots, version, plan, threads, 0, workers, ^done, ^memory_plan, bases)!
+        claimers2(^type_delta, program, available, sources, services, module_environments, module_slots, version, plan, threads, 0, claimers, ^done, ^memory_plan, bases)!
         loop done.len() > 0 {
             row: done.pop() ?? break
             checks[row.position] = Val(^^row.check)
@@ -1224,21 +1197,6 @@ enter: fn(environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables
 // The copied scopes are prepared for the same module and version, so a
 // check's sema_comptime_scopes_prepare keeps it as it is.
 priv thread_scopes_from: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, source: shared3.ComptimeModuleScope, version: Int, services: shared3.HostServices) -> shared3.ComptimeScopes {
-    if source.table.base_binding_count > 0 && source.table.light_types.len() == source.table.bindings.len() {
-        return shared3.ComptimeScopes{
-            slots: [shared3.ComptimeModuleScope]{
-                shared3.ComptimeModuleScope{
-                    module_identity: source.module_identity,
-                    table: shared3.scope_light_copy(type_table, ^type_delta, source.table),
-                    applied: source.applied,
-                    diagnostics: source.diagnostics.copy(),
-                    constants: source.constants.copy(),
-                    version: version,
-                },
-            },
-            host_hooks: services,
-        }
-    }
     if environment.module_scope == .Val(table) {
         guard: table.guard_read()
         return shared3.ComptimeScopes{
@@ -1302,13 +1260,21 @@ memory_plan2: fn(type_delta: ^[foundation.InternerDelta], program: shared3.Progr
     memory_plan.push(shared3.plan_from_graph(^type_delta, graph, threads))
 }
 
+priv precheck_chunk: fn(program: shared3.ProgramTables, available: shared3.ComptimeAvailableConstants, sources: [shared3.ComptimeItemSource], environment: shared3.ScopeEnvironment, scopes: ^shared3.ComptimeScopes, plan: PrecheckPlan, start: Int, end: Int, claimed: ^[PrecheckDone]) {
+    loop rank in start..<end {
+        position: plan.positions[plan.order[rank]]
+        ^check: shared3.check_comptime_item_in(program.registration_graph.modules[environment.module_row].program.tables, environment, program, ^scopes, available, sources[position])
+        check.folded = fold(program, check, sources[position])
+        claimed.push(PrecheckDone{position: position, check: ^^check})
+    }
+}
+
 // One thread: checks the module-clustered chunks it claims until none is left,
 // reusing pooled light copies of module scopes from `bases` across waves.
 claimed2: fn(program: shared3.ProgramTables, available: shared3.ComptimeAvailableConstants, sources: [shared3.ComptimeItemSource], services: shared3.HostServices, module_environments: [shared3.ScopeEnvironment], module_slots: [Shared<shared3.ComptimeModuleScope>], version: Int, plan: PrecheckPlan, bases: Shared<ComptimeBases>) -> [PrecheckDone] {
     ^type_delta: [foundation.InternerDelta]{}
     pool: comptime_scope_pool_handle(bases)
-    ^comptime_scopes: comptime_scopes_init(services)
-    ^cached_scopes: [Int:shared3.ComptimeModuleScope]{}
+    ^comptime_scopes: shared3.ComptimeScopes{slots: [shared3.ComptimeModuleScope]{}, current: 0, host_hooks: services}
     ^current: -1
     ^claimed: [PrecheckDone]{}
     loop {
@@ -1316,45 +1282,51 @@ claimed2: fn(program: shared3.ProgramTables, available: shared3.ComptimeAvailabl
         if chunk_idx >= plan.chunk_starts.len() { break }
         c_start: plan.chunk_starts[chunk_idx]
         c_end: plan.chunk_ends[chunk_idx]
-        loop rank in c_start..<c_end {
-            job: plan.order[rank]
-            position: plan.positions[job]
-            wave_module: plan.modules[job]
-            if wave_module != current {
-                if current >= 0 {
-                    if cached_scopes.len() >= 128 { cached_scopes.clear() }
-                    prev: replace(^comptime_scopes.slots[0], comptime_scope_unapplied(names.module_none()))
-                    cached_scopes[current] = ^^prev
-                }
-                current = wave_module
-                if cached_scopes.remove(current) == .Val(kept) {
-                    comptime_scopes.slots[0] = ^^kept
-                    comptime_scopes.current = 0
-                } else if comptime_scope_pool_take_from(pool, module_environments[current].module_row, version, trust_evicted: true) == .Val(pooled) {
-                    comptime_scopes.slots[0] = ^^pooled
-                    comptime_scopes.current = 0
-                } else {
-                    comptime_scopes = thread_scopes(program.registration_graph.interner, ^type_delta, module_environments[current], module_slots[current], version, services)
-                }
-            }
-            ^check: shared3.check_comptime_item_in(program.registration_graph.modules[module_environments[current].module_row].program.tables, module_environments[current], program, ^comptime_scopes, available, sources[position])
-            check.folded = fold(program, check, sources[position])
-            claimed.push(PrecheckDone{position: position, check: ^^check})
+        wave_module: plan.modules[plan.order[c_start]]
+        // Each module occupies one contiguous run of ranks. A whole run
+        // in this chunk gives this worker exclusive use of the root.
+        exclusive: (c_start == 0 || plan.modules[plan.order[c_start - 1]] != wave_module) && (c_end == plan.order.len() || plan.modules[plan.order[c_end]] != wave_module)
+        if current >= 0 && current != wave_module {
+            prev: threads_mod.compiler_threads_taken(^comptime_scopes.slots)
+            comptime_scope_pool_put(pool, bases, module_environments[current].module_row, ^^prev)
+            current = -1
         }
+        if exclusive && module_environments[wave_module].module_scope == .Val(table) {
+            // Same lock order as refresh. The metadata and version stay
+            // pinned until every item has rolled back its local bindings.
+            metadata: module_slots[wave_module].guard_read()
+            ^root: table.guard_edit()
+            ^loan: shared3.ScopeLoan{}
+            ^local: shared3.ComptimeScopes{
+                slots: [shared3.ComptimeModuleScope]{shared3.ComptimeModuleScope{
+                    module_identity: metadata.value.module_identity,
+                    table: shared3.scope_lend_light(program.registration_graph.interner, ^root.value, ^loan),
+                    applied: metadata.value.applied,
+                    diagnostics: metadata.value.diagnostics.copy(),
+                    constants: [shared3.ComptimeWaitingConstant]{},
+                    version: version,
+                }},
+                current: 0,
+                host_hooks: services,
+            }
+            precheck_chunk(program, available, sources, module_environments[wave_module], ^local, plan, c_start, c_end, ^claimed)
+            shared3.scope_return_light(^root.value, ^local.slots[0].table, loan)
+            skip
+        }
+        if current != wave_module {
+            current = wave_module
+            if comptime_scope_pool_take_from(pool, module_environments[current].module_row, version) == .Val(pooled) {
+                comptime_scopes.slots.push(^^pooled)
+                comptime_scopes.current = 0
+            } else {
+                comptime_scopes = thread_scopes(program.registration_graph.interner, ^type_delta, module_environments[current], module_slots[current], version, services)
+            }
+        }
+        precheck_chunk(program, available, sources, module_environments[current], ^comptime_scopes, plan, c_start, c_end, ^claimed)
     }
-    if current >= 0 || cached_scopes.len() > 0 {
-        ^returns: [ComptimeScopeReturn]{}
-        if current >= 0 {
-            active: replace(^comptime_scopes.slots[0], comptime_scope_unapplied(names.module_none()))
-            returns.push(ComptimeScopeReturn{row: module_environments[current].module_row, slot: ^^active})
-        }
-        wm_keys: [loop (wm, _) in cached_scopes { wm }]
-        loop wm in wm_keys {
-            if cached_scopes.remove(wm) == .Val(slot) {
-                returns.push(ComptimeScopeReturn{row: module_environments[wm].module_row, slot: ^^slot})
-            }
-        }
-        comptime_scope_pool_put_batch(pool, bases, ^returns)
+    if current >= 0 {
+        active: threads_mod.compiler_threads_taken(^comptime_scopes.slots)
+        comptime_scope_pool_put(pool, bases, module_environments[current].module_row, ^^active)
     }
     claimed
 }
@@ -1364,7 +1336,7 @@ claimed2: fn(program: shared3.ProgramTables, available: shared3.ComptimeAvailabl
 // the main thread. No constant has landed for it: a request that reads one
 // does not fold here and folds at its turn.
 fold: fn(program: shared3.ProgramTables, check: shared3.ComptimeItemCheck, source: shared3.ComptimeItemSource) -> foundation.TComptimeValue? {
-    if !check.complete || check.waiting_dependencies.len() > 0 || source.kind == shared3.ComptimeItemKind.DSL {
+    if !check.complete || check.waiting_dependencies.len() > 0 || source.impure || source.step_limit != None || source.kind == shared3.ComptimeItemKind.DSL {
         return None
     }
     if check.request == .Val(request) {
@@ -1751,17 +1723,13 @@ priv comptime_walk_pool_watched: fn(inputs: ComptimeWalkInputs, claims: Receiver
 priv comptime_walk_pool_acquire_scope_in: fn(data: ComptimeWalkInputsData, pool: Shared<ComptimeScopePool>, mod_id: names.ModuleID, version: Int) -> {scope: shared3.ComptimeModuleScope, table: Shared<shared3.ScopeTable>, row: Int}? {
     row: shared3.registration_module_index2(data.program.registration_graph, mod_id) ?? return None
     base: comptime_base(data.program, mod_id, version, data.bases) ?? return None
-    if comptime_scope_pool_take_from(pool, row, version, trust_evicted: true) == .Val(pooled) {
+    if comptime_scope_pool_take_from(pool, row, version) == .Val(pooled) {
         return Val({scope: ^^pooled, table: base.table.copy(), row: row})
     }
     scope_guard: base.light.guard_read()
     ^type_delta: [foundation.InternerDelta]{}
-    light_table: if scope_guard.value.table.base_binding_count > 0 && scope_guard.value.table.light_types.len() == scope_guard.value.table.bindings.len() {
-        shared3.scope_light_copy(data.program.registration_graph.interner, ^type_delta, scope_guard.value.table)
-    } else {
-        table_guard: base.table.guard_read()
-        shared3.scope_light_copy(data.program.registration_graph.interner, ^type_delta, table_guard.value)
-    }
+    table_guard: base.table.guard_read()
+    light_table: shared3.scope_light_copy(data.program.registration_graph.interner, ^type_delta, table_guard.value)
     Val({
         scope: shared3.ComptimeModuleScope{
             module_identity: scope_guard.value.module_identity,
@@ -1774,24 +1742,6 @@ priv comptime_walk_pool_acquire_scope_in: fn(data: ComptimeWalkInputsData, pool:
         table: base.table.copy(),
         row: row,
     })
-}
-
-priv comptime_walk_pool_return_scopes: fn(pool: Shared<ComptimeScopePool>, bases: Shared<ComptimeBases>, active_row: Int, active: ^^shared3.ComptimeModuleScope?, cached_scopes: ^[U32:shared3.ComptimeModuleScope], cached_rows: [U32:Int]) {
-    ^returns: [ComptimeScopeReturn]{}
-    if active_row >= 0 {
-        if ^^active == .Val(slot) {
-            returns.push(ComptimeScopeReturn{row: active_row, slot: ^^slot})
-        }
-    }
-    mod_ids: [loop (id, _) in cached_scopes { id }]
-    loop id in mod_ids {
-        if cached_scopes.remove(id) == .Val(slot) {
-            if cached_rows.get(id) == .Val(row) {
-                returns.push(ComptimeScopeReturn{row: row, slot: ^^slot})
-            }
-        }
-    }
-    comptime_scope_pool_put_batch(pool, bases, ^returns)
 }
 
 priv comptime_walk_check_one_in: fn(data: ComptimeWalkInputsData, environment: ^shared3.ScopeEnvironment, comptime_scopes: ^shared3.ComptimeScopes, core_reader: ^codec.BodyCodecIn, job: ComptimeFunctionJob, core_owner: foundation.SymbolID, core_pos: Int, core_size: Int, core_bytes: ^^[U8]) -> {check: shared3.ComptimeFunctionResult?, core_pos: Int, core_size: Int} {
@@ -1823,7 +1773,7 @@ priv comptime_walk_check_one_in: fn(data: ComptimeWalkInputsData, environment: ^
 // walk (eliminating per-job rwlock atomic contention across cores), pulls
 // module-clustered job batches from the shared channel, acquires each module's
 // light scope once per batch, decodes held Core body records in parallel with
-// a persistent reader, and returns cached scopes to the lock-separated pool on exit.
+// a persistent reader, and returns each rolled-back scope to the pool on module switches.
 priv comptime_walk_pool_checks: fn(inputs: ComptimeWalkInputs, claims: Receiver<ComptimeWalkPoolBatch>, answers: Sender<[ComptimeWalkAnswer]>) Err! {
     #Context(thread_demand: Val(shared3.thread_demand_new())) {
         inputs_guard: inputs.shared.guard_read()
@@ -1835,9 +1785,6 @@ priv comptime_walk_pool_checks: fn(inputs: ComptimeWalkInputs, claims: Receiver<
         ^active_mod: names.module_none()
         ^active_row: -1
         ^has_active: false
-        ^cached_scopes: [U32:shared3.ComptimeModuleScope]{}
-        ^cached_tables: [U32:Shared<shared3.ScopeTable>]{}
-        ^cached_rows: [U32:Int]{}
         ^unenterable: [U32:Bool]{}
         loop {
             ^batch: claims.receive() !! break
@@ -1855,51 +1802,24 @@ priv comptime_walk_pool_checks: fn(inputs: ComptimeWalkInputs, claims: Receiver<
                     skip
                 }
                 if !has_active || active_mod != mod_id || comptime_scopes.slots[0].version != batch_version {
-                    if has_active && active_mod != mod_id {
-                        if cached_scopes.len() >= 256 {
-                            cached_scopes.clear()
-                            cached_tables.clear()
-                            cached_rows.clear()
-                        }
+                    if has_active {
                         prev: replace(^comptime_scopes.slots[0], comptime_scope_unapplied(names.module_none()))
-                        cached_scopes[active_mod.id] = ^^prev
-                        has_active = false
-                        active_row = -1
-                    }
-                    ^loaded: false
-                    if has_active && active_mod == mod_id {
-                        has_active = false
-                        active_row = -1
-                    } else if cached_scopes.remove(mod_id.id) == .Val(kept) {
-                        if kept.version == batch_version || kept.constants.len() == 0 {
-                            if cached_tables.get(mod_id.id) == .Val(tbl) {
-                                ^reused: ^^kept
-                                reused.version = batch_version
-                                comptime_scopes.slots[0] = ^^reused
-                                comptime_scopes.current = 0
-                                environment.module_scope = Val(tbl.copy())
-                                active_mod = mod_id
-                                active_row = cached_rows.get(mod_id.id) ?? -1
-                                has_active = true
-                                loaded = true
-                            }
+                        if active_mod != mod_id {
+                            comptime_scope_pool_put(pool, bases, active_row, ^^prev)
                         }
+                        has_active = false
                     }
-                    if !loaded {
-                        if comptime_walk_pool_acquire_scope_in(inputs_guard.value, pool, mod_id, batch_version) == .Val(acquired) {
-                            cached_tables[mod_id.id] = acquired.table.copy()
-                            cached_rows[mod_id.id] = acquired.row
-                            environment.module_scope = Val(^^acquired.table)
-                            comptime_scopes.slots[0] = ^^acquired.scope
-                            comptime_scopes.current = 0
-                            active_mod = mod_id
-                            active_row = acquired.row
-                            has_active = true
-                        } else {
-                            unenterable[mod_id.id] = true
-                            batch_answers.push(ComptimeWalkAnswer{slot: 0, job: ^^job, check: None, entered: false, failure: None})
-                            skip
-                        }
+                    if comptime_walk_pool_acquire_scope_in(inputs_guard.value, pool, mod_id, batch_version) == .Val(acquired) {
+                        environment.module_scope = Val(^^acquired.table)
+                        comptime_scopes.slots[0] = ^^acquired.scope
+                        comptime_scopes.current = 0
+                        active_mod = mod_id
+                        active_row = acquired.row
+                        has_active = true
+                    } else {
+                        unenterable[mod_id.id] = true
+                        batch_answers.push(ComptimeWalkAnswer{slot: 0, job: ^^job, check: None, entered: false, failure: None})
+                        skip
                     }
                 }
                 checked: comptime_walk_check_one_in(inputs_guard.value, ^environment, ^comptime_scopes, ^core_reader, job, pool_job.core_owner, pool_job.core_pos, pool_job.core_size, ^^pool_job.core_bytes)
@@ -1907,11 +1827,9 @@ priv comptime_walk_pool_checks: fn(inputs: ComptimeWalkInputs, claims: Receiver<
             }
             comptime_walk_answer_batch(answers, ^^batch_answers)!
         }
-        if has_active || cached_scopes.len() > 0 {
-            active_slot: if has_active {
-                Val(replace(^comptime_scopes.slots[0], comptime_scope_unapplied(names.module_none())))
-            } else { None }
-            comptime_walk_pool_return_scopes(pool, bases, active_row, ^^active_slot, ^cached_scopes, cached_rows)
+        if has_active {
+            active: replace(^comptime_scopes.slots[0], comptime_scope_unapplied(names.module_none()))
+            comptime_scope_pool_put(pool, bases, active_row, ^^active)
         }
     }
 }

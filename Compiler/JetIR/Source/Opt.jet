@@ -49,6 +49,8 @@
 // Selection reads every operand of an instruction before it writes the
 // instruction's result (the builder already emits `add s <- s, one`), so a
 // pass may make a result slot equal to an operand slot.
+use int_calls: "OptIntCalls.jet"
+use call_ranges: "OptRange.jet"
 use threads_mod: jet_foundation.threads
 use {
     collections: jet_foundation.collections
@@ -135,21 +137,27 @@ module_start_kept: fn(m: ^shared3.Module, options: shared3.Options, threads: thr
     ^has_retained: false
     ^has_ir_ops: false
     ^has_marked: false
-    loop f in m.functions {
+    ^live: [Bool]{}
+    filter_retained: kept.start == ""
+    loop (id, f) in m.functions {
+        if filter_retained && !has_retained && f.retained_walk {
+            live.try_reserve(m.functions.len()) !! ()
+            loop _ in 0..<id { live.push(true) }
+        }
         if f.retained_walk {
             has_retained = true
         } else {
             if f.op.len() > 0 { has_ir_ops = true }
             if f.inline_always { has_marked = true }
         }
+        if filter_retained && has_retained { live.push(!f.retained_walk) }
     }
-    if has_retained && kept.start == "" {
+    if has_retained && filter_retained {
         if has_ir_ops {
-            live: [loop f in m.functions { !f.retained_walk }]
-            report.lint = shared3.module4(^m, "ir.build", threads, live)
+            report.lint = shared3.module4(^m, "ir.build", threads, live, trace_sink)
         }
     } else {
-        report.lint = shared3.module_kept(^m, "ir.build", threads, ^kept)
+        report.lint = shared3.module_kept(^m, "ir.build", threads, ^kept, trace_sink)
     }
     if trace_sink == .Val(sink) && kept.start != "" {
         sink.progress("counters.ir.opt.checks_kept", kept.hits, kept.hits + kept.misses)
@@ -247,6 +255,7 @@ BodyWork: struct {
     facts: Bool,
     facts_loops_only: Bool{false},
     versions: Bool,
+    bounds: call_ranges.CallBounds{call_ranges.CallBounds{}},
     lint: Bool,
     drop: Bool,
     licm: Bool,
@@ -282,6 +291,7 @@ bodies2: fn(view: shared3.Module, functions: ^[shared3.Function], work: BodyWork
         weights.push(weight)
         total += weight
     }
+    if total == 0 { return }
     workers: if work.serial { 1 } else { threads_mod.compiler_threads_admit(threads, count, total, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0) }
     if workers <= 1 {
         ^data_cache: if work.lint { shared3.data_cache2(view) } else { [U8]{} }
@@ -291,6 +301,20 @@ bodies2: fn(view: shared3.Module, functions: ^[shared3.Function], work: BodyWork
                 body_run(view, work, options, lint, pass, ^functions[id], ^data_cache, ^report, ^found)
             }
         }
+        return
+    }
+    // Avoid moving retained signatures into and out of worker buffers.
+    // The sparse path preserves function order and the original row IDs.
+    if options.level == 0 && selected.is_empty() && weights.contains(0) {
+        ^active: [Int]{}
+        ^costs: [Int]{}
+        loop (id, weight) in weights {
+            if weight == 0 { skip }
+            active.push(id)
+            costs.push(weight)
+        }
+        lanes: if active.len() < workers { active.len() } else { workers }
+        bodies_partitioned(view, ^functions, costs, lanes, work, options, lint, pass, ^report, ^found, active)
         return
     }
     bodies_partitioned(view, ^functions, weights, workers, work, options, lint, pass, ^report, ^found, selected)
@@ -381,7 +405,7 @@ bodies_part_run: fn(view: shared3.Module, functions: ^^[shared3.Function], work:
 body_run: fn(view: shared3.Module, work: BodyWork, options: shared3.Options, lint: shared3.Context2, pass: String, f: ^shared3.Function, data_cache: ^[U8], report: ^shared3.Report, found: ^[shared3.Finding]) {
     if f.retained_walk { return }
     if work.expand { shared3.drop_lists_expand(^f) }
-    if work.versions { version_body(view, ^f, options, lint, ^report) }
+    if work.versions { version_body(view, ^f, options, lint, ^report, work.bounds) }
     if work.facts { ^_: ssa_facts(view, ^f, options, lint, ^report, work.facts_loops_only) }
     if work.licm && shared3.with(view, work.stop_keys, work.safe_routes, work.routes, ^f) > 0 {
         if options.verify { ^_: shared3.lint2(view, lint, f, "licm", ^report) }
@@ -469,8 +493,8 @@ post_loops2: fn(m: ^shared3.Module, functions: ^[shared3.Function], loop_ids: [I
 // every body and the report are the same for any thread count. IR Lint
 // (`options.verify`) reads the whole module, so it keeps them on the
 // calling thread.
-version_entries2: fn(m: ^shared3.Module, functions: ^[shared3.Function], options: shared3.Options, lint: shared3.Context2, threads: threads_mod.CompilerThreads, report: ^shared3.Report) {
-    work: BodyWork{facts: false, versions: true, lint: false, drop: false, licm: false, strength: false, strip_mine: false, serial: options.verify, poll: -1, trap: -1, turn: -1, stop_keys: [Bool]{}, safe_routes: [Int]{}, routes: shared3.licm_routes_none()}
+version_entries2: fn(m: ^shared3.Module, functions: ^[shared3.Function], options: shared3.Options, lint: shared3.Context2, threads: threads_mod.CompilerThreads, report: ^shared3.Report, bounds: ^^call_ranges.CallBounds) {
+    work: BodyWork{bounds: ^^bounds, facts: false, versions: true, lint: false, drop: false, licm: false, strength: false, strip_mine: false, serial: options.verify, poll: -1, trap: -1, turn: -1, stop_keys: [Bool]{}, safe_routes: [Int]{}, routes: shared3.licm_routes_none()}
     ^lent: shared3.lend2(^m)
     ^found: [shared3.Finding]{}
     bodies2(lent, ^functions, work, options, lint, "", threads, ^report, ^found)
@@ -478,8 +502,8 @@ version_entries2: fn(m: ^shared3.Module, functions: ^[shared3.Function], options
 }
 
 // One body's entry versioning and SSA round trip (ir_opt_version_entries).
-version_body: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options, lint: shared3.Context2, report: ^shared3.Report) {
-    if f.cold || !shared3.range_wanted(m, f) || shared3.entry2(m, ^f) == 0 {
+version_body: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options, lint: shared3.Context2, report: ^shared3.Report, bounds: call_ranges.CallBounds) {
+    if f.cold || !shared3.range_wanted(m, f) || shared3.entry2(m, ^f, bounds) == 0 {
         return
     }
     if options.verify && !shared3.lint2(m, lint, f, "version", ^report) {
@@ -1358,18 +1382,24 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
         if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
         // A List's header or a local struct is in registers now, so its
         // small buffer or boxed field is no longer stored in memory.
+        ^new_boxes: false
         if replaced > 0 && caps.boxes && enabled2(options, "localbox") {
             box_notes = [String]{}
             if shared3.opt_local_boxes(m, ^out, ^box_notes, ^box_frame_used, box_drops) > 0 {
                 if checking { checking = shared3.lint2(m, lint, out, "localbox", ^report) }
                 shared3.with2(m, ^out, ^scratch, ^report)
                 if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
-                shared3.facts_refill(out, ^scratch.facts)
-                second: shared3.replace2(m, ^out, scratch.facts, level >= 2 && enabled2(options, "promote"))
-                report.aggregates_replaced += second
-                if second > 0 { shared3.with2(m, ^out, ^scratch, ^report) }
-                if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
+                new_boxes = true
             }
+        }
+        // Simplifying a replaced field can remove the last escape of a
+        // nested aggregate. Retry once, without promoting loans twice.
+        if new_boxes || (level >= 2 && replaced > 0 && !out.cold && out.op.contains(shared3.Op2.StackAddress)) {
+            shared3.facts_refill(out, ^scratch.facts)
+            second: shared3.replace2(m, ^out, scratch.facts, new_boxes && level >= 2 && enabled2(options, "promote"))
+            report.aggregates_replaced += second
+            if second > 0 { shared3.with2(m, ^out, ^scratch, ^report) }
+            if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
         }
     }
     if box_notes.len() > 0 { foundation.compiler_transfer_rows<String>(^report.steps, ^box_notes) }
@@ -1458,7 +1488,7 @@ priv opt_ssa_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.
     if !ssa_valid(m, f, scratch.ssa, options, ^report) {
         return
     }
-    more: shared3.opt_int_facts(m, ^f, ^scratch.ssa)
+    more: shared3.opt_int_facts(m, ^f, ^scratch.ssa, options.level >= 2)
     report.int_facts += more
     if more > 0 { shared3.with2(m, ^f, ^scratch, ^report) }
 }
@@ -1481,7 +1511,7 @@ priv opt_ssa_facts_with: fn(m: shared3.Module, f: ^shared3.Function, options: sh
     shared3.rebuild(f, ^s)
     if !ssa_valid(m, f, s, options, ^report) { return -1 }
     traps: if ranges && !loops_only { shared3.range_traps(m, f) } else { 0 }
-    ^facts: if ranges { shared3.opt_int_facts(m, ^f, ^s) } else { 0 }
+    ^facts: if ranges { shared3.opt_int_facts(m, ^f, ^s, options.level >= 2) } else { 0 }
     // The stop points the ranges dropped leave the form stale, and the values
     // they kept unbounded at a join bounded now: one more round on a fresh
     // form (skipped on fast O0).
@@ -1489,7 +1519,7 @@ priv opt_ssa_facts_with: fn(m: shared3.Module, f: ^shared3.Function, options: sh
     if !loops_only && facts > 0 && shared3.range_traps(m, f) + quiet < traps {
         shared3.rebuild(f, ^s)
         if !ssa_valid(m, f, s, options, ^report) { return -1 }
-        facts += shared3.opt_int_facts(m, ^f, ^s)
+        facts += shared3.opt_int_facts(m, ^f, ^s, options.level >= 2)
     }
     report.int_facts += facts
     report.ssa_functions += 1
@@ -2952,9 +2982,23 @@ optimize_module_kept: fn(m: ^Module, options: Options, threads: threads_mod.Comp
         sink.end("ir.opt.scheduled", fn_count)
         if kept.start != "" { sink.progress("counters.ir.opt.bodies_kept", kept.hits, kept.hits + kept.misses) }
     }
+    // Body caches and inlining are local. Apply caller-dependent proofs
+    // only to the final image, after publishing reusable bodies.
+    ^bounds: call_ranges.CallBounds{}
+    if enabled2(options, "range") && enabled2(options, "ssa") && report.lint.len() == 0 {
+        bounds = int_calls.solve(m, functions)
+        loop id in 0..<functions.len() {
+            if !int_calls.wanted(m, functions[id], bounds, id) { skip }
+            ^form: build4(functions[id])
+            if !ssa_valid(m, functions[id], form, options, ^report) { break }
+            report.int_facts += call_ranges.opt_int_facts_with_predicates(m, ^functions[id], ^form, m.field_ranges, level >= 2, bounds, id)
+            report.ssa_functions += 1
+            if options.verify { ^_: lint2(m, entry_lint, functions[id], "range", ^report) }
+        }
+    }
     version_entries: level >= 2 && enabled2(options, "version") && enabled2(options, "range") && enabled2(options, "ssa")
     if version_entries {
-        version_entries2(^m, ^functions, options, entry_lint, threads, ^report)
+        version_entries2(^m, ^functions, options, entry_lint, threads, ^report, ^^bounds)
     }
     do_reduce: enabled2(options, "reduce")
     do_licm: enabled2(options, "licm")
@@ -3771,16 +3815,17 @@ priv DropListExpanded: struct {
     call_move_masks: [Int],
 }
 
-priv drop_lists_expand_into: fn(f: Function, id: Int, out: ^[DropListExpanded]) {
+priv drop_lists_expand_into: fn(f: Function, id: Int, out: ^[DropListExpanded], moved: ^[Int], open: ^[I64], sites: ^[Int]) {
     ^grown: 0
-    ^top: -1
     old_n: f.op.len()
+    sites.clear()
     loop at in 0..<old_n {
         if f.op[at] != .DropList { skip }
-        if top < 0 { top = at }
+        sites.push(at)
         grown += f.c[at] - 1
     }
-    if top < 0 { return }
+    if sites.is_empty() { return }
+    sites.push(old_n)
     new_n: old_n + grown
     has_meta: opt_has_own_meta(f)
     ^op: [Op2]{}
@@ -3795,50 +3840,66 @@ priv drop_lists_expand_into: fn(f: Function, id: Int, out: ^[DropListExpanded]) 
     b.try_reserve(new_n) !! ()
     c.try_reserve(new_n) !! ()
     code_line.try_reserve(new_n) !! ()
-    ^moved: [Int]{}
+    moved.clear()
+    open.clear()
     if has_meta { moved.try_reserve(old_n + 1) !! () }
-    ^open: [I64]{}
-    loop at in 0..<old_n {
+    // Append long unchanged runs a column at a time. Patch structured
+    // links from the original op stream, including links across runs.
+    ^start: 0
+    loop end in sites {
+        base: op.len()
+        bulk: end - start >= 16
+        if bulk {
+            op.extend(f.op[start..<end])
+            dst.extend(f.dst[start..<end])
+            a.extend(f.a[start..<end])
+            b.extend(f.b[start..<end])
+            c.extend(f.c[start..<end])
+            code_line.extend(f.code_line[start..<end])
+        }
+        loop at in start..<end {
+            kind: f.op[at]
+            to: base + (at - start)
+            if has_meta { moved.push(to) }
+            if !bulk {
+                op.push(kind.copy())
+                dst.push(f.dst[at])
+                a.push(f.a[at])
+                b.push(f.b[at])
+                c.push(f.c[at])
+                code_line.push(f.code_line[at])
+            }
+            if kind == .Block || kind == .Loop {
+                open.push(I64{to})
+            } else if kind == .If {
+                b[to] = -1
+                open.push(I64{to})
+            } else if kind == .Else {
+                b[Int{open[open.len() - 1]}] = to
+            } else if kind == .End {
+                opener: Int{construct_closed(^open)}
+                a[to] = opener
+                if op[opener] == .If {
+                    c[opener] = to
+                    if b[opener] >= 0 { a[b[opener]] = to }
+                } else {
+                    a[opener] = to
+                }
+            }
+        }
+        if end == old_n { break }
         if has_meta { moved.push(op.len()) }
-        kind: f.op[at]
-        line: f.code_line[at]
-        if kind == .DropList {
-            first: f.b[at]
-            count: f.c[at]
-            loop k in 0..<count {
-                op.push(.Drop)
-                dst.push(-1)
-                a.push(f.args[first + k])
-                b.push(-1)
-                c.push(-1)
-                code_line.push(line)
-            }
-            skip
+        first: f.b[end]
+        line: f.code_line[end]
+        loop k in 0..<f.c[end] {
+            op.push(.Drop)
+            dst.push(-1)
+            a.push(f.args[first + k])
+            b.push(-1)
+            c.push(-1)
+            code_line.push(line)
         }
-        to: op.len()
-        op.push(kind.copy())
-        dst.push(f.dst[at])
-        a.push(f.a[at])
-        b.push(f.b[at])
-        c.push(f.c[at])
-        code_line.push(line)
-        if kind == .Block || kind == .Loop {
-            open.push(I64{to})
-        } else if kind == .If {
-            b[to] = -1
-            open.push(I64{to})
-        } else if kind == .Else {
-            b[Int{open[open.len() - 1]}] = to
-        } else if kind == .End {
-            opener: Int{construct_closed(^open)}
-            a[to] = opener
-            if op[opener] == .If {
-                c[opener] = to
-                if b[opener] >= 0 { a[b[opener]] = to }
-            } else {
-                a[opener] = to
-            }
-        }
+        start = end + 1
     }
     ^unsafe_ranges: [Int]{}
     ^borrow_moves: [Int]{}
@@ -3904,24 +3965,38 @@ priv drop_lists_expand_into: fn(f: Function, id: Int, out: ^[DropListExpanded]) 
     })
 }
 
-priv drop_lists_range: fn(functions: [Function], start: Int, end: Int) -> [DropListExpanded] {
+priv DROP_LIST_CHUNK: 4
+priv DROP_LIST_LARGE: 1024
+
+// Claim short contiguous ranges. A mixed module can have long runs of
+// empty signatures, so give the next range to the first available worker
+// without a serial weight scan over the wide function headers.
+priv drop_lists_worker: fn(functions: [Function], cursor: Atomic<Int>) -> [DropListExpanded] {
     ^out: [DropListExpanded]{}
-    loop id in start..<end {
-        if functions[id].retained_walk { skip }
-        drop_lists_expand_into(functions[id], id, ^out)
+    ^moved: [Int]{}
+    ^open: [I64]{}
+    ^sites: [Int]{}
+    chunk: if functions.len() < DROP_LIST_LARGE { 1 } else { DROP_LIST_CHUNK }
+    loop {
+        start: cursor.add(chunk)
+        if start >= functions.len() { break }
+        end: if start + chunk < functions.len() { start + chunk } else { functions.len() }
+        loop id in start..<end {
+            if functions[id].retained_walk || functions[id].op.is_empty() { skip }
+            drop_lists_expand_into(functions[id], id, ^out, ^moved, ^open, ^sites)
+        }
     }
     out
 }
 
-priv drop_lists_parts: fn(functions: [Function], bounds: [Int], at: Int, workers: Int, out: ^[[DropListExpanded]]) {
-    if at >= workers { return }
-    if at == workers - 1 {
-        out.push(drop_lists_range(functions, bounds[at], bounds[at + 1]))
+priv drop_lists_parts: fn(functions: [Function], cursor: Atomic<Int>, workers: Int, out: ^[[DropListExpanded]]) {
+    if workers <= 1 {
+        out.push(drop_lists_worker(functions, cursor))
         return
     }
     ir_opt_drop_lists_group: #Task(.Group) {
-        head: #Task drop_lists_range(functions, bounds[at], bounds[at + 1])
-        drop_lists_parts(functions, bounds, at + 1, workers, ^out)
+        head: #Task drop_lists_worker(functions, cursor)
+        drop_lists_parts(functions, cursor, workers - 1, ^out)
         out.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -3937,6 +4012,26 @@ priv drop_lists_release: fn(parts: ^^[[DropListExpanded]]) {
     }
 }
 
+// Resolve both indexed rows once for the whole column exchange.
+priv drop_lists_install: fn(f: ^Function, expanded: ^DropListExpanded) {
+    swap(^f.op, ^expanded.op)
+    swap(^f.dst, ^expanded.dst)
+    swap(^f.a, ^expanded.a)
+    swap(^f.b, ^expanded.b)
+    swap(^f.c, ^expanded.c)
+    swap(^f.code_line, ^expanded.code_line)
+    if expanded.has_meta {
+        swap(^f.unsafe_ranges, ^expanded.unsafe_ranges)
+        swap(^f.borrow_moves, ^expanded.borrow_moves)
+        swap(^f.owned_loads, ^expanded.owned_loads)
+        swap(^f.transfer_copies, ^expanded.transfer_copies)
+        swap(^f.prefill_copies, ^expanded.prefill_copies)
+        swap(^f.borrow_copies, ^expanded.borrow_copies)
+        swap(^f.retire_stores, ^expanded.retire_stores)
+        swap(^f.call_move_masks, ^expanded.call_move_masks)
+    }
+}
+
 // Every DropList of `m` as the Drops it stands for (ir_drop_lists_expand),
 // each body on its own; a module without them (IRModule.drop_lists) stays as
 // it is. Whatever reads bodies after the ownership check calls it first: no
@@ -3946,45 +4041,33 @@ drop_lists_module: fn(m: ^Module, options: Options, threads: threads_mod.Compile
     m.drop_lists = false
     count: m.functions.len()
     if count == 0 { return }
-    ^weights: [Int]{}
-    ^total: 0
-    weights.try_reserve(count) !! ()
-    loop id in 0..<count {
-        w: if m.functions[id].retained_walk { 0 } else { 1 + m.functions[id].op.len() }
-        weights.push(w)
-        total += w
+    // Avoid a serial instruction census once there are enough headers
+    // to distribute. Small, dense modules use instruction counts.
+    workers: if count >= DROP_LIST_LARGE {
+        chunks: (count + DROP_LIST_CHUNK - 1) /% DROP_LIST_CHUNK
+        threads_mod.compiler_threads_admit(threads, chunks, count, 64, 0, 0)
+    } else {
+        ^work: 0
+        loop id in 0..<count {
+            if !m.functions[id].retained_walk { work += 1 + m.functions[id].op.len() }
+        }
+        if work == 0 { return }
+        threads_mod.compiler_threads_admit(threads, count, work, 512, 0, 0)
     }
-    if total == 0 { return }
-    workers: threads_mod.compiler_threads_admit(threads, count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     if workers <= 1 {
         loop id in 0..<count {
             if !m.functions[id].retained_walk { drop_lists_expand(^m.functions[id]) }
         }
         return
     }
-    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    cursor: Atomic<Int>.new(0)
     ^parts: [[DropListExpanded]]{}
     parts.try_reserve(workers) !! ()
-    drop_lists_parts(m.functions, bounds, 0, workers, ^parts)
+    drop_lists_parts(m.functions, cursor, workers, ^parts)
     loop p in 0..<parts.len() {
         loop k in 0..<parts[p].len() {
             id: parts[p][k].id
-            swap(^m.functions[id].op, ^parts[p][k].op)
-            swap(^m.functions[id].dst, ^parts[p][k].dst)
-            swap(^m.functions[id].a, ^parts[p][k].a)
-            swap(^m.functions[id].b, ^parts[p][k].b)
-            swap(^m.functions[id].c, ^parts[p][k].c)
-            swap(^m.functions[id].code_line, ^parts[p][k].code_line)
-            if parts[p][k].has_meta {
-                swap(^m.functions[id].unsafe_ranges, ^parts[p][k].unsafe_ranges)
-                swap(^m.functions[id].borrow_moves, ^parts[p][k].borrow_moves)
-                swap(^m.functions[id].owned_loads, ^parts[p][k].owned_loads)
-                swap(^m.functions[id].transfer_copies, ^parts[p][k].transfer_copies)
-                swap(^m.functions[id].prefill_copies, ^parts[p][k].prefill_copies)
-                swap(^m.functions[id].borrow_copies, ^parts[p][k].borrow_copies)
-                swap(^m.functions[id].retire_stores, ^parts[p][k].retire_stores)
-                swap(^m.functions[id].call_move_masks, ^parts[p][k].call_move_masks)
-            }
+            drop_lists_install(^m.functions[id], ^parts[p][k])
         }
     }
     drop_lists_release(^^parts)

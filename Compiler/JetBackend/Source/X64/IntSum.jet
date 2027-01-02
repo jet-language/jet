@@ -153,7 +153,6 @@ x64_int_sum_leaf: fn() -> encoder.X64SimdLeaf {
     encoder.x64_test_rr(^code, encoder.X64_R8, encoder.X64_R8)
     avx_declines.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE))
     loop lane in lanes { x64_int_sum_fold_ymm(^code, lane, ^avx_declines) }
-    encoder.x64_vzeroupper(^code)
     avx2_done: encoder.x64_jmp_rel32(^code)
 
     // --- AVX-512 path (32 elements / 256 bytes per step) ---
@@ -204,13 +203,29 @@ x64_int_sum_leaf: fn() -> encoder.X64SimdLeaf {
         encoder.x64_evex_vextracti64x4(^code, 4, lane, 1)
         x64_int_sum_fold_ymm(^code, 4, ^avx_declines)
     }
+    // Both paths retain the bias in ymm3. Fold each remaining whole
+    // vector in source order after checking all four words for big Ints.
+    encoder.x64_patch_rel32(^code.bytes, avx2_done, code.bytes.len())
+    vector_tail: code.bytes.len()
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R9, 4)
+    partial: encoder.x64_jcc_rel32(^code, encoder.X64Cond.L)
+    encoder.x64_vmovdqu_load(^code, true, 0, encoder.X64_RDI, 0)
+    encoder.x64_vex_rr(^code, 1, 1, true, 0xd4, 0, 0, 3)
+    encoder.x64_vmovmskpd(^code, true, encoder.X64_R8, 0)
+    encoder.x64_test_rr(^code, encoder.X64_R8, encoder.X64_R8)
+    avx_declines.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE))
+    x64_int_sum_fold_ymm(^code, 0, ^avx_declines)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDI, 32)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_R9, 4)
+    another: encoder.x64_jmp_rel32(^code)
+    encoder.x64_patch_rel32(^code.bytes, another, vector_tail)
+    encoder.x64_patch_rel32(^code.bytes, partial, code.bytes.len())
     encoder.x64_vzeroupper(^code)
 
-    // --- Scalar tail (remaining 0..31 elements) ---
+    // Scalar tail: at most three words after AVX, seven otherwise.
     tail: code.bytes.len()
     encoder.x64_patch_rel32(^code.bytes, short_to_tail, tail)
     encoder.x64_patch_rel32(^code.bytes, sse2_done, tail)
-    encoder.x64_patch_rel32(^code.bytes, avx2_done, tail)
     encoder.x64_test_rr(^code, encoder.X64_R9, encoder.X64_R9)
     to_done: encoder.x64_jcc_rel32(^code, encoder.X64Cond.E)
     single: code.bytes.len()
@@ -276,4 +291,344 @@ x64_int_sum_fold_ymm: fn(code: ^encoder.X64Code, ymm: Int, declines: ^[Int]) {
     x64_int_sum_fold_vex_xmm(^code, ymm, ^declines)
     encoder.x64_vextracti128(^code, 5, ymm, 1)
     x64_int_sum_fold_vex_xmm(^code, 5, ^declines)
+}
+
+// A packed FMA is legal only for an explicitly fused operation. The
+// shared dispatch proves AVX state and AVX2, but FMA is a separate bit.
+// Preserve list addresses and the caller's callee-saved RBX over CPUID.
+priv packed_fma_missing: fn(code: ^encoder.X64Code) -> Int {
+    encoder.x64_push(^code, encoder.X64_RBX)
+    encoder.x64_push(^code, encoder.X64_RCX)
+    encoder.x64_push(^code, encoder.X64_RDX)
+    encoder.x64_mov_ri(^code, encoder.X64_RAX, 1)
+    encoder.x64_cpuid(^code)
+    encoder.x64_test_ri(^code, encoder.X64_RCX, 0x1000)
+    encoder.x64_pop(^code, encoder.X64_RDX)
+    encoder.x64_pop(^code, encoder.X64_RCX)
+    encoder.x64_pop(^code, encoder.X64_RBX)
+    encoder.x64_jcc_rel32(^code, encoder.X64Cond.E)
+}
+
+// vfmadd231ps/pd: dst = a * b + addend. Replay the current block in
+// scalar code if a result is unordered: the software FMA owns NaN payload
+// selection. No store in this block may precede the replay branch.
+priv packed_fma: fn(code: ^encoder.X64Code, double: Bool, dst: Int, a: Int, b: Int, addend: Int) -> Int {
+    encoder.x64_vmovdqa_rr(^code, true, dst, addend)
+    encoder.x64_vex3(^code, 1, 2, double, true, dst, a, b)
+    encoder.x64_byte(^code.bytes, 0xb8)
+    encoder.x64_modrm_reg(^code.bytes, dst, b)
+    encoder.x64_vex_rr(^code, if double { 1 } else { 0 }, 1, true, 0xc2, 15, dst, dst)
+    encoder.x64_byte(^code.bytes, 3)
+    encoder.x64_vpmovmskb(^code, true, encoder.X64_RAX, 15)
+    encoder.x64_test_rr(^code, encoder.X64_RAX, encoder.X64_RAX)
+    encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE)
+}
+
+// Packed F32, Float and signed I32 operations in the each ABI. One YMM register per operation after the
+// invariant scalar arguments. Leave short runs and the final incomplete vector
+// to the checked loop, with RAX naming its next index.
+x64_each_packed_leaf: fn(spec: String) -> encoder.X64SimdLeaf {
+    none: encoder.X64SimdLeaf{bytes: [U8]{}, simd_sites: [Int]{}}
+    shape: spec.bytes()
+    if shape.len() < 7 || (shape.len() - 4) % 3 != 0 { return none }
+    double: spec.starts_with("g")
+    signed: spec.starts_with("i")
+    width: if double { 8 } else { 4 }
+    lanes: 32 /% width
+    pp: if double { 1 } else { 0 }
+    lists: Int{shape[1]} - 48
+    scalars: Int{shape[3]} - 48
+    count: (shape.len() - 4) /% 3
+    if signed && scalars != 0 { return none }
+    if lists < 1 || lists > 4 || scalars < 0 || scalars > 6 || scalars + count > 16 { return none }
+    // A..P name the addend operation by index. Reserve YMM15 for
+    // the unordered mask and decline if replay could repeat a store.
+    ^fused: false
+    ^stored: false
+    loop i in 0..<count {
+        op: Int{shape[4 + 3 * i]}
+        if op == 119 { stored = true }
+        if op >= 65 && op <= 80 {
+            if signed || stored || op - 65 >= i || scalars + count > 15 { return none }
+            fused = true
+        }
+    }
+    ^replay: [Int]{}
+    bases: [Int]{encoder.X64_RDX, encoder.X64_RCX, encoder.X64_R8, encoder.X64_R9}
+    ^code: encoder.x64_code()
+    ^leave: [Int]{}
+    encoder.x64_test_rr(^code, encoder.X64_RDI, encoder.X64_RDI)
+    leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.S))
+    encoder.x64_mov_rr(^code, encoder.X64_R11, encoder.X64_RSI)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_R11, encoder.X64_R11)
+    leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.O))
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Sub, encoder.X64_RSI, encoder.X64_RDI)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_RSI, lanes)
+    leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.L))
+    loop i in 0..<lists {
+        encoder.x64_lea_indexed(^code, bases[i], bases[i], encoder.X64_RDI, width, 0)
+        // Different list slots can denote overlapping views. Even a
+        // one-lane dependence requires the original scalar store order.
+        loop j in 0..<i {
+            encoder.x64_mov_rr(^code, encoder.X64_R11, bases[i])
+            encoder.x64_alu_rr(^code, encoder.X64Alu.Sub, encoder.X64_R11, bases[j])
+            encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_R11, 31)
+            encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R11, 62)
+            leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.BE))
+        }
+    }
+    encoder.x64_push(^code, encoder.X64_RSI)
+    dispatch: encoder.x64_simd_dispatch_head(^code)
+    encoder.x64_pop(^code, encoder.X64_RSI)
+    leave.push(encoder.x64_jmp_rel32(^code))
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx2, code.bytes.len())
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx512, code.bytes.len())
+    encoder.x64_pop(^code, encoder.X64_RSI)
+    if fused { leave.push(packed_fma_missing(^code)) }
+    loop i in 0..<scalars { encoder.x64_vex_rr(^code, 1, 2, true, if double { 0x19 } else { 0x18 }, i, 0, i) }
+    body: code.bytes.len()
+    loop i in 0..<count {
+        at: 4 + 3 * i
+        op: Int{shape[at]}
+        a: Int{shape[at + 1]} - 97
+        b: Int{shape[at + 2]} - 97
+        dst: scalars + i
+        if a < 0 || b < 0 { return none }
+        if op == 108 || op == 119 {
+            if a >= lists { return none }
+            if op == 108 {
+                encoder.x64_vmovdqu_load(^code, true, dst, bases[a], 0)
+            } else {
+                if b >= i { return none }
+                encoder.x64_vmovdqu_store(^code, true, bases[a], 0, scalars + b)
+            }
+        } else if op == 115 {
+            if a >= scalars { return none }
+            encoder.x64_vmovdqa_rr(^code, true, dst, a)
+        } else {
+            if a >= i || b >= i { return none }
+            if op >= 65 && op <= 80 {
+                replay.push(packed_fma(^code, double, dst, scalars + a, scalars + b, scalars + op - 65))
+                skip
+            }
+            if signed {
+                if op != 110 && op != 120 { return none }
+                encoder.x64_vex_rr(^code, 1, 2, true, if op == 110 { 0x39 } else { 0x3d }, dst, scalars + a, scalars + b)
+                skip
+            }
+            opcode: if op == {
+                110 -> 0x5d
+                120 -> 0x5f
+                112 -> 0x58
+                109 -> 0x5c
+                116 -> 0x59
+                100 -> 0x5e
+                113 -> 0x51
+                else -> return none
+            }
+            if op == 113 {
+                encoder.x64_vex_rr(^code, pp, 1, true, opcode, dst, 0, scalars + a)
+            } else {
+                encoder.x64_vex_rr(^code, pp, 1, true, opcode, dst, scalars + a, scalars + b)
+            }
+        }
+    }
+    loop i in 0..<lists { encoder.x64_alu_ri(^code, encoder.X64Alu.Add, bases[i], 32) }
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDI, lanes)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_RSI, lanes)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_RSI, lanes)
+    again: encoder.x64_jcc_rel32(^code, encoder.X64Cond.GE)
+    encoder.x64_patch_rel32(^code.bytes, again, body)
+    loop site in replay { encoder.x64_patch_rel32(^code.bytes, site, code.bytes.len()) }
+    encoder.x64_vzeroupper(^code)
+    loop site in leave { encoder.x64_patch_rel32(^code.bytes, site, code.bytes.len()) }
+    encoder.x64_mov_rr(^code, encoder.X64_RAX, encoder.X64_RDI)
+    done: encoder.x64_jmp_rel32(^code)
+    probe: encoder.x64_simd_dispatch_probe(^code, dispatch)
+    encoder.x64_patch_rel32(^code.bytes, done, code.bytes.len())
+    encoder.X64SimdLeaf{bytes: ^^code.bytes, simd_sites: [Int]{dispatch.simd_site, probe}}
+}
+
+#Test("F32 each checks register, input and list bounds before returning a leaf") {
+    assert_eq(x64_each_packed_leaf("f3s0laalbatabpacwcd").simd_sites.len(), 2)
+    assert_eq(x64_each_packed_leaf("f2s1laasaatabwbc").simd_sites.len(), 2)
+    assert_eq(x64_each_packed_leaf("g3s0laalbanabwcc").simd_sites.len(), 2)
+    assert_eq(x64_each_packed_leaf("i3s0laalbaxabwcc").simd_sites.len(), 2)
+    assert_eq(x64_each_packed_leaf("f1s0laawba").bytes.len(), 0)
+    assert_eq(x64_each_packed_leaf("f1s0laapab").bytes.len(), 0)
+}
+
+#Test("packed FMA requires a live addend and replay before any store") {
+    loop spec in [String]{"g4s0laalbalcaCabwdd", "f4s0laalbalcaCabwdd"} {
+        leaf: x64_each_packed_leaf(spec)
+        assert_eq(leaf.simd_sites.len(), 2)
+        prefix: if spec.starts_with("g") { U8{0xfd} } else { U8{0x7d} }
+        ^found: false
+        loop i in 0..<(leaf.bytes.len() - 4) {
+            if leaf.bytes[i] != U8{0xc4} || leaf.bytes[i + 1] != U8{0xe2} { skip }
+            if leaf.bytes[i + 2] == prefix && leaf.bytes[i + 3] == U8{0xb8} && leaf.bytes[i + 4] == U8{0xd9} {
+                found = true
+                break
+            }
+        }
+        assert(found)
+    }
+    assert(x64_each_packed_leaf("g4s0laalbalcaDabwdd").bytes.is_empty())
+    assert(x64_each_packed_leaf("g4s0laalbalcawdaCab").bytes.is_empty())
+}
+
+// Horizontal leaves share the each-loop ABI. RDI is the first unprocessed
+// index, RSI the end, RDX the list data and RCX the address of private
+// reduction state. Publish only complete vectors. On a decline the original
+// scalar loop sees the original index and state, including checked overflow.
+priv horizontal_merge: fn(code: ^encoder.X64Code, wide: Bool, width: Int, signed: Bool, floating: Bool, sum: Bool, maximum: Bool) {
+    if floating {
+        opcode: if sum { 0x58 } else if maximum { 0x5f } else { 0x5d }
+        encoder.x64_vex_rr(^code, if width == 8 { 1 } else { 0 }, 1, wide, opcode, 0, 0, 1)
+    } else if sum {
+        encoder.x64_vex_rr(^code, 1, 1, wide, if width == 8 { 0xd4 } else { 0xfe }, 0, 0, 1)
+    } else if width == 8 {
+        // Signed comparison also orders unsigned keys biased by the sign bit.
+        encoder.x64_vex_rr(^code, 1, 2, wide, 0x37, 2, 0, 1)
+        encoder.x64_vex_rr(^code, 1, 3, wide, 0x4c, 0, if maximum { 1 } else { 0 }, if maximum { 0 } else { 1 })
+        encoder.x64_byte(^code.bytes, 0x20)
+    } else if width == 4 {
+        opcode: if maximum { 0x3d } else { 0x39 }
+        encoder.x64_vex_rr(^code, 1, 2, wide, if signed { opcode } else { opcode + 2 }, 0, 0, 1)
+    } else {
+        encoder.x64_vex_rr(^code, 1, 1, wide, if maximum { 0xde } else { 0xda }, 0, 0, 1)
+    }
+}
+
+priv horizontal_broadcast: fn(code: ^encoder.X64Code, width: Int, dst: Int, reg: Int) {
+    encoder.x64_vmovq_to_xmm(^code, dst, reg)
+    opcode: if width == 8 { 0x59 } else if width == 4 { 0x58 } else { 0x78 }
+    encoder.x64_vex_rr(^code, 1, 2, true, opcode, dst, 0, dst)
+}
+
+// For extrema, replay zeros and unordered inputs using the source comparison.
+// For checked integer addition, prove every prefix fits before publication.
+// At most 32768 terms plus the seed, each with the upper 16 bits all zero
+// (signed: after adding 2^(bits-17)). This bounds *every* partial sum.
+priv horizontal_check: fn(code: ^encoder.X64Code, reg: Int, width: Int, floating: Bool, signed: Bool, declines: ^[Int]) {
+    if floating {
+        // NEQ_OQ (12) accepts ordered nonzero lanes. All bits must be set.
+        encoder.x64_vex_rr(^code, if width == 8 { 1 } else { 0 }, 1, true, 0xc2, 2, reg, 4)
+        encoder.x64_byte(^code.bytes, 12)
+        encoder.x64_vpmovmskb(^code, true, encoder.X64_RAX, 2)
+        // Writing EAX zero-extends. Add one in 32 bits to test for all ones.
+        code.bytes.extend([U8]{0x83, 0xc0, 0x01})
+    } else {
+        if signed { encoder.x64_vex_rr(^code, 1, 1, true, if width == 8 { 0xd4 } else { 0xfe }, 2, reg, 4) }
+        encoder.x64_vex_rr(^code, 1, 2, true, 0x17, if signed { 2 } else { reg }, 0, 5)
+    }
+    declines.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE))
+}
+
+x64_horizontal_leaf: fn(spec: String) -> encoder.X64SimdLeaf {
+    floating: spec.ends_with("f64") || spec.ends_with("f32")
+    signed: spec.ends_with("i64") || spec.ends_with("i32")
+    width: if spec.ends_with("64") { 8 } else if spec.ends_with("32") { 4 } else { 1 }
+    sum: spec.starts_with("h2s0sum")
+    maximum: spec.starts_with("h2s0max")
+    lanes: if floating && sum { 8 } else { 32 /% width }
+    bias: !floating && !signed && !sum && width == 8
+    checked: !floating && sum
+    ^code: encoder.x64_code()
+    ^leave: [Int]{}
+    ^declines: [Int]{}
+    encoder.x64_test_rr(^code, encoder.X64_RDI, encoder.X64_RDI)
+    leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.S))
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Cmp, encoder.X64_RDI, encoder.X64_RSI)
+    leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.GE))
+    encoder.x64_mov_rr(^code, encoder.X64_R9, encoder.X64_RSI)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_R9, encoder.X64_R9)
+    leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.O))
+    encoder.x64_mov_rr(^code, encoder.X64_R9, encoder.X64_RSI)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Sub, encoder.X64_R9, encoder.X64_RDI)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R9, lanes)
+    leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.L))
+    if floating && sum {
+        encoder.x64_test_ri(^code, encoder.X64_RDI, 7)
+        leave.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE))
+    }
+    dispatch: encoder.x64_simd_dispatch_head(^code)
+    leave.push(encoder.x64_jmp_rel32(^code))
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx2, code.bytes.len())
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx512, code.bytes.len())
+    encoder.x64_lea_indexed(^code, encoder.X64_RDX, encoder.X64_RDX, encoder.X64_RDI, width, 0)
+    encoder.x64_mov_rr(^code, encoder.X64_R8, encoder.X64_RDI)
+    if floating && sum {
+        encoder.x64_vmovdqu_load(^code, true, 0, encoder.X64_RCX, 0)
+        if width == 8 { encoder.x64_vmovdqu_load(^code, true, 3, encoder.X64_RCX, 32) }
+    } else {
+        encoder.x64_load_sized(^code, encoder.X64_RAX, encoder.X64_RCX, 0, width, false)
+        if checked {
+            encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R9, 32768)
+            within: encoder.x64_jcc_rel32(^code, encoder.X64Cond.LE)
+            encoder.x64_mov_ri(^code, encoder.X64_R9, 32768)
+            encoder.x64_patch_rel32(^code.bytes, within, code.bytes.len())
+            encoder.x64_vmovq_to_xmm(^code, 0, encoder.X64_RAX)
+            bits: width * 8 - 16
+            encoder.x64_mov_ri(^code, encoder.X64_RAX, -(1 << bits))
+            horizontal_broadcast(^code, width, 5, encoder.X64_RAX)
+            if signed {
+                encoder.x64_mov_ri(^code, encoder.X64_RAX, 1 << (bits - 1))
+                horizontal_broadcast(^code, width, 4, encoder.X64_RAX)
+            }
+        } else {
+            horizontal_broadcast(^code, width, 0, encoder.X64_RAX)
+            if bias {
+                encoder.x64_mov_ri(^code, encoder.X64_RAX, -9223372036854775808)
+                horizontal_broadcast(^code, width, 4, encoder.X64_RAX)
+                encoder.x64_vex_rr(^code, 1, 1, true, 0xef, 0, 0, 4)
+            }
+            if floating { encoder.x64_vex_rr(^code, 1, 1, true, 0xef, 4, 4, 4) }
+        }
+        if checked || floating { horizontal_check(^code, 0, width, floating, signed, ^declines) }
+    }
+    body: code.bytes.len()
+    encoder.x64_vmovdqu_load(^code, true, 1, encoder.X64_RDX, 0)
+    if bias { encoder.x64_vex_rr(^code, 1, 1, true, 0xef, 1, 1, 4) }
+    if checked || (floating && !sum) { horizontal_check(^code, 1, width, floating, signed, ^declines) }
+    horizontal_merge(^code, true, width, signed, floating, sum, maximum)
+    if floating && sum && width == 8 {
+        encoder.x64_vmovdqu_load(^code, true, 1, encoder.X64_RDX, 32)
+        encoder.x64_vex_rr(^code, 1, 1, true, 0x58, 3, 3, 1)
+    }
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDX, lanes * width)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_R8, lanes)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_R9, lanes)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R9, lanes)
+    again: encoder.x64_jcc_rel32(^code, encoder.X64Cond.GE)
+    encoder.x64_patch_rel32(^code.bytes, again, body)
+    if floating && sum {
+        // The scalar tail still adds to lanes i & 7, then the original
+        // ((0+1)+(2+3))+((4+5)+(6+7)) tree rounds in the item precision.
+        encoder.x64_vmovdqu_store(^code, true, encoder.X64_RCX, 0, 0)
+        if width == 8 { encoder.x64_vmovdqu_store(^code, true, encoder.X64_RCX, 32, 3) }
+    } else {
+        encoder.x64_vextracti128(^code, 1, 0, 1)
+        horizontal_merge(^code, false, width, signed, floating, sum, maximum)
+        ^shift: 8
+        loop shift >= width {
+            // vpsrldq xmm1, xmm0, shift. Only the low live half is used.
+            encoder.x64_vex_rr(^code, 1, 1, false, 0x73, 3, 1, 0)
+            encoder.x64_byte(^code.bytes, shift)
+            horizontal_merge(^code, false, width, signed, floating, sum, maximum)
+            shift = shift >> 1
+        }
+        if bias { encoder.x64_vex_rr(^code, 1, 1, false, 0xef, 0, 0, 4) }
+        encoder.x64_vmovq_from_xmm(^code, encoder.X64_RAX, 0)
+        encoder.x64_store_sized(^code, encoder.X64_RCX, 0, encoder.X64_RAX, width)
+    }
+    encoder.x64_mov_rr(^code, encoder.X64_RDI, encoder.X64_R8)
+    loop site in declines { encoder.x64_patch_rel32(^code.bytes, site, code.bytes.len()) }
+    encoder.x64_vzeroupper(^code)
+    loop site in leave { encoder.x64_patch_rel32(^code.bytes, site, code.bytes.len()) }
+    encoder.x64_mov_rr(^code, encoder.X64_RAX, encoder.X64_RDI)
+    done: encoder.x64_jmp_rel32(^code)
+    probe: encoder.x64_simd_dispatch_probe(^code, dispatch)
+    encoder.x64_patch_rel32(^code.bytes, done, code.bytes.len())
+    encoder.X64SimdLeaf{bytes: ^^code.bytes, simd_sites: [Int]{dispatch.simd_site, probe}}
 }

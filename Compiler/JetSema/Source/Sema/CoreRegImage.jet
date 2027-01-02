@@ -1,4 +1,4 @@
-// Embedded Core registration image (`core.jci`, format `"JTCR"` v3):
+// Embedded Core registration image (`core.jci`, format `"JTCR"` v4):
 // pre-registered Core `SemaRegistrationModule` rows and settled pure Core
 // `SemaComptimeItemValue` constants, baked into the compiler's runtime pack
 // (`JetCLI CoreLibrary.jet`, `Toolchain/RuntimePack.jet`) so a cold compile
@@ -7,7 +7,7 @@
 //
 // Binary layout (all fixed integers little-endian):
 //   [0..4)    magic ("JTCR" = 0x5243544A)
-//   [4..8)    version (u32 = 3)
+//   [4..8)    version (u32 = 4)
 //   [...]     context string (uvarint byte len + UTF-8, `sema_core_jci_context`)
 //   [4B]      module_count (u32)
 //   [8B]      constants_offset (u64)
@@ -257,7 +257,7 @@ priv core_jci_sort_modules: fn(rows: ^[CoreJCIEncodedModule]) {
 }
 
 // Encodes all genuine Core modules of `graph` (`module_is_core`) and settled
-// pure Core module constants (`constants`) into one `"JTCR"` v3 `core.jci` image.
+// pure Core module constants (`constants`) into one `"JTCR"` v4 `core.jci` image.
 core_jci_encode: fn(graph: shared3.RegistrationGraph, constants: [shared3.ComptimeItemValue]) -> [U8] {
     ^shared_names: graph.interner.names.copy()
     ^encoded_modules: [CoreJCIEncodedModule]{}
@@ -345,7 +345,7 @@ core_jci_encode: fn(graph: shared3.RegistrationGraph, constants: [shared3.Compti
     bytes
 }
 
-// Parses only the `"JTCR"` v3 header from a prefix slice (as small as 256 bytes
+// Parses only the `"JTCR"` v4 header from a prefix slice (as small as 256 bytes
 // when `total_size` is supplied from ELF part metadata) without touching any
 // module record page.
 core_jci_head: fn(bytes: [U8], total_size: Int{-1}) -> CoreJCIHead? {
@@ -390,7 +390,7 @@ core_jci_read_header: fn(prefix_in: ^^[U8], total_size: Int) -> shared3.CoreJCI?
     Val(shared3.CoreJCI{bytes: prefix, head: head})
 }
 
-// Parses a full in-memory `"JTCR"` v3 image (used in unit tests and fallback).
+// Parses a full in-memory `"JTCR"` v4 image (used in unit tests and fallback).
 core_jci_read: fn(bytes_in: ^^[U8]) -> shared3.CoreJCI? {
     bytes: ^^bytes_in
     head: core_jci_head(bytes) ?? return None
@@ -425,16 +425,25 @@ priv core_jci_reserve_keys: fn(rows: ^types_mod.SymbolKeyRows, count: Int) {
     rows.mask = mask
 }
 
-// As in symbol_find, closed ranges take precedence. For a new key the
-// unsuccessful open-range lookup already found its insertion slot. Keep
-// that slot and move the validated key, rather than rehashing and copying it.
-priv core_jci_symbol: fn(table: ^types_mod.SymbolTable, key: ^^String) -> foundation.SymbolID? {
-    if key.is_empty() { return Val(foundation.symbol_none()) }
-    hash: names.name_text_hash(key)
+// Resolve duplicate keys against the mapped bytes. An exact match with
+// an interned string also establishes UTF-8 validity for that window.
+priv core_jci_matches: fn(bytes: [U8], start: Int, end: Int, text: String) -> Bool {
+    if text.count_bytes() != end - start { return false }
+    loop (i, byte) in text.bytes() {
+        if bytes[start + i] != byte { return false }
+    }
+    true
+}
+
+priv core_jci_symbol: fn(table: ^types_mod.SymbolTable, bytes: [U8], start: Int, end: Int) -> foundation.SymbolID? {
+    if start == end { return Val(foundation.symbol_none()) }
+    hash: names.name_hash(bytes, start, end)
     ^slot: hash & table.mask
     loop table.slots[slot] != 0 {
         id: table.slots[slot] - 1
-        if types_mod.symbol_table_holds(table, id, hash, key) {
+        at: types_mod.symbol_table_range_of(table, id)
+        index: id - table.ranges[at].base
+        if table.ranges[at].keys.hashes[index] == hash && core_jci_matches(bytes, start, end, table.ranges[at].keys.texts[index]) {
             return Val(foundation.SymbolID{id: checked(U32{id}) ?? return None})
         }
         slot = (slot + 1) & table.mask
@@ -448,12 +457,13 @@ priv core_jci_symbol: fn(table: ^types_mod.SymbolTable, key: ^^String) -> founda
         if entry == 0 { break }
         if (entry >> 32) == hash {
             row: (entry & 0xffffffff) - 1
-            if table.ranges[open].keys.texts[row] == key {
+            if core_jci_matches(bytes, start, end, table.ranges[open].keys.texts[row]) {
                 return Val(foundation.SymbolID{id: checked(U32{base + row}) ?? return None})
             }
         }
         slot = (slot + 1) & mask
     }
+    key: String.from_bytes(bytes[start..<end]) !! return None
     row: table.ranges[open].keys.texts.len()
     if row >= table.ranges[open].bound { return None }
     id: checked(U32{base + row}) ?? return None
@@ -476,12 +486,24 @@ priv core_jci_symbol: fn(table: ^types_mod.SymbolTable, key: ^^String) -> founda
 priv core_jci_key: fn(bytes: [U8], pool: ^codec.BodyCodecIn, graph: ^shared3.RegistrationGraph) -> foundation.SymbolID? {
     span: core_jci_spelling(bytes, ^pool) ?? return None
     if span.start == span.end { return Val(foundation.symbol_none()) }
-    raw: String.from_bytes(bytes[span.start..<span.end]) !! return None
-    if names.name_count(graph.compiler_builtin_names) > 1 && raw.contains(shared3.BUILTIN_MODULE) {
-        key: shared3.core_body_builtin_key(graph, raw) ?? raw
-        return core_jci_symbol(^graph.symbols, ^^key)
+    // Relocate builtin placeholders before probing either symbol range.
+    if names.name_count(graph.compiler_builtin_names) > 1 {
+        marker: shared3.BUILTIN_MODULE
+        size: marker.count_bytes()
+        first: marker.bytes()[0]
+        ^at: span.start
+        loop at <= span.end - size {
+            if bytes[at] == first && core_jci_matches(bytes, at, at + size, marker) {
+                raw: String.from_bytes(bytes[span.start..<span.end]) !! return None
+                if shared3.core_body_builtin_key(graph, raw) == .Val(key) {
+                    return core_jci_symbol(^graph.symbols, key.bytes(), 0, key.count_bytes())
+                }
+                break
+            }
+            at += 1
+        }
     }
-    core_jci_symbol(^graph.symbols, ^^raw)
+    core_jci_symbol(^graph.symbols, bytes, span.start, span.end)
 }
 
 // Read syntax nodes straight into the interner without allocating temporary
@@ -751,6 +773,16 @@ priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3
     if pool.failed || pool.at + payload_len != end { return None }
     pool.indexed = true
     Val(^^pool)
+}
+
+#Test("JCI symbol byte probes respect the window and reject invalid UTF-8") {
+    ^graph: shared3.registration_graph_snapshot()
+    bytes: [U8]{U8{255}, U8{195}, U8{169}, U8{255}}
+    id: core_jci_symbol(^graph.symbols, bytes, 1, 3) ?? panic("valid symbol window")
+    found: types_mod.symbol_find(graph.symbols, "é") ?? panic("missing symbol")
+    assert_eq(id.id, found.id)
+    assert(core_jci_symbol(^graph.symbols, bytes, 1, 2) == None)
+    assert(core_jci_symbol(^graph.symbols, bytes, 1, 4) == None)
 }
 
 #Test("JCI symbol types relocate through the receiving interner and reject old images") {

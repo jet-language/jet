@@ -418,8 +418,74 @@ parsed_cleanly: fn(source: Source, func: foundation.Func, first: Int) -> Bool {
     true
 }
 
-// The types behind the file's declarations, in the order `declare` met them.
+// Only immutable declaration lookups can run ahead of the type interner.
+// None requests the ordinary resolver at the original encounter point.
+initial_signature_type: fn(program: Program, file: File, names: names_mod.NameTable, ty: foundation.Type) -> U32? {
+    if ty == .Int { return Val(TYPE_INT) }
+    if ty == .Bool { return Val(TYPE_BOOL) }
+    if ty == .String { return Val(TYPE_STRING) }
+    if ty == .Float { return Val(TYPE_FLOAT) }
+    if ty == .Char { return Val(TYPE_CHAR) }
+    if ty == .Named(text) && program.initial_types && !program.resolving && program.type_params.len() == 0 {
+        if text == "Range" || text == "Ordering" { return None }
+        decl: decl_written(program, file, names, text)
+        if decl & U32{7} == DECL_TYPE && !program.marked_type[Int{decl >> 3}] { return Val(decl >> 3) }
+        return Val(TYPE_NONE)
+    }
+    None
+}
+
+signature_param: fn(param: foundation.Param, ty: U32) -> U32 {
+    if param.variadic || param.public_label != None || param.declared_view_from_names != None || param.script_variable || param.default_run || ty == TYPE_NONE { return TYPE_NONE }
+    base: if param.zone == .LabelOnly { ty | PARAM_NAMED } else { ty }
+    if param.convention == {
+        .Write -> base | PARAM_WRITE
+        .Move -> base | PARAM_TAKE
+        .Read -> base
+    }
+}
+
+SignaturePlan: struct {
+    marks: [U32]{[U32]{}},
+    plain: [Bool]{[Bool]{}},
+    pattern: [Bool]{[Bool]{}},
+    result: [U32?]{[U32?]{}},
+    labels: [U32]{[U32]{}},
+    params: [U32?]{[U32?]{}},
+}
+
+signature_plan: fn(program: Program, names: names_mod.NameTable, source: Source, file: File, functions: [Int], params: Int) -> SignaturePlan {
+    ^plan: SignaturePlan{}
+    plan.labels.try_reserve(params) !! ()
+    plan.params.try_reserve(params) !! ()
+    ^previous_end: 0
+    loop index in functions {
+        if source.items[index] == .Func(func) {
+            marks: if parsed_cleanly(source, func, previous_end) { marker_head(program, file, names, source, func) } else { MARK_REFUSED }
+            if func.span.end > previous_end { previous_end = func.span.end }
+            admitted: marks & MARK_REFUSED == U32{0} && !declared_twice(program, source, file, index, func)
+            plan.marks.push(marks)
+            plan.plain.push(admitted && func.type_params.len() == 0 && func.head_pattern == None && (!func.diverges || func.return_type == .Val(.Never)))
+            plan.pattern.push(admitted && generic_head(func))
+            loop param in func.params {
+                plan.labels.push(if param.zone == .PositionalOnly { U32{0} } else { param.name.id })
+                known: initial_signature_type(program, file, names, param.ty)
+                plan.params.push(if known == .Val(ty) { Val(signature_param(param, ty)) } else { None })
+            }
+            plan.result.push(if func.return_type == .Val(written) { initial_signature_type(program, file, names, written) } else { Val(TYPE_UNIT) })
+        }
+    }
+    plan
+}
+
 fill: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, source: Source, file: File, source_index: U32) {
+    ^functions: [Int]{}
+    loop (index, item) in source.items { if item == .Func(_) { functions.push(index) } }
+    plan: signature_plan(program, names, source, file, functions, 0)
+    fill_planned(^program, ^columns, names, source, file, source_index, ^^plan)
+}
+
+fill_planned: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, source: Source, file: File, source_index: U32, plan: ^^SignaturePlan) {
     if source.parsed.diagnostics.len() > 0 { program.diagnostic_sources.push(source_index) }
     loop row in source.imports {
         if row.kind == {
@@ -429,37 +495,31 @@ fill: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, sourc
             .File(_, _) -> {}
         }
     }
-    ^previous_end: 0
+    ^function: 0
+    ^parameter: 0
+    program.param_label.extend(^^plan.labels)
+    program.func_marks.extend(^^plan.marks)
     loop index in 0..<source.items.len() {
         if source.items[index] == {
             .Func(func) -> {
                 if func.params.len() > 0 && func.params[0].root { program.root_names[func.name.id] = true }
-                marks: if parsed_cleanly(source, func, previous_end) { marker_head(program, file, names, source, func) } else { MARK_REFUSED }
-                if func.span.end > previous_end { previous_end = func.span.end }
-                program.func_marks.push(marks)
-                plain: func.type_params.len() == 0 && func.head_pattern == None && (!func.diverges || func.return_type == .Val(.Never)) && marks & MARK_REFUSED == U32{0} && !declared_twice(program, source, file, index, func)
-                loop at in 0..<func.params.len() {
-                    ty: type_written(^program, file, names, func.params[at].ty)
-                    refused: func.params[at].variadic || func.params[at].public_label != None || func.params[at].declared_view_from_names != None || func.params[at].script_variable || func.params[at].default_run || ty == U32{0}
-                    base: if func.params[at].zone == .LabelOnly { ty | PARAM_NAMED } else { ty }
+                loop param in func.params {
+                    packed: if plan.params[parameter] == .Val(ready) { ready } else { signature_param(param, type_written(^program, file, names, param.ty)) }
                     program.param_default.push(U32{0})
-                    program.param_label.push(if func.params[at].zone == .PositionalOnly { U32{0} } else { func.params[at].name.id })
-                    program.param_type.push(if refused { U32{0} } else if func.params[at].convention == {
-                        .Write -> base | PARAM_WRITE
-                        .Move -> base | PARAM_TAKE
-                        .Read -> base
-                    })
+                    program.param_type.push(packed)
+                    parameter += 1
                 }
                 program.func_start.push(U32{program.param_type.len()})
-                result: if func.return_type == .Val(written) { type_written(^program, file, names, written) } else { TYPE_UNIT }
-                program.func_result[program.func_fresh.len()] = if plain { result } else { U32{0} }
+                result: if plan.result[function] == .Val(ready) { ready } else if func.return_type == .Val(written) { type_written(^program, file, names, written) } else { TYPE_UNIT }
+                program.func_result[program.func_fresh.len()] = if plan.plain[function] { result } else { U32{0} }
                 if func.declared_return_view_provenance == .Val(views) {
                     program.func_views[U32{program.func_fresh.len()}] = views.copy()
                 }
                 // Only these signatures may be completed later. A rejected
                 // head must not become callable through a second lookup.
-                program.func_extended.push(plain)
-                if generic_head(func) && marks & MARK_REFUSED == U32{0} && !declared_twice(program, source, file, index, func) { program.func_pattern[U32{program.func_fresh.len()}] = U32{0} }
+                program.func_extended.push(plan.plain[function])
+                if plan.pattern[function] { program.func_pattern[U32{program.func_fresh.len()}] = U32{0} }
+                function += 1
                 program.func_fresh.push(U8{0})
             }
             .Struct(def) -> {
@@ -983,6 +1043,19 @@ import_path: fn(source: String, path: String) -> String {
 // Resolve the remaining signature slots after ordinary signatures have
 // interned their types. This keeps existing type numbers and tape rows stable.
 finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[File], sources: [Source]) {
+    lookup: signature_paths(sources)
+    program.resolving = true
+    signature_imports(program, names, ^files, sources, lookup, 0)
+    finish_linked_signatures(^program, names, ^files, sources)
+}
+
+SignaturePaths: struct {
+    paths: [String:U32]{[String:U32]{}},
+    single: [U32:Bool]{[U32:Bool]{}},
+    sole: [String:U32]{[String:U32]{}},
+}
+
+signature_paths: fn(sources: [Source]) -> SignaturePaths {
     ^paths: [String:U32]{}
     ^single: [U32:Bool]{}
     // A package of one file answers to its own name too.
@@ -995,8 +1068,12 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
         unique: paths.get(key) == None
         paths[key] = if unique { source.module_number } else { U32{0} }
     }
-    program.resolving = true
-    loop (at, source) in sources {
+    SignaturePaths{paths: ^^paths, single: ^^single, sole: ^^sole}
+}
+
+signature_imports: fn(program: Program, names: names_mod.NameTable, files: ^[File], sources: [Source], lookup: SignaturePaths, first: Int) {
+    loop at in 0..<files.len() {
+        source: sources[first + at]
         // Graph imports record Core's unqualified words separately from
         // declarations. Preserve the import proof used by type_written.
         loop text in ([String]{"Rows", "Row"}) {
@@ -1011,21 +1088,22 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
                 files[at].file_types[row.alias.id] = U32{0}
                 if row.kind == .Module(name, _) && file_alias(files[at], row.alias.id) == U32{0xffffff} {
                     package: names_mod.name_text(names, name)
-                    target: sole.get(package) ?? U32{0}
+                    target: lookup.sole.get(package) ?? U32{0}
                     if target != U32{0} && package != source.package && row.inline_child == "" && row.inline_version == None { files[at].alias[row.alias.id] = target }
                 }
                 skip
             }
             if row.kind == .File(path, _) {
                 key: import_path(source.path, names_mod.name_text(names, path))
-                target: paths.get("{source.package}/{key}") ?? U32{0}
-                unique: (single.get(target) ?? false) && file_alias(files[at], row.alias.id) == U32{0xffffff} && files[at].file_types.get(row.alias.id) == None && row.inline_child == "" && row.inline_version == None && file_decl(program, files[at], row.alias.id) == U32{0}
+                target: lookup.paths.get("{source.package}/{key}") ?? U32{0}
+                unique: (lookup.single.get(target) ?? false) && file_alias(files[at], row.alias.id) == U32{0xffffff} && files[at].file_types.get(row.alias.id) == None && row.inline_child == "" && row.inline_version == None && file_decl(program, files[at], row.alias.id) == U32{0}
                 files[at].file_types[row.alias.id] = if unique { target } else { U32{0} }
                 if unique { files[at].alias[row.alias.id] = target | MODULE_NEAR }
             }
         }
     }
-    loop (at, source) in sources {
+    loop at in 0..<files.len() {
+        source: sources[first + at]
         if source.package == "" { skip }
         alias_keys: [loop k in files[at].alias.keys() { k }]
         loop aid in alias_keys {
@@ -1035,6 +1113,9 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
             }
         }
     }
+}
+
+finish_linked_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[File], sources: [Source]) {
     // Condition is a built-in handle. Its methods live in core.tasks,
     // but a field can name the type without importing that module.
     if names_mod.name_find(names, "Condition") == .Val(condition) && names_mod.name_find(names, PRELUDE) == .Val(prelude) {

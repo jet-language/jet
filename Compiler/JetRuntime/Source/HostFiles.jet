@@ -461,13 +461,20 @@ fd_buffer: fn(state: I64) -> I64 {
     data_value
 }
 
+priv fd_data_transfer: fn(pool: I64, fd: HostSysFd, bytes: I64, requested: I64, writing: Bool) -> I64 {
+    result: host_io_try_data(pool, fd, bytes, requested, writing, false)
+    if !host_io_use_adapter(result) { return result }
+    if writing { return host_sys_call_write(fd, HostSysBytes{address: bytes, length: requested}, HOST_SYS_PROGRAM) }
+    host_sys_call_read(fd, HostSysBuffer{address: bytes, length: requested}, HOST_SYS_PROGRAM)
+}
+
 // Ordinary reads and both line refills advance the same offset. The file
 // lock protects the cursor; the cell permit protects the packed List header
 // and bytes against edits through the provider or a different handle.
 fd_read_locked: fn(state: I64, bytes: I64, requested: I64) -> I64 {
     if !fd_is_memory(state) {
         began: perf_samples_io_start()
-        result: replay_read(bytes, requested, host_sys_call_read(HostSysFd{number: fd_word(state, I64{8})}, HostSysBuffer{address: bytes, length: requested}, HOST_SYS_PROGRAM))
+        result: replay_read(bytes, requested, fd_data_transfer(host_io_pool(), HostSysFd{number: fd_word(state, I64{8})}, bytes, requested, false))
         perf_samples_io_file(began, PERF_SAMPLES_IO_READ, result, state)
         return result
     }
@@ -491,7 +498,7 @@ fd_read_locked: fn(state: I64, bytes: I64, requested: I64) -> I64 {
 // Both a buffer drain and a large direct write reach this leaf. A memory
 // writer starts on an empty cell, never seeks and cannot create a hole.
 fd_write_locked: fn(state: I64, bytes: I64, requested: I64) -> I64 {
-    if !fd_is_memory(state) { return host_sys_call_write(HostSysFd{number: fd_word(state, I64{8})}, HostSysBytes{address: bytes, length: requested}, HOST_SYS_PROGRAM) }
+    if !fd_is_memory(state) { return fd_data_transfer(host_io_pool(), HostSysFd{number: fd_word(state, I64{8})}, bytes, requested, true) }
     if (fd_word(state, I64{40}) >= I64{0}) { return I64{-9} }
     if (requested == I64{0}) { return I64{0} }
     offset: fd_word(state, I64{88})

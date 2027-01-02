@@ -106,7 +106,11 @@ priv opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: sha
     ^selected_sites: [Int]{}
     op_count: caller.op.len()
     ^start: 0
-    loop start < op_count && caller.op[start] != .Call { start += 1 }
+    ^loop_end: -1
+    loop start < op_count && caller.op[start] != .Call {
+        if level >= 2 && caller.op[start] == .Loop && caller.a[start] > loop_end { loop_end = caller.a[start] }
+        start += 1
+    }
     if start == op_count { return selected_sites }
     limit: if level >= 2 { shared3.CALLEE_O2 } else { shared3.CALLEE_O1 }
     ^budget: if level >= 2 { BUDGET_O2 } else { BUDGET_O1 }
@@ -117,6 +121,7 @@ priv opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: sha
     caller_entry_wrapper: if inline == .Marked { false } else { shared3.name2(m, caller.key).ends_with(shared3.ENTRY_WRAPPER_SUFFIX) }
     opens_block: inline != .Marked && opt_inline_opens_block(m, caller)
     loop at in start..<op_count {
+        if level >= 2 && caller.op[at] == .Loop && caller.a[at] > loop_end { loop_end = caller.a[at] }
         if caller.op[at] != .Call { skip }
         ^selected: false
         ^reason: ""
@@ -142,7 +147,10 @@ priv opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: sha
                 }
             } else if cost >= 0 {
                 // Curb multi-site .text bloat at O2 without starving tiny hot accessors.
-                bloats: !once && (size > RAW_SIZE_CAP || (site_count >= 16 && (cost > 24 || hot_size > 48)) || (site_count >= 6 && cost > 36 && hot_size > 64) || (site_count >= 3 && cost > 24 && opt_inline_has_loop(bodies, callee_id)))
+                // Allow a slightly larger quiet leaf inside a loop. Keep the
+                // caller budget, reject large cold tails and never clone a loop.
+                loop_leaf: at < loop_end && site_count >= 16 && cost > 24 && cost <= 32 && size <= 48 && weighed.compact_leaf
+                bloats: !once && (size > RAW_SIZE_CAP || (site_count >= 16 && !loop_leaf && (cost > 24 || hot_size > 48)) || (site_count >= 6 && cost > 36 && hot_size > 64) || (site_count >= 3 && cost > 24 && !weighed.compact_leaf && opt_inline_has_loop(bodies, callee_id)))
                 if !bloats {
                     if cost <= budget && hot_size <= growth && (once || size <= RAW_SIZE_CAP) {
                         selected = true
@@ -255,6 +263,7 @@ Weighed: struct {
     cost: Int,
     size: Int,
     hot_size: Int{0},
+    compact_leaf: Bool{false},
     name: names_mod.Name,
 }
 
@@ -317,7 +326,7 @@ priv opt_inline_weigh_with: fn(m: shared3.Module, bodies: shared3.Cells, caller:
             summary: bodies.summaries[idx]
             cost: opt_inline_size_summary(m, bodies.flat[idx], summary, caller, at, limit, caller_entry_wrapper)
             hot_size: if cost >= 0 { if summary.hot_size >= 0 { summary.hot_size } else { cost } } else { 0 }
-            return Weighed{cost: cost, size: if cost >= 0 { summary.size } else { 0 }, hot_size: hot_size, name: bodies.flat[idx].name}
+            return Weighed{cost: cost, size: if cost >= 0 { summary.size } else { 0 }, hot_size: hot_size, compact_leaf: summary.compact_leaf, name: bodies.flat[idx].name}
         }
         cost: size2(m, bodies.flat[idx], caller, at, limit)
         return Weighed{cost: cost, size: if cost >= 0 { shared3.size3(bodies.flat[idx]) } else { 0 }, hot_size: if cost >= 0 { cost } else { 0 }, name: bodies.flat[idx].name}
@@ -329,7 +338,7 @@ priv opt_inline_weigh_with: fn(m: shared3.Module, bodies: shared3.Cells, caller:
         }
         cost: opt_inline_size_summary(m, ready.value.body[0], ready.value.summary, caller, at, limit, caller_entry_wrapper)
         hot_size: if cost >= 0 { if ready.value.summary.hot_size >= 0 { ready.value.summary.hot_size } else { cost } } else { 0 }
-        return Weighed{cost: cost, size: if cost >= 0 { ready.value.summary.size } else { 0 }, hot_size: hot_size, name: ready.value.body[0].name}
+        return Weighed{cost: cost, size: if cost >= 0 { ready.value.summary.size } else { 0 }, hot_size: hot_size, compact_leaf: ready.value.summary.compact_leaf, name: ready.value.body[0].name}
     }
     permit: bodies.cells[idx].guard_read()
     if permit.value.len() == 0 || (marked && !permit.value[0].inline_always) {
@@ -1629,6 +1638,7 @@ OptCalleeSummary: struct {
     has_located: Bool,
     timing_marked: Bool,
     quiet: Bool,
+    compact_leaf: Bool{false},
     hot_size: Int{-1},
 }
 
@@ -1693,6 +1703,7 @@ opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: 
     ^writes_param: false
     ^has_located: false
     ^is_quiet: true
+    ^leaf: true
     ^writes: [Int]{}
     loop k in 0..<op_count {
         op: callee.op[k]
@@ -1700,6 +1711,7 @@ opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: 
         if op == .CallRuntime && callee.a[k] == trace_name {
             return opt_callee_summary_none()
         }
+        if op == .Loop || op == .StackAddress || op == .CallRuntime { leaf = false }
         if is_quiet && (op == .Call || op == .CallIndirect || !quiet3(m, callee, k)) {
             is_quiet = false
         }
@@ -1719,6 +1731,7 @@ opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: 
         has_located: has_located,
         timing_marked: marked2(callee),
         quiet: is_quiet,
+        compact_leaf: leaf && is_quiet,
         hot_size: hot_size,
     }
 }

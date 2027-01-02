@@ -223,6 +223,8 @@ tail_site: fn(m: shared3.Module, f: shared3.Function, ret: Int, owned: Int, poll
     }
     if m.functions[callee].asm || m.functions[callee].op.len() == 0 { return tail_none() }
     if f.c[call] != m.functions[callee].param_count { return tail_none() }
+    if !shared3.x64_same_value_abi(m, f.result, m.functions[callee].result) { return tail_none() }
+    if f.result >= 0 && m.types[f.result].kind == .Aggregate { return tail_none() }
     // Forward: the result's Moves, the Drops (of values other than it).
     dst: f.dst[call]
     ^current: dst
@@ -274,6 +276,11 @@ tail_site: fn(m: shared3.Module, f: shared3.Function, ret: Int, owned: Int, poll
     start: f.b[call]
     loop position in start..<(start + f.c[call]) {
         slot: f.args[position]
+        formal: m.functions[callee].slot_type[position - start]
+        // A packed value needs a fresh callee home and register staging.
+        // Keep the ordinary call when this argument can use that ABI.
+        if position - start < m.functions[callee].param_moved.len() && m.functions[callee].param_moved[position - start] && shared3.x64_register_shape(m, formal) != 0 { return tail_none() }
+        if !shared3.x64_same_value_abi(m, f.slot_type[slot], formal) { return tail_none() }
         bit: tail_bit(position - start)
         class: shared3.x64_slot_class(m, f, slot)
         if class == .Float { floats += 1 } else if class != .Empty { general += 1 }

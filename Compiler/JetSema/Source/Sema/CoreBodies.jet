@@ -439,7 +439,8 @@ core_body_read: fn(bodies: shared3.CoreBodies?, records: shared3.Records?, graph
             }
             return core_body_decode(record, 0, graph, position, ^input, ^type_delta, ^unread)
         }
-        return core_body_decode(file.bytes, at, graph, position, ^input, ^type_delta, ^unread)
+        ^no_cache: CoreBodyKeyCache{}
+        return core_body_decode_with(file.bytes, at, end, graph, position, ^input, ^type_delta, ^unread, false, ^no_cache)
     }
     None
 }
@@ -589,16 +590,16 @@ priv core_body_resolve_name: fn(graph: shared3.RegistrationGraph, text: String, 
 // which is a row of `unread`.
 core_body_decode: fn(bytes: [U8], at: Int, graph: shared3.RegistrationGraph, position: Int, input: ^codec.BodyCodecIn, type_delta: ^[foundation.InternerDelta], unread: ^[String]) -> shared3.ParallelBody? {
     ^no_cache: CoreBodyKeyCache{}
-    core_body_decode_with(bytes, at, graph, position, ^input, ^type_delta, ^unread, false, ^no_cache)
+    core_body_decode_with(bytes, at, bytes.len(), graph, position, ^input, ^type_delta, ^unread, false, ^no_cache)
 }
 
-priv core_body_decode_with: fn(bytes: [U8], at: Int, graph: shared3.RegistrationGraph, position: Int, input: ^codec.BodyCodecIn, type_delta: ^[foundation.InternerDelta], unread: ^[String], use_cache: Bool, key_cache: ^CoreBodyKeyCache) -> shared3.ParallelBody? {
-    if at < 0 || at > bytes.len() {
+priv core_body_decode_with: fn(bytes: [U8], at: Int, end: Int, graph: shared3.RegistrationGraph, position: Int, input: ^codec.BodyCodecIn, type_delta: ^[foundation.InternerDelta], unread: ^[String], use_cache: Bool, key_cache: ^CoreBodyKeyCache) -> shared3.ParallelBody? {
+    if at < 0 || end < at || end > bytes.len() {
         note_unread(^unread, "record {position} of the Core bodies file does not read")
         return None
     }
     input.at = at
-    input.end = bytes.len()
+    input.end = end
     input.failed = false
     input.indexed = false
     key_cache.ids.clear()
@@ -837,11 +838,11 @@ priv core_bodies_ahead_direct_worker: fn(graph: shared3.RegistrationGraph, core_
         if record.module_index >= 0 {
             if record.module_index < inc_bodies.len() {
                 if inc_bodies[record.module_index] == .Val(file) {
-                    packet = inc_body_decode(file, record, graph, ^reader, ^delta, ^unread, ^key_cache)
+                    packet = core_body_decode_window(file, record, graph, ^reader, ^delta, ^unread, ^key_cache)
                 }
             }
         } else if core_bodies == .Val(file) {
-            packet = core_body_decode_with(file.bytes, record.at, graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
+            packet = core_body_decode_window(file, record, graph, ^reader, ^delta, ^unread, ^key_cache)
         }
         decoded.push(shared3.CoreBodyDecoded{record: ^^record, packet: ^^packet, type_delta: ^^delta})
     }
@@ -895,9 +896,9 @@ ahead_feed: fn(hooks: shared3.RegistrationHostHooks, found: ^^[CoreBodyRecord], 
     }
 }
 
-priv inc_body_decode: fn(file: shared3.CoreBodies, record: CoreBodyRecord, graph: shared3.RegistrationGraph, reader: ^codec.BodyCodecIn, delta: ^[foundation.InternerDelta], unread: ^[String], key_cache: ^CoreBodyKeyCache) -> shared3.ParallelBody? {
+priv core_body_decode_window: fn(file: shared3.CoreBodies, record: CoreBodyRecord, graph: shared3.RegistrationGraph, reader: ^codec.BodyCodecIn, delta: ^[foundation.InternerDelta], unread: ^[String], key_cache: ^CoreBodyKeyCache) -> shared3.ParallelBody? {
     if record.at < 0 || record.size < 0 || record.at > file.bytes.len() - record.size { return None }
-    core_body_decode_with(file.bytes[record.at..<record.at + record.size], 0, graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
+    core_body_decode_with(file.bytes, record.at, record.at + record.size, graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
 }
 
 // A compiler thread of sema_core_bodies_ahead: decodes each record it takes
@@ -918,10 +919,10 @@ ahead_decoder: fn(graph: shared3.RegistrationGraph, inc_bodies: [shared3.CoreBod
         packet: if {
             record.module_index < 0 -> {
                 bytes: foundation.compiler_take_rows<U8>(^record.bytes)
-                core_body_decode_with(bytes, 0, graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
+                core_body_decode_with(bytes, 0, bytes.len(), graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
             }
             record.module_index >= inc_bodies.len() -> skip
-            inc_bodies[record.module_index] == .Val(file) -> inc_body_decode(file, record, graph, ^reader, ^delta, ^unread, ^key_cache)
+            inc_bodies[record.module_index] == .Val(file) -> core_body_decode_window(file, record, graph, ^reader, ^delta, ^unread, ^key_cache)
             else -> skip
         }
         decoded.push(shared3.CoreBodyDecoded{record: record, packet: packet, type_delta: delta})
@@ -1010,31 +1011,52 @@ core_expand_read: fn(bodies: shared3.CoreBodies?, records: shared3.Records?, pos
             }
             return core_expand_decode(record, position, ^unread)
         }
-        return core_expand_decode(file.bytes[at..<end], position, ^unread)
+        return core_expand_window(file.bytes, at, end, position, ^unread)
     }
     None
 }
 
 core_expand_decode: fn(bytes: [U8], position: Int, unread: ^[String]) -> [foundation.NamedCtValue]? {
-    ^input: record2(bytes, 0)
+    core_expand_window(bytes, 0, bytes.len(), position, ^unread)
+}
+
+priv core_expand_window: fn(bytes: [U8], at: Int, end: Int, position: Int, unread: ^[String]) -> [foundation.NamedCtValue]? {
+    if at < 0 || end < at || end > bytes.len() {
+        note_unread(^unread, "the expand record {position} of the Core bodies file does not read")
+        return None
+    }
+    ^input: record2(bytes, at)
+    input.end = end
     symbol_keys: keys2(bytes, ^input)
     decl_keys: keys2(bytes, ^input)
     module_keys: keys2(bytes, ^input)
     strings: keys2(bytes, ^input)
     shared3.sema_core_skip_types(bytes, ^input)
     size: codec.body_codec_get_count(bytes, ^input, 1)
-    if input.failed || symbol_keys.len() > 0 || decl_keys.len() > 0 || module_keys.len() > 0 || input.at + size != bytes.len() {
+    if input.failed || symbol_keys.len() > 0 || decl_keys.len() > 0 || module_keys.len() > 0 || input.at + size != end {
         note_unread(^unread, "the expand record {position} of the Core bodies file does not read")
         return None
     }
     input.strings = ^^strings
     input.indexed = true
     items: syntax_codec.body_codec_get_list_namedctvalue(bytes, ^input)
-    if input.failed || input.at != bytes.len() {
+    if input.failed || input.at != end {
         note_unread(^unread, "the expand record {position} of the Core bodies file does not read")
         return None
     }
     Val(items)
+}
+
+#Test("Core expansion windows cannot consume the adjacent record") {
+    // Five empty pools, a one-byte payload and an empty item list.
+    bytes: [U8]{U8{255}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{1}, U8{0}, U8{255}}
+    ^unread: [String]{}
+    items: core_expand_window(bytes, 1, 8, 0, ^unread) ?? panic("valid expansion window")
+    assert_eq(items.len(), 0)
+    assert_eq(unread.len(), 0)
+    assert(core_expand_window(bytes, 1, 7, 1, ^unread) == None)
+    assert(core_expand_window(bytes, 1, 9, 2, ^unread) == None)
+    assert_eq(unread.len(), 2)
 }
 
 shared3: module {

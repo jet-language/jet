@@ -49,6 +49,19 @@ CALL_RULE_VALUES_LOCAL: "__jet_call_values"
 
 CALL_RULE_WRITTEN_LOCAL: "__jet_call_written"
 
+// Only Core may promise that its rules never inspect function bodies.
+// Missing settings and nonliteral values keep the full quotation.
+priv rule_skips_bodies: fn(graph: shared3.RegistrationGraph, declaring_index: Int, declaration: foundation.RoleImpl) -> Bool {
+    if !names.module_is_core(graph.modules[declaring_index].module_identity) { return false }
+    loop param in declaration.params {
+        if !names.ast_name_is(graph.interner.names, param.name, "$__skips_bodies") { skip }
+        value: param.value ?? return false
+        tables: graph.modules[declaring_index].program.tables
+        return foundation.ast_expr_kind(tables, value) == .Bool && foundation.ast_expr_bool(tables, value).value
+    }
+    false
+}
+
 // The rules the markers written in module `written_in` bring: each marker a
 // declared marker with a `check` or a `lower` resolves to, its `check`
 // first. `lowers`: the markers mark a function, whose direct calls a
@@ -65,14 +78,15 @@ call_rules: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registrat
         declaration: resolved.declaration ?? skip
         if declaration.check == None && (declaration.lower == None || !lowers) { skip }
         declaring_index: shared3.registration_module_index2(graph, resolved.declaring_module_identity) ?? skip
+        skips_bodies: rule_skips_bodies(graph, declaring_index, declaration)
         rule_receiver: shared3.user_rule_receiver(graph.interner, ^type_delta, graph.interner.names, graph.modules[written_index].program.tables, graph.modules[declaring_index].program.tables, declaration, marker)
         if declaration.check == .Val(span) {
             value: shared3.comptime2(graph.interner, ^type_delta, rule_receiver) ?? skip
-            rules.push(shared3.CallRule{module_identity: resolved.declaring_module_identity.copy(), marker: shared3.graph_name_text(graph, declaration.name), span: span, value: ^^value, paired: declaration.pairs != None})
+            rules.push(shared3.CallRule{module_identity: resolved.declaring_module_identity.copy(), marker: shared3.graph_name_text(graph, declaration.name), span: span, value: ^^value, paired: declaration.pairs != None, skips_bodies: skips_bodies})
         }
         if lowers && declaration.lower == .Val(span) {
             value: shared3.comptime2(graph.interner, ^type_delta, rule_receiver) ?? skip
-            rules.push(shared3.CallRule{module_identity: resolved.declaring_module_identity.copy(), marker: shared3.graph_name_text(graph, declaration.name), span: span, value: value, lowers: true})
+            rules.push(shared3.CallRule{module_identity: resolved.declaring_module_identity.copy(), marker: shared3.graph_name_text(graph, declaration.name), span: span, value: value, lowers: true, skips_bodies: skips_bodies})
         }
     }
     rules
@@ -1545,6 +1559,7 @@ CallRule: struct {
     value: foundation.TComptimeValue,
     paired: Bool{false},
     lowers: Bool{false},
+    skips_bodies: Bool{false},
 }
 
 // What hearing a call's rules decided. `rejected`: a landed `.Error`
@@ -1714,7 +1729,12 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
     }
     // Build the heard call description once for all passed and waiting rules
     // on this call instead of rebuilding ExprInfo and argument trees per rule.
-    base_call: rule_call_value(^type_delta, tables, graph, callee, name, effective_name_span, span, args, bound, type_args, receiver_type, receiver_known, effective_receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
+    // Paired calls can be replayed. Keep the complete tree if any rule
+    // receiving this description can inspect a function body.
+    ^skips_bodies: true
+    loop index in to_pass { if !rules[index].skips_bodies { skips_bodies = false } }
+    loop index in to_stage { if !rules[index].skips_bodies { skips_bodies = false } }
+    base_call: rule_call_value(^type_delta, tables, graph, callee, name, effective_name_span, span, args, bound, type_args, receiver_type, receiver_known, effective_receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver, skips_bodies: skips_bodies)
     loop index in to_pass {
         ^call: base_call.copy()
         call.words[CALL_RULE_PAIRED_WORD] = 1
@@ -1987,6 +2007,7 @@ rule_call_value: fn(type_delta: ^[foundation.InternerDelta], environment_tables:
     environment: ScopeEnvironment,
     check: ^BodyCheck,
     receiver_expr: foundation.ExprNode?{None},
+    skips_bodies: Bool{false},
 ) -> CallRuleHeard {
     file: shared_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, span)
     caller: rule_identity(graph, owner, ^check.context.rule_identities)
@@ -2010,7 +2031,7 @@ rule_call_value: fn(type_delta: ^[foundation.InternerDelta], environment_tables:
         written: [foundation.TComptimeValue]{},
         exprs: [foundation.TComptimeValue]{},
     }
-    ^quote_scope: RuleExprScope{names: [String]{}, types: [foundation.TypeID]{}, lets: [Bool]{}, file: "{file}", in_body: false, depth: 0, active_fns: [String]{}}
+    ^quote_scope: RuleExprScope{names: [String]{}, types: [foundation.TypeID]{}, lets: [Bool]{}, file: "{file}", in_body: false, depth: 0, active_fns: [String]{}, skips_bodies: skips_bodies}
     if source == .Val(text) {
         heard.texts.push("{text}")
         heard.words[CALL_RULE_SOURCE_WORD] = heard.texts.len()

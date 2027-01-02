@@ -5,6 +5,7 @@
 use foundation: jet_foundation.common
 use body_mod: jet_foundation.body
 use types_mod: jet_foundation.types
+use cursor_names: jet_foundation.names
 
 // Compiler fast-path loop walkers and shared runtime-call ownership helpers.
 
@@ -446,6 +447,12 @@ cursor_slot: fn(m: ^shared3.Module, b: ^shared3.Builder, row: Int) -> Int {
     slot
 }
 
+priv cursor_slot_registered: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
+    slot: cursor_slot(^m, ^b, row)
+    shared3.sentry_register(^m, p, ^b, slot, row)
+    slot
+}
+
 // The address `bytes` into `base`, as the `*T` of element type `pointee`.
 priv pointer_to: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, base: Int, bytes: Int, pointee: foundation.TypeID, span: foundation.Span) -> Int {
     pointer_ty: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Ptr", args: [foundation.TypeID]{pointee}})
@@ -466,13 +473,13 @@ cursor_pull: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, sou
     shared3.call_row_typed_values(^m, p, ^b, pull, [foundation.TypeID]{element}, [Int]{head, item}, span)
 }
 
-// A successful pull transfers ownership. A word is taken, not projected
-// as a loan; an aggregate lives in the frame slot until the next pull.
+// A successful pull transfers the entire item, including aggregates
+// addressed in the reusable frame slot. The walk owns it until handoff.
 cursor_item: fn(m: shared3.Module, b: ^shared3.Builder, slot: Int, row: Int) -> Int {
-    if m.types[row].kind == .Unit || m.types[row].kind == .Aggregate {
-        return shared3.load_at2(m, ^b, slot, 0, row)
-    }
-    shared3.ir_take_word_at(m, ^b, slot, 0, row)
+    if m.types[row].kind == .Unit { return -1 }
+    item: shared3.ir_take_value_at(m, ^b, slot, 0, row)
+    b.fresh[item] = false
+    item
 }
 
 priv stmts_single_move_local: fn(p: shared3.Program, b: shared3.Builder, body: [Int], id: foundation.SymbolID) -> Bool {
@@ -586,7 +593,14 @@ iterator_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
 // `next_symbol`. Only Core's cursors have the members an Iter's code reads
 // (Core/Collections/Iter.jet): a user Iterator's own never become a contract.
 priv cursor_member: fn(p: shared3.Program, next_symbol: String, name: String) -> Int? {
-    if !next_symbol.starts_with("method:<corelib>/") { return None }
+    // When Core itself is the entry module, its methods can have local
+    // keys. Trust only the module that provides the registered erase role.
+    if !next_symbol.starts_with("method:<corelib>/") {
+        next: shared3.function_row2(p, next_symbol) ?? return None
+        erase: shared3.core_role_row(p, "IterErase") ?? return None
+        identity: p.functions[next].module_identity
+        if cursor_names.module_is_none(identity) || identity != p.functions[erase].module_identity { return None }
+    }
     owner: next_symbol.byte_slice(0..<types_mod.symbol_key_leaf_start(next_symbol))
     shared3.function_row2(p, "{owner}{name}")
 }
@@ -624,7 +638,7 @@ iterator_next_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Build
     if !aggregate && shared3.receiver_access2(p.functions[next_row].kind) != "write" {
         receiver = shared3.load_at2(m, ^a, payload, 0, cursor_row)
     }
-    if cursor_member(p, next_symbol, "__iter_fill") == .Val(fill_row) {
+    if !p.sentries && cursor_member(p, next_symbol, "__iter_fill") == .Val(fill_row) {
         slot_ty: shared3.callee_fact(^m, p, a, fill_row, next_args, p.functions[fill_row].params[0].ty, span)
         slot_row: shared3.value_type2(^m, p, slot_ty) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, slot_ty)}")
         slot: shared3.temp2(m, ^a, slot_row)
@@ -692,10 +706,9 @@ iterator_manage_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Bui
         shared3.open_if(^a.f, asked, a.line)
         answer: cursor_call(^m, p, ^a, row, cursor_ty, cursor_row, payload, -1, span)
         if shared3.failed2(a) { return }
-        // The extent is a word already; a Bool answers as 1 or 0.
-        word: shared3.temp2(m, ^a, word_row)
-        shared3.emit2(^a.f, shared3.Op2.Copy, word, if answer < 0 { zero } else { answer }, -1, -1, a.line)
-        shared3.emit2(^a.f, shared3.Op2.Return, -1, word, -1, -1, a.line)
+        // Extent and replay both return the management word directly.
+        result: if name == "__iter_rewind" { zero } else { answer }
+        shared3.emit2(^a.f, shared3.Op2.Return, -1, result, -1, -1, a.line)
         shared3.end2(^a.f, a.line)
     }
     // Only the extent has a default other than 0.
@@ -732,13 +745,13 @@ priv taken_cell: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
 
 // The next item of the taken List in `cell`, which its step owns: the cell
 // counts it as taken before the body runs.
-priv taken_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, cell: Int, row: Int) -> Int {
+priv taken_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, cell: Int, row: Int, split: Bool) -> Int {
     index: shared3.load_word(p, ^m, ^b, cell, shared3.TAKEN_AT)
     one: shared3.word_const(^m, ^b, 1)
     after: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, index, one)
     data: shared3.load_word(p, ^m, ^b, cell, 16)
     address: shared3.element_address(p, ^m, ^b, data, index, shared3.list_stride(m, row))
-    item: cursor_item(m, ^b, address, row)
+    item: if split { shared3.load_at2(m, ^b, address, 0, row) } else { cursor_item(m, ^b, address, row) }
     shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, shared3.TAKEN_AT, after, b.line)
     item
 }
@@ -757,7 +770,7 @@ priv lazy_bind_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
 // pull into one reusable frame cell. A `taken` List is walked where its items
 // lie, each moving out of it (ir_taken_cell). Each pass owns the item before
 // any check, stride guard or body edge can leave that pass.
-lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, source: Int, row: Int, stride: Int, body: [Int], span: foundation.Span, map_entries: Bool{false}, taken: Bool{false}) {
+lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, source: Int, row: Int, stride: Int, body: [Int], span: foundation.Span, map_entries: Bool{false}, taken: Bool{false}, fill: Int{-1}) {
     int_row: shared3.type_row2(^m, foundation.TYPE_ID_INT) ?? 0
     shared3.scope_open(^b)
     cursor: if taken { taken_cell(^m, p, ^b, source, row, span) } else { shared3.own3(^m, p, ^b, source) }
@@ -766,8 +779,9 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         b.fresh[cursor] = false
         b.bindings.push(shared3.Binding{name: "", slot: cursor, owned: true})
     }
+    if fill >= 0 { shared3.close_arm(^m, p, ^b, cursor, false, span) }
     has_value: m.types[row].kind != .Unit
-    slot: if taken { -1 } else { cursor_slot(^m, ^b, row) }
+    slot: if taken { -1 } else { cursor_slot_registered(^m, p, ^b, row) }
     one: shared3.word_const(^m, ^b, 1)
     zero: shared3.word_const(^m, ^b, 0)
     index: shared3.word_const(^m, ^b, 0)
@@ -781,6 +795,15 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         at: shared3.load_word(p, ^m, ^b, cursor, shared3.TAKEN_AT)
         length: shared3.load_word(p, ^m, ^b, cursor, 0)
         shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, at, length)
+    } else if fill >= 0 {
+        // A concrete aggregate cursor lives in the loop frame. Its fill
+        // writes directly to the same reusable cell as an erased pull.
+        cursor_ty: shared3.lazy_slot_type(m, p, b, cursor)
+        element: shared3.row_ty2(m, p, row)
+        cursor_row: b.f.slot_type[cursor]
+        output: pointer_to(^m, p, ^b, slot, 0, element, span)
+        if shared3.failed2(b) { return }
+        cursor_call(^m, p, ^b, fill, cursor_ty, cursor_row, cursor, output, span)
     } else { cursor_pull(^m, p, ^b, cursor, slot, row, span) }
     if shared3.failed2(b) { return }
     shared3.exit_unless(m, ^b, more, exit)
@@ -791,7 +814,7 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     ^item: -1
     owned: has_value && m.types[row].drop.id != U32{0}
     if has_value {
-        item = if taken { taken_item(^m, p, ^b, cursor, row) } else { cursor_item(m, ^b, slot, row) }
+        item = if taken { taken_item(^m, p, ^b, cursor, row, map_entries && variable_two != None) } else { cursor_item(m, ^b, slot, row) }
         b.fresh[item] = false
     }
     if map_entries && variable_two == .Val(second) {
@@ -800,8 +823,9 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         members: shared3.inline_members(^m, p, row) ?? return shared3.fail(^b, span, "missing map entry layout")
         if members.len() != 2 || item < 0 { return shared3.fail(^b, span, "invalid map entry layout") }
         loop (part, member) in members {
-            field: shared3.load_at2(m, ^b, item, member.offset, member.ty)
-            if field < 0 { skip }
+            if m.types[member.ty].kind == .Unit { skip }
+            field: shared3.ir_take_value_at(m, ^b, item, member.offset, member.ty)
+            b.fresh[field] = false
             owns_field: owned && shared3.has_drop2(m, b, field)
             if part == 0 {
                 lazy_bind_item(^m, p, ^b, variable, field, owns_field, span)
@@ -1245,7 +1269,7 @@ line_next_body: fn(m: ^Module, p: Program, a: ^Builder, handle_ty: foundation.Ty
     error_row: value_type2(^m, p, error_ty) ?? return fail(^a, span, "type {type_name2(m, p, error_ty)}")
     ok: result_is_ok(p, ^m, ^a, result)
     open_if(^a.f, ok, a.line)
-    option: box_take(^m, p, ^a, result, 8, option_row)
+    option: box_take(^m, p, ^a, result, result_offset(m, a, result), option_row)
     present: option_is_some(p, ^m, ^a, option)
     open_if(^a.f, present, a.line)
     string_row: string_row2(^m)
@@ -1257,7 +1281,7 @@ line_next_body: fn(m: ^Module, p: Program, a: ^Builder, handle_ty: foundation.Ty
     eof: word_const(^m, ^a, 0)
     emit2(^a.f, Op2.Return, -1, eof, -1, -1, a.line)
     end2(^a.f, a.line)
-    error: box_take(^m, p, ^a, result, 8, error_row)
+    error: box_take(^m, p, ^a, result, result_offset(m, a, result), error_row)
     if !line_panic(^m, p, ^a, error, error_ty, span) { return }
     stopped: word_const(^m, ^a, -1)
     _: emit2(^a.f, Op2.Return, -1, stopped, -1, -1, a.line)
@@ -1367,7 +1391,7 @@ lazy_slot_type: fn(m: Module, p: Program, b: Builder, slot: Int) -> foundation.T
 }
 
 // `list.lazy()`: an Iter over the List's elements; a fresh List's buffer and
-// that of a moved one (`xs.move().lazy()`) are taken over, any other's elements
+// that of a moved one (`(^^xs).lazy()`) are taken over, any other's elements
 // are copied first. An inline `[T#N]` gives a fresh List copy of it
 // (ir_list_operand). The List moves into Core's cursor
 // whole, so whoever holds it when a stop comes ends every item. Items that
@@ -1450,8 +1474,577 @@ lazy_builtin: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, rec
     Val(adapt(^m, p, ^b, iter, row, span))
 }
 
+// Collect a fresh Core cursor directly. A dynamic slice count, for example,
+// must still execute the checked constructor before the first pull. Keep the
+// cursor in the loop frame and its close armed across allocation and calls.
+priv collect_fresh_cursor: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, node: Int, next: String, span: foundation.Span) -> Int? {
+    if p.sentries { return None }
+    fill: cursor_member(p, next, "__iter_fill") ?? return None
+    kind: body_node2(p, b, node).kind
+    if !(kind == .Call(_, _, _) || kind == .Try(_, _, _) || kind == .Move(_) || kind == .StructLit(_)) { return None }
+    element: sequence_element(m, p, ty)
+    if foundation.type_is_none(element) { return None }
+    cursor_ty: ty2(^m, p, b, node)
+    cursor_row: value_type2(^m, p, cursor_ty) ?? return None
+    if m.types[cursor_row].kind != .Aggregate { return None }
+    row: value_type2(^m, p, element) ?? return None
+    if m.types[row].kind == .Unit || has_observable_close(^m, p, row) || holds_atomic(^m, p, row) { return None }
+    result_row: value_type2(^m, p, ty) ?? return None
+    source: expr2(^m, p, ^b, node)
+    if failed2(b) || source < 0 { return Val(-1) }
+    scope_open(^b)
+    cursor: own3(^m, p, ^b, source)
+    if failed2(b) || cursor < 0 { return Val(-1) }
+    b.fresh[cursor] = false
+    b.bindings.push(Binding{name: "", slot: cursor, owned: true})
+    close_arm(^m, p, ^b, cursor, false, span)
+    out: list_empty(^m, p, ^b, result_row)
+    guard: guard_until_release(^m, p, ^b, out, span)
+    slot: cursor_slot_registered(^m, p, ^b, row)
+    output: pointer_to(^m, p, ^b, slot, 0, element, span)
+    if failed2(b) { return Val(-1) }
+    exit: open2(^b.f, Op2.Block, b.line)
+    _: open2(^b.f, Op2.Loop, b.line)
+    more: cursor_call(^m, p, ^b, fill, cursor_ty, cursor_row, cursor, output, span)
+    if failed2(b) { return Val(-1) }
+    exit_unless(m, ^b, more, exit)
+    item: ir_take_value_at(m, ^b, slot, 0, row)
+    item_guard: guard_operand(^m, p, ^b, item, span)
+    loop_check(^m, ^b)
+    unguard_lent_handle_base(^b, item_guard)
+    list_push(^m, p, ^b, out, row, item)
+    emit2(^b.f, Op2.Br, -1, 0, -1, -1, b.line)
+    end2(^b.f, b.line)
+    end2(^b.f, b.line)
+    scope_close(^m, ^b)
+    unguard_lent_handle_base(^b, guard)
+    Val(out)
+}
+
+// Only flatten fresh Core constructors. Keep validation and arbitrary
+// user cursors on the normal path. Planning must emit no instructions:
+// the fallback still has to evaluate the entire receiver exactly once.
+priv(package) PullKind: enum { Map, Filter, Choose, Expand, Take, Skip, Indexed }
+priv(package) PullStage: struct {
+    kind: PullKind,
+    row: Int,
+    arg: Int{-1},
+    count: Int{0},
+    offset: Int{-1},
+    callback_row: Int{-1},
+}
+priv(package) PullPlan: struct {
+    source: Int,
+    row: Int,
+    stages: [PullStage],
+    right: Int{-1},
+    right_row: Int{-1},
+    pair_row: Int{-1},
+    offset: Int{-1},
+    mismatch: Int{-1},
+}
+
+priv pull_member: fn(p: Program, callee: foundation.DeclID) -> String {
+    decl: decl_row(p, callee)
+    if decl < 0 { return "" }
+    member: p.functions[decl].name
+    key: p.functions[decl].key
+    if key != "function:<corelib>/core.collections.iter.{member}" && key != "function:<corelib>/__core_collections_iter.{member}" { return "" }
+    member.copy()
+}
+
+// Sema turns a plain zip column into a concrete list_source, retaining
+// the snapshot expression. Do not peel arbitrary Iterator constructors.
+priv pull_column: fn(m: ^Module, p: Program, b: Builder, cursor: Int, expected: foundation.TypeID) -> Int? {
+    ctor: body_node2(p, b, cursor).kind
+    call: if ctor == .Try(inner, _, _) { inner } else { cursor }
+    if body_node2(p, b, call).kind == .Call(callee, _, args) && args.len() == 1 && pull_member(p, callee) == "list_source" {
+        source: args[0].value
+        ty: ty2(^m, p, b, source)
+        if type_view2(m, p, ty) == .List(item) && item == expected { return Val(source) }
+    }
+    None
+}
+
+priv pull_row: fn(m: ^Module, p: Program, ty: foundation.TypeID) -> Int? {
+    if foundation.type_is_none(ty) { return None }
+    row: value_type2(^m, p, ty) ?? return None
+    if m.types[row].kind == .Unit || has_observable_close(^m, p, row) || holds_atomic(^m, p, row) || row_lacks_clone(^m, p, row) { return None }
+    Val(row)
+}
+
+priv pull_plan: fn(m: ^Module, p: Program, b: Builder, receiver: Int) -> PullPlan? {
+    ^node: receiver
+    ^stages: [PullStage]{}
+    loop {
+        kind: body_node2(p, b, node).kind
+        if kind == .BuiltinMethod(source, op, _) && op == .ListLazy {
+            src: ty2(^m, p, b, source)
+            if type_view2(m, p, src) == .List(element) {
+                row: pull_row(^m, p, element) ?? return None
+                stages.reverse()
+                return Val(PullPlan{source: source, row: row, stages: ^^stages})
+            }
+            return None
+        }
+        if kind == .HandleMethod(cursor, operation, _) && operation == .IteratorIter(_) {
+            ctor: body_node2(p, b, cursor).kind
+            call: if ctor == .Try(inner, _, _) { inner } else { cursor }
+            if body_node2(p, b, call).kind == .Call(callee, _, args) && args.len() > 0 {
+                member: pull_member(p, callee)
+                if member == "zip_strict_iter" || member == "zip_iter" {
+                    strict: member == "zip_strict_iter"
+                    if args.len() != (if strict { 3 } else { 2 }) { return None }
+                    ty: ty2(^m, p, b, node)
+                    pair: iter_element(m, p, ty)
+                    pair_row: pull_row(^m, p, pair) ?? return None
+                    if type_view2(m, p, pair) == .Tuple(fields) && fields.len() == 2 && fields[0].name == "a" && fields[1].name == "b" {
+                        members: tuple_members2(^m, p, fields) ?? return None
+                        if members[0].offset != 0 { return None }
+                        lhs: pull_column(^m, p, b, args[0].value, fields[0].ty) ?? return None
+                        rhs: pull_column(^m, p, b, args[1].value, fields[1].ty) ?? return None
+                        ^mismatch: -1
+                        if strict {
+                            if body_node2(p, b, args[2].value).kind == .Lambda(callback) && callback.captures.is_empty() && callback.executable == .Expr(stop) && body_node2(p, b, stop).kind == .RequireStop(reason, _, stops) && stops && reason == .ZipLengthMismatch {
+                                mismatch = stop
+                            } else { return None }
+                        }
+                        stages.reverse()
+                        return Val(PullPlan{source: lhs, row: members[0].ty, stages: ^^stages, right: rhs, right_row: members[1].ty, pair_row: pair_row, offset: members[1].offset, mismatch: mismatch})
+                    }
+                    return None
+                }
+                stage: if member == {
+                    "map_source" -> PullKind.Map
+                    "filter_source" -> PullKind.Filter
+                    "filter_map_option_source" -> PullKind.Choose
+                    "flat_map_source" -> PullKind.Expand
+                    "indexed_source" -> PullKind.Indexed
+                    "skip_source" -> PullKind.Skip
+                    "take_source" -> PullKind.Take
+                    else -> return None
+                }
+                ty: ty2(^m, p, b, node)
+                item: iter_element(m, p, ty)
+                row: pull_row(^m, p, item) ?? return None
+                ^step: PullStage{kind: stage, row: row}
+                if stage == .Indexed {
+                    if args.len() != 1 { return None }
+                    if type_view2(m, p, item) == .Tuple(fields) && fields.len() == 2 && fields[0].name == "idx" && fields[1].name == "item" {
+                        members: tuple_members2(^m, p, fields) ?? return None
+                        if members[0].offset != 0 { return None }
+                        step.offset = members[1].offset
+                    } else { return None }
+                } else {
+                    if args.len() != 2 { return None }
+                    arg: args[1].value
+                    if stage == .Take || stage == .Skip {
+                        if body_node2(p, b, arg).kind == .IntLit(n, _) && n >= 0 && n < 4611686018427387904 {
+                            step.count = n
+                        } else { return None }
+                    } else {
+                        callback: ty2(^m, p, b, arg)
+                        if lazy_access(m, p, callback, 0) != .Read { return None }
+                        result: callback_result(m, p, callback)
+                        if foundation.type_is_none(result) { return None }
+                        if stage == .Map && result != item { return None }
+                        if stage == .Filter && result != foundation.TYPE_ID_BOOL { return None }
+                        if stage == .Expand {
+                            if type_view2(m, p, result) == .List(element) {
+                                if element != item { return None }
+                            } else { return None }
+                        }
+                        if stage == .Choose {
+                            if type_view2(m, p, result) == .Option(payload) {
+                                if payload != item { return None }
+                            } else { return None }
+                        }
+                        step.arg = arg
+                        step.callback_row = value_type2(^m, p, result) ?? return None
+                    }
+                }
+                stages.push(^^step)
+                node = args[0].value
+                skip
+            }
+        }
+        return None
+    }
+}
+
+// A checked identity collector is a generated empty list, a single
+// range loop pushing its own induction variable, and the same list.
+// Validate the entire shape before evaluating either bound.
+priv PullRange: struct { lo: Int, hi: Int, exclusive: Bool }
+
+priv pull_range: fn(m: ^Module, p: Program, b: Builder, source: Int) -> PullRange? {
+    kind: body_node2(p, b, source).kind
+    block: if kind == .ExplicitCopy(inner) { inner } else { source }
+    if body_node2(p, b, block).kind == .InlineBlock(body) && body.len() == 3 {
+        if body_stmt2(p, b, body[0]) == .Let(out, _, init, _) && out.generated && out.name.starts_with("__jet_collect_") {
+            if body_node2(p, b, init).kind == .List(values, coercion) {
+                if !values.is_empty() || !foundation.type_is_none(coercion) { return None }
+            } else { return None }
+            if body_stmt2(p, b, body[2]) == .ExprStmt(result, _) && body_node2(p, b, result).kind == .Local(tail) {
+                if !tail.generated || tail.name != out.name { return None }
+            } else { return None }
+            if body_stmt2(p, b, body[1]) == .ForRange(_, local, lo, hi, step, exclusive, stmts, _, _) && step == None && stmts.len() == 1 {
+                if local.symbol_id == None || ty2(^m, p, b, lo) != foundation.TYPE_ID_INT || ty2(^m, p, b, hi) != foundation.TYPE_ID_INT { return None }
+                if body_stmt2(p, b, stmts[0]) == .ExprStmt(push, _) && body_node2(p, b, push).kind == .BuiltinMethod(target, op, args) && op == .Push && args.len() == 1 {
+                    if body_node2(p, b, target).kind == .Local(dest) && dest.generated && dest.name == out.name && body_node2(p, b, args[0]).kind == .Local(value) && value.symbol_id == local.symbol_id && value.ty == foundation.TYPE_ID_INT {
+                        return Val(PullRange{lo: lo, hi: hi, exclusive: exclusive})
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+priv(package) PullInput: struct {
+    slot: Int,
+    bound: Int{-1},
+    exclusive: Bool{false},
+}
+
+// The counter is overwritten on each pull. Even an inline constant
+// needs a dedicated owner because a later exact Int may be boxed.
+priv pull_bound: fn(m: Module, b: ^Builder, value: Int) -> Int {
+    if b.fresh[value] { return value }
+    slot: fresh_like(m, ^b, value)
+    emit2(^b.f, Op2.Copy, slot, value, -1, -1, b.line)
+    slot
+}
+
+priv(package) pull_input: fn(m: ^Module, p: Program, b: ^Builder, source: Int, borrow: Bool, guards: ^[Int], span: foundation.Span) -> PullInput {
+    if pull_range(^m, p, b, source) == .Val(bounds) {
+        lo: expr2(^m, p, ^b, bounds.lo)
+        if failed2(b) || lo < 0 { return PullInput{slot: -1} }
+        first: pull_bound(m, ^b, lo)
+        guards.push(guard_operand(^m, p, ^b, first, span))
+        hi: expr2(^m, p, ^b, bounds.hi)
+        if failed2(b) || hi < 0 { return PullInput{slot: -1} }
+        last: pull_bound(m, ^b, hi)
+        guards.push(guard_operand(^m, p, ^b, last, span))
+        return PullInput{slot: first, bound: last, exclusive: bounds.exclusive}
+    }
+    value: expr2(^m, p, ^b, source)
+    if failed2(b) || value < 0 { return PullInput{slot: -1} }
+    list: if b.fresh[value] || borrow { value } else { copy_value(^m, p, ^b, value, span) }
+    if failed2(b) || list < 0 { return PullInput{slot: -1} }
+    guards.push(guard_operand(^m, p, ^b, list, span))
+    PullInput{slot: list}
+}
+
+// Advance only on a subsequent pull. At the inclusive endpoint there
+// is no successor to construct, even for a boxed maximum machine Int.
+priv pull_range_more: fn(m: ^Module, p: Program, b: ^Builder, current: Int, end: Int, exclusive: Bool, started: Int) -> Int {
+    row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    more: temp2(m, ^b, row)
+    open_if(^b.f, started, b.line)
+    below: bool_op(p, ^m, ^b, Op2.Lt, current, end)
+    open_if(^b.f, below, b.line)
+    one: const_like(m, ^b, current, 1)
+    next: temp_like(m, ^b, current)
+    emit2(^b.f, Op2.Add, next, current, one, OVERFLOW_TRAP, b.line)
+    emit2(^b.f, Op2.Drop, -1, current, -1, -1, b.line)
+    emit2(^b.f, Op2.Move, current, next, -1, -1, b.line)
+    emit2(^b.f, if exclusive { Op2.Lt } else { Op2.Le }, more, current, end, -1, b.line)
+    else2(^b.f, b.line)
+    emit2(^b.f, Op2.Const, more, 0, -1, -1, b.line)
+    end2(^b.f, b.line)
+    else2(^b.f, b.line)
+    emit2(^b.f, if exclusive { Op2.Lt } else { Op2.Le }, more, current, end, -1, b.line)
+    end2(^b.f, b.line)
+    more
+}
+
+// A new inner list has its own back edge. An upstream take limits the
+// number of lists opened, never the items remaining inside the last list.
+priv pull_open: fn(m: ^Module, p: Program, b: ^Builder, source: Int, row: Int, plan: PullPlan, slots: [Int], start: Int, done: Int, right: Int, lhs: PullInput{PullInput{slot: -1}}, rhs: PullInput{PullInput{slot: -1}}) -> Int {
+    length: if lhs.bound < 0 { list_length(p, ^m, ^b, source) } else { -1 }
+    data: if lhs.bound < 0 { list_data2(p, ^m, ^b, source) } else { -1 }
+    right_length: if right >= 0 && rhs.bound < 0 { list_length(p, ^m, ^b, right) } else { -1 }
+    right_data: if right >= 0 && rhs.bound < 0 { list_data2(p, ^m, ^b, right) } else { -1 }
+    indexed: lhs.bound < 0 || right_length >= 0
+    index: if indexed { word_const(^m, ^b, 0) } else { -1 }
+    one: if indexed { word_const(^m, ^b, 1) } else { -1 }
+    ^started: -1
+    if lhs.bound >= 0 || rhs.bound >= 0 {
+        bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+        started = int_constant(p, ^m, ^b, bool_row, 0)
+    }
+    exit: open2(^b.f, Op2.Block, b.line)
+    _: open2(^b.f, Op2.Loop, b.line)
+    if done >= 0 { emit2(^b.f, Op2.BrIf, -1, done, 1, -1, b.line) }
+    loop i in start..<plan.stages.len() {
+        if plan.stages[i].kind != .Take { skip }
+        zero: word_const(^m, ^b, 0)
+        room: bool_op(p, ^m, ^b, Op2.Gt, slots[i], zero)
+        exit_unless(m, ^b, room, exit)
+    }
+    more: if lhs.bound >= 0 { pull_range_more(^m, p, ^b, source, lhs.bound, lhs.exclusive, started) } else { bool_op(p, ^m, ^b, Op2.Lt, index, length) }
+    if right >= 0 {
+        other: if rhs.bound >= 0 { pull_range_more(^m, p, ^b, right, rhs.bound, rhs.exclusive, started) } else { bool_op(p, ^m, ^b, Op2.Lt, index, right_length) }
+        if plan.mismatch != -1 {
+            unequal: bool_op(p, ^m, ^b, Op2.Ne, more, other)
+            open_if(^b.f, unequal, b.line)
+            _: expr2(^m, p, ^b, plan.mismatch)
+            end2(^b.f, b.line)
+        }
+        exit_unless(m, ^b, other, exit)
+    }
+    exit_unless(m, ^b, more, exit)
+    loop_check(^m, ^b)
+    if started >= 0 { emit2(^b.f, Op2.Const, started, 1, -1, -1, b.line) }
+    left_value: if lhs.bound >= 0 { source } else {
+        address: element_address(p, ^m, ^b, data, index, list_stride(m, row))
+        load_at2(m, ^b, address, 0, row)
+    }
+    if right >= 0 {
+        right_value: if rhs.bound >= 0 { right } else {
+            other: element_address(p, ^m, ^b, right_data, index, list_stride(m, plan.right_row))
+            load_at2(m, ^b, other, 0, plan.right_row)
+        }
+        pair: temp2(m, ^b, plan.pair_row)
+        emit2(^b.f, Op2.StackAddress, pair, m.types[plan.pair_row].size, 8, -1, b.line)
+        store_lent(m, ^b, pair, 0, left_value, row)
+        store_lent(m, ^b, pair, plan.offset, right_value, plan.right_row)
+        if indexed { emit2(^b.f, Op2.Add, index, index, one, OVERFLOW_WRAP, b.line) }
+        return pair
+    }
+    if lhs.bound >= 0 {
+        item: fresh_temp(m, ^b, row)
+        emit2(^b.f, Op2.Copy, item, source, -1, -1, b.line)
+        return item
+    }
+    emit2(^b.f, Op2.Add, index, index, one, OVERFLOW_WRAP, b.line)
+    left_value
+}
+
+// Reject only the current item. Its guard stays live on the fallthrough
+// path. A list projection is a loan, so only mapped owners need a drop.
+priv pull_reject: fn(m: Module, b: ^Builder, item: Int) {
+    if b.fresh[item] && has_drop2(m, b, item) { _: emit2(^b.f, Op2.Drop, -1, item, -1, -1, b.line) }
+    _: emit2(^b.f, Op2.Br, -1, 1, -1, -1, b.line)
+}
+
+// The stage pass leaves one borrowed projection or guarded owner for the
+// terminal. Inner lists stay alive until their respective back edges.
+priv(package) pull_items: fn(m: ^Module, p: Program, b: ^Builder, list: Int, right: Int, plan: PullPlan, slots: [Int], done: Int, inners: ^[Int], inner_guards: ^[Int], span: foundation.Span, lhs: PullInput{PullInput{slot: -1}}, rhs: PullInput{PullInput{slot: -1}}) -> {item: Int, guard: Int} {
+    one: word_const(^m, ^b, 1)
+    zero: word_const(^m, ^b, 0)
+    ^item: pull_open(^m, p, ^b, list, plan.row, plan, slots, 0, done, right, lhs: lhs, rhs: rhs)
+    ^guard: if lhs.bound >= 0 && right < 0 { ir_guard_pending(^m, p, ^b, item, span) } else { -1 }
+    loop (i, stage) in plan.stages {
+        slot: slots[i]
+        if stage.kind == .Skip {
+            skipping: bool_op(p, ^m, ^b, Op2.Gt, slot, zero)
+            open_if(^b.f, skipping, b.line)
+            emit2(^b.f, Op2.Sub, slot, slot, one, OVERFLOW_WRAP, b.line)
+            pull_reject(m, ^b, item)
+            end2(^b.f, b.line)
+        } else if stage.kind == .Take {
+            emit2(^b.f, Op2.Sub, slot, slot, one, OVERFLOW_WRAP, b.line)
+        } else if stage.kind == .Indexed {
+            pair: fresh_temp(m, ^b, stage.row)
+            emit2(^b.f, Op2.StackAddress, pair, m.types[stage.row].size, 8, -1, b.line)
+            int_row: type_row2(^m, foundation.TYPE_ID_INT) ?? 0
+            index: runtime3(^m, ^b, "jet_int_owned_from_i64", [Int]{slot}, int_row)
+            store_at(^m, p, ^b, pair, 0, index)
+            store_at(^m, p, ^b, pair, stage.offset, item)
+            unguard_lent_handle_base(^b, guard)
+            emit2(^b.f, Op2.Add, slot, slot, one, OVERFLOW_WRAP, b.line)
+            item = pair
+            guard = ir_guard_pending(^m, p, ^b, item, span)
+        } else {
+            callback_ty: ty2(^m, p, b, stage.arg)
+            called: call_callback(^m, p, ^b, slot, callback_ty, [Int]{item}, stage.callback_row, span)
+            if failed2(b) || called < 0 { return {item: -1, guard: -1} }
+            if stage.kind == .Filter {
+                open_if(^b.f, called, b.line)
+                else2(^b.f, b.line)
+                pull_reject(m, ^b, item)
+                end2(^b.f, b.line)
+                skip
+            }
+            unguard_lent_handle_base(^b, guard)
+            release3(m, ^b, item)
+            if stage.kind == .Expand {
+                inners.push(called)
+                inner_guards.push(ir_guard_pending(^m, p, ^b, called, span))
+                item = pull_open(^m, p, ^b, called, stage.row, plan, slots, i + 1, done, -1)
+            } else if stage.kind == .Choose {
+                some: option_is_some(p, ^m, ^b, called)
+                open_if(^b.f, some, b.line)
+                else2(^b.f, b.line)
+                pull_reject(m, ^b, called)
+                end2(^b.f, b.line)
+                item = box_take(^m, p, ^b, called, 0, stage.row)
+            } else { item = called }
+            guard = ir_guard_pending(^m, p, ^b, item, span)
+        }
+    }
+    {item: item, guard: guard}
+}
+
+// A local list can be read in place while every argument is a literal
+// or a closed lambda. No expression can write through the original binding
+// during the pull. Keep the snapshot for captures and other expressions.
+priv pull_borrows: fn(p: Program, b: Builder, plan: PullPlan, args: [Int]) -> Bool {
+    if plan.right != -1 || !(body_node2(p, b, plan.source).kind == .Local(_)) { return false }
+    loop stage in plan.stages {
+        if stage.arg == -1 { skip }
+        if body_node2(p, b, stage.arg).kind == .Lambda(callback) && callback.captures.is_empty() { skip }
+        return false
+    }
+    loop arg in args {
+        kind: body_node2(p, b, arg).kind
+        if kind == .IntLit(_, _) || kind == .BoolLit(_) { skip }
+        if kind == .Lambda(callback) && callback.captures.is_empty() { skip }
+        return false
+    }
+    true
+}
+
+lazy_pull: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, terminal: foundation.TClosureOp?, args: [Int], span: foundation.Span) -> Int? {
+    fold: terminal == Val(foundation.TClosureOp.Fold)
+    is_find: terminal == Val(foundation.TClosureOp.Find)
+    any: terminal == Val(foundation.TClosureOp.Any)
+    all: terminal == Val(foundation.TClosureOp.All)
+    count: terminal == Val(foundation.TClosureOp.CountWhere)
+    each: terminal == Val(foundation.TClosureOp.Each)
+    if terminal != None && !fold && !is_find && !any && !all && !count && !each { return None }
+    if args.len() != (if fold { 2 } else if terminal == None { 0 } else { 1 }) { return None }
+    recv_ty: ty2(^m, p, b, receiver)
+    if foundation.type_is_none(iter_element(m, p, recv_ty)) { return None }
+    plan: pull_plan(^m, p, b, receiver) ?? return None
+    if plan.stages.is_empty() && terminal == None && plan.right == -1 && pull_range(^m, p, b, plan.source) == None { return None }
+    result_row: if each { -1 } else { value_type2(^m, p, ty) ?? return None }
+    if fold && (!lazy_scalar(^m, p, ty) || m.types[result_row].kind == .Float || m.types[result_row].kind == .Float32) { return None }
+    cb_ty: if terminal == None { foundation.type_none() } else { ty2(^m, p, b, args[args.len() - 1]) }
+    if terminal != None {
+        loop i in 0..<args.len() {
+            if lazy_access(m, p, cb_ty, i) != .Read { return None }
+        }
+        returned: callback_result(m, p, cb_ty)
+        if each {
+            if !foundation.type_is_none(returned) && returned != foundation.TYPE_ID_UNIT { return None }
+        } else if returned != (if fold { ty } else { foundation.TYPE_ID_BOOL }) { return None }
+    }
+    ^guards: [Int]{}
+    lhs: pull_input(^m, p, ^b, plan.source, pull_borrows(p, b, plan, args), ^guards, span)
+    if lhs.slot < 0 { return Val(-1) }
+    rhs: if plan.right != -1 { pull_input(^m, p, ^b, plan.right, false, ^guards, span) } else { PullInput{slot: -1} }
+    if plan.right != -1 && rhs.slot < 0 { return Val(-1) }
+    ^slots: [Int]{}
+    loop stage in plan.stages {
+        if stage.arg == -1 {
+            slots.push(word_const(^m, ^b, stage.count))
+        } else {
+            fn_slot: expr2(^m, p, ^b, stage.arg)
+            if failed2(b) || fn_slot < 0 { return Val(-1) }
+            guards.push(guard_operand(^m, p, ^b, fn_slot, span))
+            slots.push(fn_slot)
+        }
+    }
+    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    ^result: -1
+    if fold {
+        seed: expr2(^m, p, ^b, args[0])
+        if failed2(b) || seed < 0 { return Val(-1) }
+        result = temp2(m, ^b, result_row)
+        initial: adapt(^m, p, ^b, seed, result_row, span)
+        if failed2(b) || initial < 0 { return Val(-1) }
+        store2(^m, p, ^b, result, initial)
+        b.fresh[result] = true
+    } else if terminal == None {
+        result = list_empty(^m, p, ^b, result_row)
+    } else if !each {
+        result = fresh_temp(m, ^b, result_row)
+        if is_find { option_none(m, ^b, result) } else { emit2(^b.f, Op2.Const, result, if all { 1 } else { 0 }, -1, -1, b.line) }
+    }
+    guards.push(ir_guard_pending(^m, p, ^b, result, span))
+    ^callback: -1
+    if terminal != None {
+        callback = expr2(^m, p, ^b, args[args.len() - 1])
+        if failed2(b) || callback < 0 { return Val(-1) }
+        guards.push(guard_operand(^m, p, ^b, callback, span))
+    }
+    done: if is_find || any || all { int_constant(p, ^m, ^b, bool_row, 0) } else { -1 }
+    ^inners: [Int]{}
+    ^inner_guards: [Int]{}
+    pulled: pull_items(^m, p, ^b, lhs.slot, rhs.slot, plan, slots, done, ^inners, ^inner_guards, span, lhs: lhs, rhs: rhs)
+    item: pulled.item
+    if failed2(b) || item < 0 { return Val(-1) }
+    ^guard: pulled.guard
+    if terminal == None {
+        unguard_lent_handle_base(^b, guard)
+        guard = -1
+        list_push(^m, p, ^b, result, b.f.slot_type[item], item)
+    } else if fold {
+        next: call_callback(^m, p, ^b, callback, cb_ty, [Int]{result, item}, result_row, span)
+        if failed2(b) || next < 0 { return Val(-1) }
+        if has_drop2(m, b, result) { emit2(^b.f, Op2.Drop, -1, result, -1, -1, b.line) }
+        store2(^m, p, ^b, result, next)
+    } else if each {
+        _: call_callback(^m, p, ^b, callback, cb_ty, [Int]{item}, -1, span)
+    } else {
+        test: call_callback(^m, p, ^b, callback, cb_ty, [Int]{item}, bool_row, span)
+        if failed2(b) || test < 0 { return Val(-1) }
+        open_if(^b.f, test, b.line)
+        if all { else2(^b.f, b.line) }
+        if count {
+            increment: int_constant(p, ^m, ^b, result_row, 1)
+            increased: fresh_temp(m, ^b, result_row)
+            emit2(^b.f, Op2.Add, increased, result, increment, OVERFLOW_TRAP, b.line)
+            emit2(^b.f, Op2.Drop, -1, result, -1, -1, b.line)
+            store2(^m, p, ^b, result, increased)
+        } else {
+            emit2(^b.f, Op2.Const, done, 1, -1, -1, b.line)
+            if is_find {
+                // The item is still released at the common end of the pass.
+                copied: copy_value(^m, p, ^b, item, span)
+                if failed2(b) || copied < 0 { return Val(-1) }
+                made: option_make(^m, p, ^b, result_row, copied, m.types[b.f.slot_type[item]].size)
+                option_set(m, ^b, result, made)
+            } else { emit2(^b.f, Op2.Const, result, if any { 1 } else { 0 }, -1, -1, b.line) }
+        }
+        end2(^b.f, b.line)
+    }
+    unguard_lent_handle_base(^b, guard)
+    release3(m, ^b, item)
+    loop {
+        emit2(^b.f, Op2.Br, -1, 0, -1, -1, b.line)
+        end2(^b.f, b.line)
+        end2(^b.f, b.line)
+        if inners.pop() == .Val(inner) {
+            unguard_lent_handle_base(^b, inner_guards.pop() ?? -1)
+            release3(m, ^b, inner)
+        } else { break }
+    }
+    unguard_operands(^b, guards)
+    if callback >= 0 { release_closure(m, ^b, callback) }
+    ^at: slots.len()
+    loop at > 0 {
+        at -= 1
+        if plan.stages[at].arg != -1 { release_closure(m, ^b, slots[at]) }
+    }
+    release3(m, ^b, rhs.bound)
+    release3(m, ^b, rhs.slot)
+    release3(m, ^b, lhs.bound)
+    release3(m, ^b, lhs.slot)
+    Val(result)
+}
+
 // A scalar List's `cycle(n).to_list()` fills the List in place.
 lazy_fused: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, operation: foundation.TBuiltinOp, args: [Int], span: foundation.Span) -> Int? {
+    if (operation == .IterToList || operation == .IterCollect) && args.len() == 0 {
+        if lazy_pull(^m, p, ^b, ty, receiver, None, args, span) == .Val(result) { return Val(result) }
+    }
+    if (operation == .IterToList || operation == .IterCollect) && args.len() == 0 && body_node2(p, b, receiver).kind == .HandleMethod(cursor, handle, _) && handle == .IteratorIter(next) {
+        return collect_fresh_cursor(^m, p, ^b, ty, cursor, next, span)
+    }
     if (operation == .IterToList || operation == .IterCollect) && args.len() == 0 && body_node2(p, b, receiver).kind == .BuiltinMethod(cycled, cycle_operation, cycle_args) {
         if cycle_operation == .IterCycle && cycle_args.len() == 1 && body_node2(p, b, cycled).kind == .BuiltinMethod(source_list, source_operation, _) {
             if source_operation == .ListLazy {
@@ -1477,7 +2070,7 @@ iter_walks: fn(m: Module, p: Program, receiver_ty: foundation.TypeID, operation:
 // pull, ir_walk_leave drops the typed item itself, never the frame slot.
 items_open: fn(m: ^Module, p: Program, b: ^Builder, source: Int, row: Int, span: foundation.Span) -> Walk {
     if !foundation.type_is_none(iter_element(m, p, lazy_slot_type(m, p, b, source))) {
-        slot: cursor_slot(^m, ^b, row)
+        slot: cursor_slot_registered(^m, p, ^b, row)
         index: word_const(^m, ^b, 0)
         exit: open2(^b.f, Op2.Block, b.line)
         _: open2(^b.f, Op2.Loop, b.line)
@@ -1515,7 +2108,7 @@ items_close: fn(p: Program, m: ^Module, b: ^Builder, walk: Walk) {
 cursor_option: fn(m: ^Module, p: Program, b: ^Builder, source: Int, element: foundation.TypeID, result_row: Int, span: foundation.Span) -> Int {
     row: value_type2(^m, p, element) ?? return type_fail(m, p, ^b, span, element)
     guard: ir_guard_pending(^m, p, ^b, source, span)
-    slot: cursor_slot(^m, ^b, row)
+    slot: cursor_slot_registered(^m, p, ^b, row)
     present: cursor_pull(^m, p, ^b, source, slot, row, span)
     if failed2(b) {
         unguard_lent_handle_base(^b, guard)
@@ -1544,10 +2137,26 @@ lazy_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: fou
     element_ty: iter_element(m, p, collection_ty)
     if foundation.type_is_none(element_ty) { return fail(^b, span, "loop over {type_name2(m, p, collection_ty)}") }
     // A fresh cursor consumed here never needs an Iter handle or its block.
-    if variable_two == None && body_node2(p, b, collection).kind == .HandleMethod(cursor, operation, _) && operation == .IteratorIter(next) {
+    if body_node2(p, b, collection).kind == .HandleMethod(cursor, operation, _) && operation == .IteratorIter(next) {
         kind: body_node2(p, b, cursor).kind
-        if kind == .Call(_, _, _) || kind == .Try(_, _, _) || kind == .Move(_) {
-            return iterable_walk(^m, p, ^b, label, variable, cursor, step, "", next, element_ty, foundation.TTryConvert.Never, body, span)
+        if kind == .Call(_, _, _) || kind == .Try(_, _, _) || kind == .Move(_) || kind == .StructLit(_) {
+            if !p.sentries && cursor_member(p, next, "__iter_fill") == .Val(fill) {
+                cursor_ty: ty2(^m, p, b, cursor)
+                cursor_row: value_type2(^m, p, cursor_ty) ?? return fail(^b, span, "type {type_name2(m, p, cursor_ty)}")
+                if m.types[cursor_row].kind == .Aggregate {
+                    item_row: value_type2(^m, p, element_ty) ?? return fail(^b, span, "type {type_name2(m, p, element_ty)}")
+                    source: expr2(^m, p, ^b, cursor)
+                    if failed2(b) || source < 0 { return }
+                    guard: guard_operand(^m, p, ^b, source, span)
+                    stride: walk_stride2(^m, p, ^b, step)
+                    unguard_lent_handle_base(^b, guard)
+                    if failed2(b) || (step != None && stride < 0) { return }
+                    return lazy_walk_source(^m, p, ^b, label, variable, variable_two, source, item_row, stride, body, span, false, false, fill)
+                }
+            }
+            if variable_two == None {
+                return iterable_walk(^m, p, ^b, label, variable, cursor, step, "", next, element_ty, foundation.TTryConvert.Never, body, span)
+            }
         }
     }
     row: value_type2(^m, p, element_ty) ?? return fail(^b, span, "type {type_name2(m, p, element_ty)}")
@@ -1574,7 +2183,7 @@ lazy_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: fou
     lazy_walk_source(^m, p, ^b, label, variable, variable_two, source, row, stride, body, span)
 }
 
-// Whether `loop x in xs.move()` (or a walk of a fresh List, or one Sema checked as
+// Whether `loop x in ^^xs` (or a walk of a fresh List, or one Sema checked as
 // consuming the variable's List, `by_value`) takes the List's items over:
 // the List is moved, fresh or consumed, and its items close (a Close method
 // or a move-only handle at any depth) or are move-only handles. A step's item
@@ -1614,12 +2223,12 @@ list_walk_takes: fn(m: ^Module, p: Program, b: ^Builder, collection_ty: foundati
 
 // The walk of a List whose items it takes over (ir_list_walk_takes): the
 // List moves into the walk's own cell (ir_taken_cell), and each step owns the
-// item it reached there: the body may move it out (`x.move()`), and the
+// item it reached there: the body may move it out (`^^x`), and the
 // step's scope closes and drops what is left. The items a `break`, `return`
 // or stop leaves close as a scope end would close them, as the loop's scope
 // does. No Iter is made: a program that only walks Lists holds no Iter code.
 list_walk_taken: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, collection_ty: foundation.TypeID, list: Int, row: Int, stride: Int, by_value: Bool, body: [Int], span: foundation.Span) {
-    // A consuming walk moves the variable's List as `xs.move()` would: the
+    // A consuming walk moves the variable's List as `^^xs` would: the
     // variable stops owning it, so its scope end drops no item again.
     if by_value && !b.fresh[list] && owned_binding(b, list) { b.moving = list }
     owned: own3(^m, p, ^b, list)
@@ -1678,4 +2287,107 @@ iterator_iter: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, re
     if failed2(b) { return -1 }
     adapt(^m, p, ^b, iter, row, span)
 }
+}
+
+
+#Test("a range pull guards its successor and has no list or cursor storage") {
+    p: shared3.program_standalone()
+    ^m: shared3.module_new()
+    m.stop_points = false
+    row: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    loop exclusive in [Bool]{false, true} {
+        ^b: shared3.builder_new(shared3.function_new(^m, "range", "test:range", "", "pull.jet", 1))
+        first: shared3.fresh_temp(m, ^b, row)
+        last: shared3.fresh_temp(m, ^b, row)
+        shared3.emit2(^b.f, shared3.Op2.Const, first, 1, -1, -1, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Const, last, 3, -1, -1, b.line)
+        input: shared3.PullInput{slot: first, bound: last, exclusive: exclusive}
+        plan: shared3.PullPlan{source: -1, row: row, stages: [shared3.PullStage]{}}
+        ^inners: [Int]{}
+        ^guards: [Int]{}
+        pulled: shared3.pull_items(^m, p, ^b, first, -1, plan, [Int]{}, -1, ^inners, ^guards, foundation.Span{start: 0, end: 0}, lhs: input)
+        assert(pulled.item >= 0 && pulled.item != first && b.fresh[pulled.item])
+        shared3.release3(m, ^b, pulled.item)
+        shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+        shared3.end2(^b.f, b.line)
+        shared3.end2(^b.f, b.line)
+        shared3.release3(m, ^b, last)
+        shared3.release3(m, ^b, first)
+        assert_eq(b.error, "")
+        assert_eq(b.f.op.count(shared3.Op2.Loop), 1)
+        assert_eq(b.f.op.count(shared3.Op2.Add), 1)
+        assert_eq(b.f.op.count(shared3.Op2.Le), if exclusive { 0 } else { 2 })
+        assert(!b.f.op.contains(shared3.Op2.StackAddress) && !b.f.op.contains(shared3.Op2.Load))
+    }
+}
+
+#Test("a 64-stage positional pull emits one loop and no calls or heap allocation") {
+    p: shared3.program_standalone()
+    ^m: shared3.module_new()
+    m.stop_points = false
+    ^b: shared3.builder_new(shared3.function_new(^m, "pull", "test:pull", "", "pull.jet", 1))
+    row: shared3.word_row2(^m)
+    list_ty: shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_I64})
+    list_row: shared3.value_type2(^m, p, list_ty) ?? panic("list row")
+    list: shared3.new_slot(^b, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"))
+    b.f.param_moved.push(false)
+    ^steps: [shared3.PullStage]{}
+    ^slots: [Int]{}
+    loop i in 0..<64 {
+        take: i % 2 == 0
+        steps.push(shared3.PullStage{kind: if take { shared3.PullKind.Take } else { shared3.PullKind.Skip }, row: row})
+        slots.push(shared3.word_const(^m, ^b, if take { 256 } else { 1 }))
+    }
+    plan: shared3.PullPlan{source: -1, row: row, stages: ^^steps}
+    ^inners: [Int]{}
+    ^guards: [Int]{}
+    pulled: shared3.pull_items(^m, p, ^b, list, -1, plan, slots, -1, ^inners, ^guards, foundation.Span{start: 0, end: 0})
+    assert(pulled.item >= 0 && pulled.guard == -1 && inners.is_empty() && guards.is_empty())
+    shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+    assert_eq(b.error, "")
+    assert_eq(b.f.op.count(shared3.Op2.Loop), 1)
+    assert_eq(b.f.op.count(shared3.Op2.Sub), 64)
+    assert(!b.f.op.contains(shared3.Op2.Call) && !b.f.op.contains(shared3.Op2.CallIndirect) && !b.f.op.contains(shared3.Op2.CallRuntime))
+}
+
+#Test("a borrowed map and filter chain calls only its callbacks in the source loop") {
+    p: shared3.program_standalone()
+    ^m: shared3.module_new()
+    m.stop_points = false
+    span: foundation.Span{start: 0, end: 0}
+    items: shared3.intern_tid(^m, p, foundation.Type.List{element: foundation.Type.Bool})
+    signature: shared3.intern_tid(^m, p, foundation.Type.Fn{params: [foundation.Type]{foundation.Type.Bool}, ret: Val(foundation.Type.Bool), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    list_row: shared3.value_type2(^m, p, items) ?? panic("list row")
+    fn_row: shared3.value_type2(^m, p, signature) ?? panic("callback row")
+    row: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^b: shared3.builder_new(shared3.function_new(^m, "stage", "test:stage", "", "pull.jet", 1))
+    list: shared3.new_slot(^b, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"))
+    callback: shared3.new_slot(^b, fn_row, shared3.SlotKind.Param, shared3.intern_name(^m, "f"))
+    b.f.param_moved.push(false)
+    b.f.param_moved.push(false)
+    local: foundation.user_local("f", span, signature)
+    shared3.bind_alias(^b, local, callback)
+    arg: shared3.node2(^m, p, ^b, signature, foundation.NodeKind.Local{local: local}, span)
+    ^steps: [shared3.PullStage]{}
+    ^slots: [Int]{}
+    loop _ in 0..<8 {
+        steps.push(shared3.PullStage{kind: .Map, row: row, arg: arg, callback_row: row})
+        slots.push(callback)
+        steps.push(shared3.PullStage{kind: .Filter, row: row, arg: arg, callback_row: row})
+        slots.push(callback)
+    }
+    plan: shared3.PullPlan{source: -1, row: row, stages: ^^steps}
+    ^inners: [Int]{}
+    ^guards: [Int]{}
+    pulled: shared3.pull_items(^m, p, ^b, list, -1, plan, slots, -1, ^inners, ^guards, span)
+    assert(pulled.item >= 0 && pulled.guard == -1 && inners.is_empty() && guards.is_empty())
+    shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+    assert_eq(b.error, "")
+    assert_eq(b.f.op.count(shared3.Op2.Loop), 1)
+    assert_eq(b.f.op.count(shared3.Op2.CallIndirect), 16)
+    assert(!b.f.op.contains(shared3.Op2.Call) && !b.f.op.contains(shared3.Op2.CallRuntime))
 }

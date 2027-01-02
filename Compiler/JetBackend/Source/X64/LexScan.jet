@@ -1,0 +1,136 @@
+// One block per leaf. RDI points at RDX readable bytes (raw signed length).
+// RAX bit i classifies byte i, with bits beyond min(length, 32) clear.
+// As in Count, the caller relocates both SIMD sites and appends the return.
+use {
+    encoder
+}
+
+LexClass: enum {
+    NonIdent,
+    StringStop,
+    LineEnd,
+    NonSpace,
+    Structural,
+}
+
+priv LexRange: struct {
+    low: Int,
+    high: Int,
+}
+
+priv lex_ranges: fn(kind: LexClass) -> [LexRange] {
+    singles: if kind == {
+        .NonIdent -> return [LexRange]{
+            LexRange{low: 48, high: 57},
+            LexRange{low: 65, high: 90},
+            LexRange{low: 95, high: 95},
+            LexRange{low: 97, high: 122},
+        }
+        .StringStop -> [Int]{10, 13, 34, 92, 123, 125}
+        .NonSpace -> [Int]{9, 32}
+        .LineEnd -> [Int]{10, 13}
+        .Structural -> [Int]{10, 13, 34, 39, 40, 41, 42, 44, 47, 58, 59, 91, 92, 93, 96, 123, 125}
+    }
+    ^ranges: [LexRange]{}
+    loop b in singles { ranges.push({low: b, high: b}) }
+    if kind == LexClass.StringStop { ranges.push({low: 128, high: 255}) }
+    ranges
+}
+
+priv broadcast_byte: fn(code: ^encoder.X64Code, reg: Int, value: Int) {
+    encoder.x64_mov_ri(^code, encoder.X64_RCX, value)
+    encoder.x64_vmovq_to_xmm(^code, reg, encoder.X64_RCX)
+    encoder.x64_vpbroadcastb(^code, true, reg, reg)
+}
+
+priv lex_mask_avx2: fn(code: ^encoder.X64Code, ranges: [LexRange], invert: Bool) {
+    encoder.x64_vmovdqu_load(^code, true, 0, encoder.X64_RDI, 0)
+    loop i in 0..<ranges.len() {
+        r: ranges[i]
+        broadcast_byte(^code, 2, r.low)
+        if r.high != r.low {
+            // Clamp unsigned bytes to the inclusive range, then compare to x.
+            encoder.x64_vex_rr(^code, 1, 1, true, 0xde, 2, 0, 2)
+            broadcast_byte(^code, 3, r.high)
+            encoder.x64_vex_rr(^code, 1, 1, true, 0xda, 2, 2, 3)
+        }
+        encoder.x64_vex_rr(^code, 1, 1, true, 0x74, if i == 0 { 1 } else { 2 }, 0, 2)
+        if i != 0 { encoder.x64_vex_rr(^code, 1, 1, true, 0xeb, 1, 1, 2) }
+    }
+    encoder.x64_vpmovmskb(^code, true, encoder.X64_RAX, 1)
+    if invert {
+        encoder.x64_mov_ri(^code, encoder.X64_RCX, 0xffffffff)
+        encoder.x64_alu_rr(^code, encoder.X64Alu.Xor, encoder.X64_RAX, encoder.X64_RCX)
+    }
+    encoder.x64_vzeroupper(^code)
+}
+
+x64_lex_mask_leaf: fn(kind: LexClass) -> encoder.X64SimdLeaf {
+    ranges: lex_ranges(kind)
+    invert: kind == LexClass.NonIdent || kind == LexClass.NonSpace
+    ^code: encoder.x64_code()
+    encoder.x64_mov_ri(^code, encoder.X64_RAX, 0)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_RDX, 0)
+    empty: encoder.x64_jcc_rel32(^code, encoder.X64Cond.LE)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_RDX, 32)
+    tail: encoder.x64_jcc_rel32(^code, encoder.X64Cond.L)
+    encoder.x64_mov_ri(^code, encoder.X64_RDX, 32)
+    dispatch: encoder.x64_simd_dispatch_head(^code)
+    encoder.x64_patch_rel32(^code.bytes, tail, code.bytes.len())
+    encoder.x64_mov_ri(^code, encoder.X64_R8, 1)
+    body: code.bytes.len()
+    encoder.x64_load_u8(^code, encoder.X64_RCX, encoder.X64_RDI, 0)
+    ^matches: [Int]{}
+    loop r in ranges {
+        encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_RCX, r.low)
+        if r.low == r.high {
+            matches.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.E))
+        } else {
+            below: encoder.x64_jcc_rel32(^code, encoder.X64Cond.B)
+            encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_RCX, r.high)
+            matches.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.BE))
+            encoder.x64_patch_rel32(^code.bytes, below, code.bytes.len())
+        }
+    }
+    miss: encoder.x64_jmp_rel32(^code)
+    set_bit: code.bytes.len()
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Or, encoder.X64_RAX, encoder.X64_R8)
+    next_byte: code.bytes.len()
+    encoder.x64_patch_rel32(^code.bytes, miss, if invert { set_bit } else { next_byte })
+    loop site in matches {
+        encoder.x64_patch_rel32(^code.bytes, site, if invert { next_byte } else { set_bit })
+    }
+    encoder.x64_shift_ri(^code, encoder.X64Shift.Shl, encoder.X64_R8, 1)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDI, 1)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_RDX, 1)
+    again: encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE)
+    encoder.x64_patch_rel32(^code.bytes, again, body)
+    done: encoder.x64_jmp_rel32(^code)
+    probe: encoder.x64_simd_dispatch_probe(^code, dispatch)
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx2, code.bytes.len())
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx512, code.bytes.len())
+    lex_mask_avx2(^code, ranges, invert)
+    encoder.x64_patch_rel32(^code.bytes, done, code.bytes.len())
+    encoder.x64_patch_rel32(^code.bytes, empty, code.bytes.len())
+    encoder.X64SimdLeaf{bytes: ^^code.bytes, simd_sites: [Int]{dispatch.simd_site, probe}}
+}
+
+#Test("line end mask emits AVX2 byte comparisons, union and movemask") {
+    ^code: encoder.x64_code()
+    lex_mask_avx2(^code, lex_ranges(LexClass.LineEnd), false)
+    assert_eq(code.bytes, [U8]{
+        0xc4, 0xe1, 0x7e, 0x6f, 0x07,
+        0xb9, 10, 0, 0, 0,
+        0xc4, 0xe1, 0xf9, 0x6e, 0xd1,
+        0xc4, 0xe2, 0x7d, 0x78, 0xd2,
+        0xc4, 0xe1, 0x7d, 0x74, 0xca,
+        0xb9, 13, 0, 0, 0,
+        0xc4, 0xe1, 0xf9, 0x6e, 0xd1,
+        0xc4, 0xe2, 0x7d, 0x78, 0xd2,
+        0xc4, 0xe1, 0x7d, 0x74, 0xd2,
+        0xc4, 0xe1, 0x75, 0xeb, 0xca,
+        0xc4, 0xe1, 0x7d, 0xd7, 0xc1,
+        0xc5, 0xf8, 0x77,
+    })
+    assert_eq(x64_lex_mask_leaf(LexClass.LineEnd).simd_sites.len(), 2)
+}

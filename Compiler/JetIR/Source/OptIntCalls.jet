@@ -1,0 +1,406 @@
+// Direct calls, parameters, phis and returns form one system of inclusion
+// constraints. Keep only exact-Int nodes after visiting each body's SSA.
+// A recursive call therefore participates in the same ascending iteration
+// as a local back edge. No provisional fact ever reaches a rewrite.
+use {
+    ranges: "OptRange.jet"
+    names: jet_foundation.names
+    foundation: jet_foundation.common
+}
+
+IntRule: struct {
+    dst: Int,
+    left: Int,
+    right: Int{-1},
+    op: shared3.Op2{shared3.Op2.Move},
+}
+
+IntGraph: struct {
+    bounds: ranges.CallBounds{ranges.CallBounds{}},
+    rules: [IntRule]{[IntRule]{}},
+}
+
+exposed: fn(m: shared3.Module, functions: [shared3.Function], retained_addresses_known: Bool{false}) -> [Bool] {
+    // A retained walk has no call instructions in this module. It may
+    // supply arbitrary arguments, just like a separately linked caller.
+    // A step-counted comptime module publishes resident helpers that later
+    // comptime batches link externally over the standard System V ABI.
+    ^hidden: m.entry < 0 || m.step_count
+    loop f in functions { if f.retained_walk && !retained_addresses_known { hidden = true } }
+    ^open: [Bool]{}
+    loop (id, f) in functions {
+        open.push(hidden || id == m.entry || f.address_taken || f.asm || f.toolchain_entry || f.host_symbol != names.name_empty() || shared3.marked2(f) || f.frame_bound >= 0)
+    }
+    loop id in m.kept { if id >= 0 && id < open.len() { open[id] = true } }
+    loop hook in m.hooks { open[hook.function] = true }
+    loop reloc in m.relocs {
+        if reloc.kind == .Function && reloc.target >= 0 && reloc.target < open.len() { open[reloc.target] = true }
+    }
+    loop ty in m.types {
+        if ty.drop != names.name_empty() && shared3.named_function(m, ty.drop) == .Val(drop_id) { open[drop_id] = true }
+        if ty.clone != names.name_empty() && shared3.named_function(m, ty.clone) == .Val(clone_id) { open[clone_id] = true }
+    }
+    loop f in functions {
+        loop (at, op) in f.op {
+            id: f.a[at]
+            if id < 0 || id >= open.len() { skip }
+            if op == .FunctionAddress || (op == .Call && f.c[at] != functions[id].param_count) { open[id] = true }
+        }
+    }
+    open
+}
+
+// Node zero is top, including a read with no SSA value, an unmodelled
+// conversion, or a non-Int slot. Bottom is reserved for pending inputs.
+priv source_node: fn(s: shared3.Ssa, nodes: [Int], use_id: Int) -> Int {
+    if use_id < 0 { return 0 }
+    root: shared3.find2(s, use_id)
+    if root < 0 { 0 } else { nodes[root] }
+}
+
+priv include_node: fn(g: ^IntGraph, dst: Int, src: Int) {
+    if dst > 0 && dst != src { g.rules.push(IntRule{dst: dst, left: src}) }
+}
+
+priv collect_body: fn(m: shared3.Module, functions: [shared3.Function], id: Int, g: ^IntGraph) {
+    f: functions[id]
+    base: g.bounds.start[id]
+    opaque: f.asm || f.host_symbol != names.name_empty() || f.unsafe_fn || f.unsafe_ranges.len() > 0 || f.op.len() == 0
+    // A body with no outgoing exact arguments and no exact return cannot
+    // affect a summary. It can still consume proofs in the rewrite pass.
+    ^needed: !g.bounds.values[base].known
+    if !needed {
+        loop (at, op) in f.op {
+            target: f.a[at]
+            if op != .Call || target < 0 || target >= functions.len() { skip }
+            loop k in 0..<functions[target].param_count {
+                if !g.bounds.values[g.bounds.start[target] + 1 + k].known {
+                    needed = true
+                    break
+                }
+            }
+            if needed { break }
+        }
+    }
+    if !needed { return }
+    if opaque {
+        g.bounds.values[base] = ranges.range_top()
+        loop (at, op) in f.op {
+            target: f.a[at]
+            if op != .Call || target < 0 || target >= functions.len() { skip }
+            loop k in 0..<functions[target].param_count { g.bounds.values[g.bounds.start[target] + 1 + k] = ranges.range_top() }
+        }
+        return
+    }
+    s: shared3.build4(f)
+    ^nodes: [Int]{}
+    loop (v, slot) in s.val_slot {
+        if m.types[f.slot_type[slot]].kind != .Int || s.repl[v] != v {
+            nodes.push(0)
+        } else if s.val_kind[v] == .Param {
+            nodes.push(base + 1 + slot)
+        } else {
+            nodes.push(g.bounds.values.len())
+            g.bounds.values.push(ranges.range_none())
+        }
+    }
+    loop (v, dst) in nodes {
+        if dst == 0 || s.val_kind[v] == .Param { skip }
+        at: s.val_at[v]
+        if s.val_kind[v] == .Phi {
+            loop k in 0..<s.join_edges[s.phi_join[at]].len() {
+                include_node(^g, dst, source_node(s, nodes, shared3.phi_arg(s, at, k)))
+            }
+            skip
+        }
+        if s.val_kind[v] != .Def {
+            g.bounds.values[dst] = ranges.range_top()
+            skip
+        }
+        op: f.op[at]
+        if op == .Const {
+            g.bounds.values[dst] = ranges.range_make(f.a[at], f.a[at])
+        } else if op == .Copy || op == .Move {
+            include_node(^g, dst, source_node(s, nodes, s.use_a[at]))
+        } else if op == .Add || op == .Sub || op == .Mul {
+            g.rules.push(IntRule{dst: dst, left: source_node(s, nodes, s.use_a[at]), right: source_node(s, nodes, s.use_b[at]), op: op.copy()})
+        } else if op == .Call && f.a[at] >= 0 && f.a[at] < functions.len() {
+            result: g.bounds.start[f.a[at]]
+            include_node(^g, dst, result)
+        } else {
+            g.bounds.values[dst] = ranges.range_top()
+        }
+    }
+    loop (at, op) in f.op {
+        if s.block[at] < 0 { skip }
+        if op == .Return { include_node(^g, base, source_node(s, nodes, s.use_a[at])) }
+        target: f.a[at]
+        if op != .Call || target < 0 || target >= functions.len() || f.c[at] != functions[target].param_count { skip }
+        loop k in 0..<f.c[at] {
+            if m.types[functions[target].slot_type[k]].kind != .Int { skip }
+            param: g.bounds.start[target] + 1 + k
+            include_node(^g, param, source_node(s, nodes, s.use_args[f.b[at] + k]))
+        }
+    }
+}
+
+priv settle: fn(g: ^IntGraph) {
+    // Index readers once. A widening is local to a growing node, so a
+    // long acyclic chain does not exhaust a module-wide round budget.
+    ^head: [Int]{}
+    ^next: [Int]{}
+    ^reader: [Int]{}
+    ^pending: [Int]{}
+    ^queued: [Bool]{}
+    ^growth: [Int]{}
+    loop (id, value) in g.bounds.values {
+        head.push(-1)
+        queued.push(value.known)
+        growth.push(0)
+        if value.known { pending.push(id) }
+    }
+    loop (index, rule) in g.rules {
+        loop operand in 0..<2 {
+            src: if operand == 0 { rule.left } else { rule.right }
+            if src < 0 { skip }
+            next.push(head[src])
+            head[src] = reader.len()
+            reader.push(index)
+        }
+    }
+    loop phase in 0..<2 {
+        // A source-free cycle is no proof. Before publishing, propagate
+        // top from every remaining bottom through all its consumers.
+        if phase == 1 {
+            loop id in 0..<g.bounds.values.len() {
+                if g.bounds.values[id].known { skip }
+                g.bounds.values[id] = ranges.range_top()
+                pending.push(id)
+                queued[id] = true
+            }
+        }
+        loop pending.len() > 0 {
+            id: pending.pop() ?? break
+            queued[id] = false
+            ^edge: head[id]
+            loop edge >= 0 {
+                rule: g.rules[reader[edge]]
+                edge = next[edge]
+                a: g.bounds.values[rule.left]
+                if !a.known || (rule.right >= 0 && !g.bounds.values[rule.right].known) { skip }
+                got: if rule.right < 0 { a.copy() } else { ranges.range_binary(rule.op, a, g.bounds.values[rule.right], true) }
+                dst: rule.dst
+                old: g.bounds.values[dst]
+                // Copies, phis and arbitrary numbers of direct callers
+                // cannot generate new endpoints. Only widen arithmetic.
+                joined: ranges.range_union(old, got, rule.right >= 0 && growth[dst] >= ranges.RANGE_WIDEN)
+                if old.known && old.lo == joined.lo && old.hi == joined.hi && old.inline == joined.inline { skip }
+                g.bounds.values[dst] = joined
+                growth[dst] += 1
+                if !queued[dst] {
+                    queued[dst] = true
+                    pending.push(dst)
+                }
+            }
+        }
+    }
+}
+
+solve: fn(m: shared3.Module, functions: [shared3.Function]) -> ranges.CallBounds {
+    open: exposed(m, functions)
+    ^g: IntGraph{}
+    g.bounds.values.push(ranges.range_top())
+    loop (id, f) in functions {
+        g.bounds.start.push(g.bounds.values.len())
+        result: f.result >= 0 && m.types[f.result].kind == .Int
+        g.bounds.values.push(if result { ranges.range_none() } else { ranges.range_top() })
+        loop k in 0..<f.param_count {
+            exact: m.types[f.slot_type[k]].kind == .Int
+            g.bounds.values.push(if exact && !open[id] { ranges.range_none() } else { ranges.range_top() })
+        }
+    }
+    count: g.bounds.values.len()
+    loop id in 0..<functions.len() { collect_body(m, functions, id, ^g) }
+    settle(^g)
+    // Do not retain the capacity of every temporary SSA node through
+    // entry versioning.
+    values: [loop index in 0..<count { g.bounds.values[index].copy() }]
+    ranges.CallBounds{start: ^^g.bounds.start, values: values}
+}
+
+wanted: fn(m: shared3.Module, f: shared3.Function, bounds: ranges.CallBounds, id: Int) -> Bool {
+    if f.retained_walk || f.asm || f.unsafe_fn || f.unsafe_ranges.len() > 0 || shared3.marked2(f) { return false }
+    loop k in 0..<f.param_count {
+        if ranges.range_inline(bounds.values[bounds.start[id] + 1 + k]) { return shared3.range_wanted(m, f) }
+    }
+    loop (at, op) in f.op {
+        target: f.a[at]
+        if op == .Call && target >= 0 && target < bounds.start.len() && ranges.range_inline(bounds.values[bounds.start[target]]) {
+            return shared3.range_wanted(m, f)
+        }
+    }
+    false
+}
+
+#Test("An exact parameter crosses a direct call and its result removes a drop") {
+    ^m: shared3.module_new()
+    m.entry = 0
+    row: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    ^caller: shared3.function_new(^m, "caller", "caller", "", "", 1)
+    ^callee: shared3.function_new(^m, "plus", "plus", "", "", 1)
+    callee.result = row
+    x: shared3.slot2(^callee, row, shared3.SlotKind.Param, -1, 1)
+    one: shared3.slot2(^callee, row, shared3.SlotKind.Temp, -1, 1)
+    sum: shared3.slot2(^callee, row, shared3.SlotKind.Temp, -1, 1)
+    saved: shared3.slot2(^callee, row, shared3.SlotKind.Temp, -1, 1)
+    copy_at: shared3.emit2(^callee, .Copy, saved, x, -1, -1, 1)
+    _: shared3.emit2(^callee, .Const, one, 1, -1, -1, 1)
+    add: shared3.emit2(^callee, .Add, sum, saved, one, shared3.OVERFLOW_TRAP, 1)
+    _: shared3.emit2(^callee, .Drop, -1, saved, -1, -1, 1)
+    _: shared3.emit2(^callee, .Return, -1, sum, -1, -1, 1)
+    arg: shared3.slot2(^caller, row, shared3.SlotKind.Temp, -1, 1)
+    out: shared3.slot2(^caller, row, shared3.SlotKind.Temp, -1, 1)
+    _: shared3.emit2(^caller, .Const, arg, 41, -1, -1, 1)
+    args: shared3.args2(^caller, [Int]{arg})
+    call: shared3.emit2(^caller, .Call, out, 1, args, 1, 1)
+    drop_at: shared3.emit2(^caller, .Drop, -1, out, -1, -1, 1)
+    _: shared3.emit2(^caller, .Return, -1, -1, -1, -1, 1)
+    bounds: solve(m, [shared3.Function]{caller.copy(), callee.copy()})
+    result: bounds.values[bounds.start[1]]
+    assert(ranges.range_inline(result) && result.lo == 42 && result.hi == 42)
+    // Same callee, but the successor of the largest inline Int needs
+    // the exact slow path and the caller owns a possible heap result.
+    ^boundary: caller.copy()
+    boundary.a[0] = shared3.RANGE_HIGH
+    ^overflow: callee.copy()
+    wide: solve(m, [shared3.Function]{boundary.copy(), overflow.copy()})
+    ^wide_form: shared3.build4(overflow)
+    _: ranges.opt_int_facts_with_predicates(m, ^overflow, ^wide_form, m.field_ranges, false, wide, 1)
+    assert_eq(overflow.c[add], shared3.OVERFLOW_OPERANDS)
+    ^boundary_form: shared3.build4(boundary)
+    _: ranges.opt_int_facts_with_predicates(m, ^boundary, ^boundary_form, m.field_ranges, false, wide, 0)
+    assert(boundary.op[drop_at] == .Drop && boundary.op[call] == .Call)
+    ^s: shared3.build4(callee)
+    _: ranges.opt_int_facts_with_predicates(m, ^callee, ^s, m.field_ranges, false, bounds, 1)
+    assert_eq(callee.c[add], shared3.OVERFLOW_WRAP)
+    assert(callee.op[copy_at] == .Move)
+    ^t: shared3.build4(caller)
+    _: ranges.opt_int_facts_with_predicates(m, ^caller, ^t, m.field_ranges, false, bounds, 0)
+    assert(caller.op[drop_at] == .Nop && caller.op[call] == .Call)
+}
+
+#Test("Recursive inputs converge and a second unknown caller dominates") {
+    ^g: IntGraph{}
+    g.bounds.values.push(ranges.range_top())
+    g.bounds.values.push(ranges.range_make(17, 19))
+    g.bounds.values.push(ranges.range_none())
+    g.bounds.values.push(ranges.range_none())
+    include_node(^g, 2, 1)
+    include_node(^g, 3, 2)
+    include_node(^g, 2, 3)
+    settle(^g)
+    assert(g.bounds.values[3].lo == 17 && g.bounds.values[3].hi == 19)
+    include_node(^g, 2, 0)
+    settle(^g)
+    assert(!ranges.range_inline(g.bounds.values[2]) && !ranges.range_inline(g.bounds.values[3]))
+}
+
+#Test("Exact endpoints fit but an overflowing intermediate keeps its checks") {
+    low: ranges.range_make(ranges.RANGE_LOW, ranges.RANGE_LOW)
+    high: ranges.range_make(shared3.RANGE_HIGH, shared3.RANGE_HIGH)
+    assert(ranges.range_inline(low) && ranges.range_inline(high))
+    assert(!ranges.range_inline(ranges.range_make(shared3.RANGE_HIGH + 1, shared3.RANGE_HIGH + 1)))
+    ^g: IntGraph{}
+    g.bounds.values.push(high)
+    g.bounds.values.push(ranges.range_make(1, 1))
+    g.bounds.values.push(ranges.range_none())
+    g.bounds.values.push(ranges.range_none())
+    g.rules.push(IntRule{dst: 2, left: 0, right: 1, op: .Add})
+    g.rules.push(IntRule{dst: 3, left: 2, right: 1, op: .Sub})
+    settle(^g)
+    assert(!ranges.range_inline(g.bounds.values[2]) && !ranges.range_inline(g.bounds.values[3]))
+    assert(!ranges.range_inline(ranges.range_binary(.Mul, low, ranges.range_make(-1, -1), true)))
+}
+
+#Test("A recursive direct call returns its base case until a caller escapes") {
+    ^m: shared3.module_new()
+    m.entry = 0
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^root: shared3.function_new(^m, "root", "root", "", "", 1)
+    ^recur: shared3.function_new(^m, "recur", "recur", "", "", 1)
+    root.result = exact
+    recur.result = exact
+    condition: shared3.slot2(^root, flag, .Param, -1, 1)
+    unknown: shared3.slot2(^root, exact, .Param, -1, 1)
+    arg: shared3.slot2(^root, exact, .Temp, -1, 1)
+    result: shared3.slot2(^root, exact, .Temp, -1, 1)
+    _: shared3.emit2(^root, .Const, arg, 13, -1, -1, 1)
+    first: shared3.args2(^root, [Int]{arg, condition})
+    _: shared3.emit2(^root, .Call, result, 1, first, 2, 1)
+    x: shared3.slot2(^recur, exact, .Param, -1, 1)
+    done: shared3.slot2(^recur, flag, .Param, -1, 1)
+    inner: shared3.slot2(^recur, exact, .Temp, -1, 1)
+    _: shared3.open_if(^recur, done, 1)
+    _: shared3.emit2(^recur, .Return, -1, x, -1, -1, 1)
+    shared3.end2(^recur, 1)
+    again: shared3.args2(^recur, [Int]{x, done})
+    _: shared3.emit2(^recur, .Call, inner, 1, again, 2, 1)
+    _: shared3.emit2(^recur, .Return, -1, inner, -1, -1, 1)
+    ^single: root.copy()
+    _: shared3.emit2(^single, .Return, -1, result, -1, -1, 1)
+    proven: solve(m, [shared3.Function]{single.copy(), recur.copy()})
+    assert(proven.values[proven.start[0]].lo == 13 && proven.values[proven.start[0]].hi == 13)
+    second: shared3.args2(^root, [Int]{unknown, condition})
+    _: shared3.emit2(^root, .Call, result, 1, second, 2, 1)
+    _: shared3.emit2(^root, .Return, -1, result, -1, -1, 1)
+    mixed: solve(m, [shared3.Function]{root, recur.copy()})
+    assert(!ranges.range_inline(mixed.values[mixed.start[1] + 1]))
+    m.relocs.push(shared3.data_reloc_function(0, 1))
+    escaped: solve(m, [shared3.Function]{single, recur})
+    assert(!ranges.range_inline(escaped.values[escaped.start[1] + 1]))
+}
+
+#Test("A direct bounded Int product selects the same bytes as I64 and an escaped product keeps the runtime fallback") {
+    ^m: shared3.module_new()
+    m.entry = 0
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    ^root: shared3.function_new(^m, "root", "root", "", "", 1)
+    ^square: shared3.function_new(^m, "square", "square", "", "", 1)
+    square.result = exact
+    x: shared3.slot2(^square, exact, .Param, -1, 1)
+    y: shared3.slot2(^square, exact, .Temp, -1, 1)
+    product: shared3.emit2(^square, .Mul, y, x, x, shared3.OVERFLOW_TRAP, 1)
+    _: shared3.emit2(^square, .Return, -1, y, -1, -1, 1)
+    root.result = exact
+    arg: shared3.slot2(^root, exact, .Temp, -1, 1)
+    out: shared3.slot2(^root, exact, .Temp, -1, 1)
+    _: shared3.emit2(^root, .Const, arg, 17, -1, -1, 1)
+    args: shared3.args2(^root, [Int]{arg})
+    _: shared3.emit2(^root, .Call, out, 1, args, 1, 1)
+    _: shared3.emit2(^root, .Return, -1, out, -1, -1, 1)
+    m.functions.push(root)
+    m.functions.push(square.copy())
+    bounds: solve(m, m.functions)
+    assert(wanted(m, square, bounds, 1))
+    ^ssa: shared3.build4(square)
+    _: ranges.opt_int_facts_with_predicates(m, ^square, ^ssa, m.field_ranges, false, bounds, 1)
+    assert_eq(square.c[product], shared3.OVERFLOW_WRAP)
+    m.relocs.push(shared3.data_reloc_function(0, 1))
+    escaped: solve(m, m.functions)
+    assert(!wanted(m, m.functions[1], escaped, 1))
+    checked: shared3.x64_compile_function(m, shared3.x64_tables(m), 1)
+    assert(checked.errors.is_empty() && !checked.function.relocs.is_empty())
+    m.relocs.clear()
+    m.functions[1] = square
+    raw: shared3.x64_compile_function(m, shared3.x64_tables(m), 1)
+    assert(raw.errors.is_empty() && raw.function.relocs.is_empty())
+    m.functions[1].result = word
+    m.functions[1].slot_type[x] = word
+    m.functions[1].slot_type[y] = word
+    native: shared3.x64_compile_function(m, shared3.x64_tables(m), 1)
+    assert(native.errors.is_empty() && native.function.code == raw.function.code)
+}
+
+shared3: module {}

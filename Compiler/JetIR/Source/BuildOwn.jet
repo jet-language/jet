@@ -98,7 +98,7 @@ copy_fixup_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
         shared3.end2(^b.f, b.line)
         return
     }
-    if shared3.enum_inline(m, p, row) {
+    if (m.types[row].result_inline || shared3.enum_inline(m, p, row)) {
         shapes: shared3.box_shapes(^m, p, row) ?? return shared3.fail(^b, foundation.Span{start: 0, end: 0}, "copy of {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}")
         loop shape in shapes {
             if !shared3.members_copy_needs(^m, p, shape.members) { skip }
@@ -238,7 +238,7 @@ debug_variants_of: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> share
         return debug_variants_add(^m, selector, [shared3.DebugVariant]{absent, present})
     }
     if shared3.type_view2(m, p, ty) == .Result(_, _) {
-        if !shared3.box_row2(m, row) { return none }
+        if !m.types[row].result_inline && !shared3.box_row2(m, row) { return none }
         shapes: shared3.box_shapes(^m, p, row) ?? return none
         ^variants: [shared3.DebugVariant]{}
         loop shape in ^^shapes {
@@ -248,7 +248,7 @@ debug_variants_of: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> share
             end: members_end(m, members)
             variants.push(shared3.DebugVariant{name: name, selector: shape.selector, members: shared3.member_list_add(^m, members), end: end})
         }
-        return debug_variants_add(^m, shared3.DebugSelector.Box, variants)
+        return debug_variants_add(^m, if m.types[row].result_inline { shared3.DebugSelector.Word } else { shared3.DebugSelector.Box }, variants)
     }
     definition: shared3.enum_def(m, p, row) ?? return none
     union: shared3.type_view2(m, p, ty) == .Union(_)
@@ -635,8 +635,9 @@ buffer_free: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
 // place and returns immediately without touching any refcount.
 unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
     if !m.alloc_types && m.types[row].drop.id != U32{0} {
-        drop_key: shared3.name2(m, m.types[row].drop)
-        if drop_key.starts_with("#drop<shape:list:") && shared3.shape_is_copy_clean(drop_key) {
+        drop_id: Int{m.types[row].drop.id}
+        if m.names.texts[drop_id].starts_with("#drop<shape:list:") && shared3.shape_is_copy_clean(m.names.texts[drop_id]) {
+            drop_key: m.names.texts[drop_id].copy()
             return unique_shape_helper(^m, p, ^b, drop_key)
         }
     }
@@ -741,8 +742,9 @@ priv unique_shape_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3
 // be built, which a later use builds again to report the same failure).
 copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
     if !m.alloc_types && m.types[row].drop.id != U32{0} {
-        drop_key: shared3.name2(m, m.types[row].drop)
-        if shared3.shape_is_copy_clean(drop_key) {
+        drop_id: Int{m.types[row].drop.id}
+        if shared3.shape_is_copy_clean(m.names.texts[drop_id]) {
+            drop_key: m.names.texts[drop_id].copy()
             return shared3.copy_shape_helper(^m, p, ^b, drop_key)
         }
     }
@@ -788,7 +790,7 @@ WHOLE_STEP: -2
 close_holds_handle: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> Bool {
     kind: m.types[row].kind
     ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
-    inline_enum: shared3.enum_inline(m, p, row)
+    inline_enum: (m.types[row].result_inline || shared3.enum_inline(m, p, row))
     if kind == .Aggregate && !inline_enum {
         if shared3.closing_element(^m, p, row) == .Val(element) { return shared3.close_handle(m, element) }
         members: shared3.inline_members(^m, p, row) ?? return false
@@ -842,7 +844,7 @@ close_part_rows: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> [Int] {
     ^parts: [Int]{}
     kind: m.types[row].kind
     ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
-    inline_enum: shared3.enum_inline(m, p, row)
+    inline_enum: (m.types[row].result_inline || shared3.enum_inline(m, p, row))
     if kind == .Aggregate && !inline_enum {
         if shared3.closing_element(^m, p, row) == .Val(element) {
             parts.push(element)
@@ -897,7 +899,7 @@ priv observable_close_set: fn(m: ^shared3.Module, row: Int, mark: U8) {
 close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, value: Int, parts: [shared3.MovedPart], depth: Int, armed: Int, span: foundation.Span) {
     kind: m.types[row].kind
     ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
-    inline_enum: shared3.enum_inline(m, p, row)
+    inline_enum: (m.types[row].result_inline || shared3.enum_inline(m, p, row))
     if kind == .Aggregate && !inline_enum {
         if shared3.closing_element(^m, p, row) == .Val(element) {
             handle: shared3.ends_handle(m, b, element)
@@ -978,17 +980,17 @@ close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
         }
         is_ok: shared3.result_is_ok(p, ^m, ^b, value)
         shared3.open_if(^b.f, is_ok, b.line)
-        ok_under: parts_under(parts, depth, shared3.PartStep{selector: 1, offset: 8})
+        ok_under: parts_under(parts, depth, shared3.PartStep{selector: 1, offset: shared3.result_offset(m, b, value)})
         if ok_handle || ok_glue >= 0 {
-            ok_value: shared3.load_at2(m, ^b, value, 8, ok_row)
+            ok_value: shared3.load_at2(m, ^b, value, shared3.result_offset(m, b, value), ok_row)
             if ok_handle { close_handle_drop(p, ^m, ^b, ok_value, ok_under, armed) } else {
                 close_member(^m, p, ^b, ok_glue, ok_row, ok_value, ok_under, depth, armed, span)
             }
         }
         shared3.else2(^b.f, b.line)
-        err_under: parts_under(parts, depth, shared3.PartStep{selector: 0, offset: 8})
+        err_under: parts_under(parts, depth, shared3.PartStep{selector: 0, offset: shared3.result_offset(m, b, value)})
         if err_handle || err_glue >= 0 {
-            err_value: shared3.load_at2(m, ^b, value, 8, err_row)
+            err_value: shared3.load_at2(m, ^b, value, shared3.result_offset(m, b, value), err_row)
             if err_handle { close_handle_drop(p, ^m, ^b, err_value, err_under, armed) } else {
                 close_member(^m, p, ^b, err_glue, err_row, err_value, err_under, depth, armed, span)
             }
@@ -1396,7 +1398,7 @@ copy_needs: fn(m: ^Module, p: Program, row: Int) -> Bool {
     // Core's `TableSlots<E>` owns a raw heap buffer (`mem.__table_slots_copy`).
     if !foundation.type_is_none(table_slots_element(m, p, row_ty2(m, p, row))) { return true }
     if counted_entry(^m, p, row) != None { return true }
-    if enum_inline(m, p, row) {
+    if m.types[row].result_inline || enum_inline(m, p, row) {
         shapes: box_shapes(^m, p, row) ?? return true
         loop shape in shapes {
             if members_copy_needs(^m, p, shape.members) { return true }
@@ -1428,7 +1430,7 @@ copy_fixup: fn(m: ^Module, p: Program, b: ^Builder, row: Int, at: Int, copied: I
     copy_bytes_ownership(^b.f, copied, CopyOwnership.Prefill)
     if text_row2(m, row) { return copy_fixup_body(^m, p, ^b, row, at) }
     counted: counted_entry(^m, p, row) != None
-    if counted || enum_inline(m, p, row) || !foundation.type_is_none(table_slots_element(m, p, row_ty2(m, p, row))) {
+    if counted || m.types[row].result_inline || enum_inline(m, p, row) || !foundation.type_is_none(table_slots_element(m, p, row_ty2(m, p, row))) {
         helper: copy_helper(^m, p, ^b, row)
         if helper >= 0 {
             start: args2(^b.f, [Int]{at})
@@ -1586,8 +1588,8 @@ counted_entry: fn(m: ^Module, p: Program, row: Int) -> Int? {
 // shape key when deduplicated or by the row's content key.
 drop_key2: fn(m: Module, row: Int) -> String {
     if row >= 0 && row < m.types.len() && m.types[row].drop.id != U32{0} {
-        existing: name2(m, m.types[row].drop)
-        if existing.starts_with("#drop<") { return existing }
+        id: Int{m.types[row].drop.id}
+        if m.names.texts[id].starts_with("#drop<") { return m.names.texts[id].copy() }
     }
     "#drop<{row_key2(m, row)}>"
 }
@@ -1702,7 +1704,10 @@ shape_is_copy_clean: fn(drop_key: String) -> Bool {
 
 // The element stride of a canonical `#drop<shape:list:...>` key.
 shape_list_stride: fn(drop_key: String) -> Int {
-    body: drop_key.slice(12, drop_key.len() - 1)
+    shape_body_stride(drop_key.slice(12, drop_key.len() - 1))
+}
+
+priv shape_body_stride: fn(body: String) -> Int {
     if {
         body.starts_with("list:pod:") -> shape_parse_int(body.slice(9, body.len()).partition(":").head)
         body.starts_with("list:int:") -> shape_parse_int(body.slice(9, body.len()).partition(":").head)
@@ -1880,7 +1885,7 @@ copy_shape_buffer: fn(m: ^Module, p: Program, b: ^Builder, param_row: Int, drop_
     partial: ir_guard_buffer(^m, ^b, param_row, replica, length, fix)
     _: runtime3(^m, ^b, "jet_rt_mem_move", [Int]{replica, data, bytes}, -1)
     if fix {
-        stride: shape_list_stride(drop_key)
+        stride: shape_body_stride(body)
         index: count_open(p, ^m, ^b, length)
         address: element_address(p, ^m, ^b, replica, index, stride)
         copy_shape_list_elem(^m, p, ^b, body, address)
@@ -1985,7 +1990,7 @@ copy_shape_helper: fn(m: ^Module, p: Program, b: ^Builder, drop_key: String) -> 
         emit2(^a.f, Op2.Store, -1, at, 16, zero, a.line)
         else2(^a.f, a.line)
         word_row: word_row2(^m)
-        stride: shape_list_stride(drop_key)
+        stride: shape_body_stride(body)
         replica: temp2(m, ^a, word_row)
         width: word_const(^m, ^a, stride)
         bytes: word_op(p, ^m, ^a, Op2.Mul, length, width)
@@ -2091,7 +2096,7 @@ priv drop_shape_body: fn(m: ^Module, p: Program, a: ^Builder, key: String) {
     if body.starts_with("list:") {
         param_row: shape_agg_row(^m, p, 24, 8, key)
         at: new_slot(^a, param_row, SlotKind.Param, intern_name(^m, "value"))
-        stride: shape_list_stride(key)
+        stride: shape_body_stride(body)
         ^elem_row: -1
         if body.starts_with("list:int:") {
             elem_row = type_row2(^m, foundation.TYPE_ID_INT) ?? 0
@@ -2271,7 +2276,7 @@ BoxShape: struct {
 }
 
 // The payload shapes of the storage row `row` (Option: payload at 0; Result:
-// Ok 1 / Err 0 with the payload at 8; enum and union: each variant's
+// Ok 1 / Err 0 at the row's shared payload offset; enum and union: each variant's
 // members); None when one does not lay out.
 box_shapes: fn(m: ^Module, p: Program, row: Int) -> [BoxShape]? {
     ty: untag2(m, p, row_ty2(m, p, row))
@@ -2285,9 +2290,9 @@ box_shapes: fn(m: ^Module, p: Program, row: Int) -> [BoxShape]? {
         ok_row: value_type2(^m, p, ok) ?? return None
         err_row: value_type2(^m, p, err) ?? return None
         // A view Result's Ok is its allocator's (ir_view_result).
-        ok_members: if allocator_view_type(m, p, ok) { [Member]{} } else { box_payload(^m, ok_row, 8) }
+        ok_members: if allocator_view_type(m, p, ok) { [Member]{} } else { box_payload(^m, ok_row, result_row_offset(m, row)) }
         shapes.push(BoxShape{selector: 1, members: ok_members})
-        shapes.push(BoxShape{selector: 0, members: box_payload(^m, err_row, 8)})
+        shapes.push(BoxShape{selector: 0, members: box_payload(^m, err_row, result_row_offset(m, row))})
         return Val(shapes)
     }
     definition: enum_def(m, p, row) ?? return None
@@ -2380,8 +2385,8 @@ box_size_slot: fn(m: ^Module, p: Program, b: ^Builder, row: Int, boxed: Int, siz
 // Option's single shape needs none (false).
 box_shape_open: fn(p: Program, m: ^Module, b: ^Builder, base: Int, shape: BoxShape) -> Bool {
     if shape.selector < 0 { return false }
-    stored: load_word(p, ^m, ^b, base, 0)
-    selector: word_const(^m, ^b, shape.selector)
+    stored: result_tag(p, ^m, ^b, base)
+    selector: const_like(m, ^b, stored, shape.selector)
     active: bool_op(p, ^m, ^b, Op2.Eq, stored, selector)
     open_if(^b.f, active, b.line)
     true
@@ -2540,6 +2545,39 @@ box_make_unique: fn(m: ^Module, p: Program, b: ^Builder, slot: Int) {
 // keeps its payload, so the value is a copy, and the box loses an owner.
 // -1 for a Unit payload.
 box_take: fn(m: ^Module, p: Program, b: ^Builder, boxed: Int, offset: Int, row: Int) -> Int {
+    if m.types[b.f.slot_type[boxed]].result_inline {
+        boxed_row: b.f.slot_type[boxed]
+        needs_drop: m.types[boxed_row].drop.id != U32{0}
+        b.fresh[boxed] = false
+        if m.types[row].kind == .Unit {
+            if needs_drop {
+                byte: type_row2(^m, foundation.TYPE_ID_U8) ?? 0
+                empty: temp2(m, ^b, byte)
+                emit2(^b.f, Op2.Const, empty, 2, -1, -1, b.line)
+                emit2(^b.f, Op2.Store, -1, boxed, 0, empty, b.line)
+            }
+            return -1
+        }
+        start: result_offset(m, b, boxed)
+        taken: if m.types[row].kind != .Aggregate {
+            t: ir_take_word_at(m, ^b, boxed, start, row)
+            b.fresh[t] = true
+            t
+        } else {
+            source: load_at2(m, ^b, boxed, start, row)
+            t: result_storage(m, ^b, row)
+            copied: emit2(^b.f, Op2.CopyBytes, -1, t, source, m.types[row].size, b.line)
+            copy_bytes_ownership(^b.f, copied, CopyOwnership.Transfer)
+            t
+        }
+        if needs_drop {
+            byte: type_row2(^m, foundation.TYPE_ID_U8) ?? 0
+            empty: temp2(m, ^b, byte)
+            emit2(^b.f, Op2.Const, empty, 2, -1, -1, b.line)
+            emit2(^b.f, Op2.Store, -1, boxed, 0, empty, b.line)
+        }
+        return taken
+    }
     // An inline Option's payload is its word: the owner hands it over.
     if option_inline(m, b.f.slot_type[boxed]) {
         b.fresh[boxed] = false
@@ -2679,7 +2717,7 @@ drop_glues: fn(m: ^Module, p: Program) {
     ^row: 0
     loop row < m.types.len() {
         drop: m.types[row].drop
-        if drop.id != U32{0} && named_function(m, drop) == None && name2(m, drop) == drop_key2(m, row) {
+        if drop.id != U32{0} && m.names.texts[Int{drop.id}].starts_with("#drop<") && named_function(m, drop) == None {
             drop_glue2(^m, p, row)
         }
         row += 1
@@ -2728,7 +2766,7 @@ drop_glue2: fn(m: ^Module, p: Program, row: Int) {
         }
         buffer_free(^m, p, ^a, row, entry, data, capacity)
         end2(^a.f, a.line)
-    } else if enum_inline(m, p, row) {
+    } else if m.types[row].result_inline || enum_inline(m, p, row) {
         if box_shapes(^m, p, row) == .Val(shapes) {
             box_drop_members(^m, p, ^a, at, shapes)
         } else { fail(^a, foundation.Span{start: 0, end: 0}, "drop of {type_name2(m, p, row_ty2(m, p, row))}") }
@@ -3487,7 +3525,7 @@ part_of_guarded: fn(b: Builder, slot: Int, first: Int) -> Bool {
     false
 }
 
-// A fresh value ended in place (`close(make.move()("x"))`, `consume(make("x"))`),
+// A fresh value ended in place (`consume(make("x"))`),
 // or a write parameter's old value a write replaces: when its value closes
 // it closes now, once, before its drop. A lent value or an allocator view
 // closes nothing. False when the build failed.

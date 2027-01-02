@@ -27,19 +27,24 @@
 // call jet_rt_int_clone / the type's drop only for a big integer. The Drops of
 // an operation's own operands right after it run only in its slow path: its
 // hot path proved them inline. Eq and Ne against a constant compare words.
+use int_calls: "OptIntCalls.jet"
 use {
-    core.collections.[Rows]
+    select_time: core.time
     foundation: jet_foundation.common
     facts: jet_timing_check.facts
     encoder: jet_backend.encoder
 }
 use {
     backend: jet_backend.common
+    build_routes
+    opt_reduce
     count_mod: jet_backend.count
     dwarf: jet_backend.dwarf
     emission: jet_backend.emission
     inline_asm: jet_backend.inline_asm
     int_sum: jet_backend.int_sum
+    lex_scan: jet_backend.lex_scan
+    x64_module
     link: jet_backend.link
     names_mod: jet_foundation.names
     threads: jet_foundation.threads
@@ -104,6 +109,11 @@ IRX64Stub: struct {
 }
 
 IRX64Emitter: struct {
+    call_places: [Int]{[Int]{}},
+    call_stacked: [Int]{[Int]{}},
+    reg_returns: View<Int>,
+    reg_args: View<[machine.RegArgument]>,
+    reg_result: Int{0},
     // The machine code and, for a function JET_X64_EMIT_LOG names, its
     // emission log (X64Code), whose `at` follows `at` below.
     code: encoder.X64Code,
@@ -129,6 +139,9 @@ IRX64Emitter: struct {
     // The rel32 fields of the branches inside the function, each patched
     // to its target (ir_x64_patch), for ir_x64_relax.
     branches: [Int],
+    // Fast O0 keeps rel32. Loop rotation still needs the exact number of
+    // branches patched so far, but no later pass needs their locations.
+    fixed_branches: Int{-1},
     // Each closed Loop's head and End offsets, in the order they close
     // (inner before outer), for the loop alignment of ir_x64_relax.
     loops: [Int],
@@ -184,6 +197,8 @@ IRX64Emitter: struct {
     // ir_x64_checked_fixed), for the stop point right after it
     // (ir_x64_stop_point); -1 for none.
     routed: Int,
+    allow_simd_use: Bool{false},
+    count_simd: Bool{false},
     // A `--checked-alloc` module's allocating call being selected: the row
     // naming what its block holds (ir_x64_alloc_type), -1 for none; and per
     // such call, its call's relocation and that row, for
@@ -467,7 +482,7 @@ x64_keep_routed: fn(e: ^IRX64Emitter, f: shared3.Function, al: shared3.IRX64Allo
 // A call from instruction e.at of `target` (`call r10` when `indirect`),
 // keeping the xmm and routed slots live across it (ir_x64_keep_xmms,
 // ir_x64_keep_routed); a stop poll keeps them itself (ir_x64_stop_poll).
-x64_call_out: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, target: emission.X64Reloc, indirect: Bool) {
+x64_call_out: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, target: emission.X64Reloc, indirect: Bool, result_plan: Int{0}, storage: Int{0}, size: Int{0}) {
     keeps: if !indirect && target.kind == emission.X64_RELOC_FUNCTION { shared3.x64_is_poll(m, target.target) } else { false }
     if !keeps {
         x64_keep_xmms(^e, f, al, true)
@@ -487,6 +502,19 @@ x64_call_out: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: s
         }
     }
     x64_call_row(^e, f, start)
+    // Capture XMM2 before reloading any caller-owned floating slot.
+    if result_plan != 0 {
+        width: if result_plan < 0 { 0 - result_plan } else { 8 }
+        payload: if result_plan == -4 && size == 16 { 12 } else { size }
+        if payload < size { encoder.x64_store_indexed_imm(^e.code, encoder.X64_RBP, -1, 1, storage + 12, 0, 4) }
+        loop k in 0..<((payload + width - 1) /% width) {
+            if result_plan < 0 {
+                encoder.x64_float_store(^e.code, width == 4, encoder.X64_RBP, storage + k * width, k)
+            } else {
+                encoder.x64_store(^e.code, encoder.X64_RBP, storage + 8 * k, x64_return_register(k))
+            }
+        }
+    }
     if !keeps {
         x64_keep_xmms(^e, f, al, false)
         x64_keep_routed(^e, f, al, false)
@@ -531,17 +559,18 @@ IRX64ArgKind: enum {
 
 // Calls `target` with the slots `args[start..<start + count]` and stores the
 // result into `dst` (-1 for none). `indirect` is the code pointer slot of a
-// CallIndirect, else -1. An aggregate result is written through a hidden
-// first argument pointing at the call site's storage at rbp + `storage`,
-// and `dst` receives that pointer.
+// CallIndirect, else -1. Aggregate results land at rbp + `storage`
+// either through a hidden pointer or by spilling their returned lanes.
 x64_call: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, target: emission.X64Reloc, indirect: Int, args: [Int], start: Int, count: Int, dst: Int, storage: Int, c_abi_pair: Bool{false}) {
-    sret: !c_abi_pair && dst >= 0 && shared3.x64_type(m, f, dst).kind == .Aggregate
+    aggregate: dst >= 0 && shared3.x64_type(m, f, dst).kind == .Aggregate
+    plan: if aggregate && indirect < 0 && target.kind == emission.X64_RELOC_FUNCTION && target.target >= 0 && target.target < e.reg_returns.len() { e.reg_returns[target.target] } else { 0 }
+    sret: !c_abi_pair && aggregate && plan == 0
     ^general: if sret { 1 } else { 0 }
     ^floats: 0
     // Per argument: its general register, xmm register (as 16 + n), -1 on
     // the stack, -2 for a Unit that is not passed.
-    ^places: [Int]{}
-    ^stacked: [Int]{}
+    ^places: shared3.x64_scratch_rows(^e.call_places)
+    ^stacked: shared3.x64_scratch_rows(^e.call_stacked)
     loop position in start..<(start + count) {
         class: shared3.x64_slot_class(m, f, args[position])
         if class == .Empty {
@@ -578,10 +607,14 @@ x64_call: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
             x64_load2(^e, m, f, al, slot, place)
         }
     }
+    if indirect < 0 && target.kind == emission.X64_RELOC_FUNCTION && target.target >= 0 && target.target < e.reg_args.len() {
+        x64_pack_arguments(^e, target.target, false, 0)
+        loop arg in e.reg_args[target.target] { places[arg.slot] = -2 }
+    }
     if sret { encoder.x64_lea(^e.code, encoder.X64_RDI, encoder.X64_RBP, storage) }
     if indirect >= 0 { x64_load2(^e, m, f, al, indirect, encoder.X64_R10) }
     rows: e.call_rows.len()
-    x64_call_out(^e, m, f, al, target, indirect >= 0)
+    x64_call_out(^e, m, f, al, target, indirect >= 0, plan, storage, if aggregate { shared3.x64_type(m, f, dst).size } else { 0 })
     if e.call_rows.len() > rows {
         kept: x64_kept_arguments(al, args, start, places)
         if !kept.is_empty() {
@@ -589,6 +622,8 @@ x64_call: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
         }
     }
     if stacked.len() + pad > 0 { encoder.x64_alu_ri(^e.code, encoder.X64Alu.Add, encoder.X64_RSP, 8 * (stacked.len() + pad)) }
+    e.call_places = ^^places
+    e.call_stacked = ^^stacked
     if dst < 0 {
         return
     }
@@ -598,7 +633,7 @@ x64_call: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
         encoder.x64_lea(^e.code, encoder.X64_RAX, encoder.X64_RBP, storage)
         return x64_store2(^e, m, f, al, dst, encoder.X64_RAX)
     }
-    if sret {
+    if sret || plan != 0 {
         encoder.x64_lea(^e.code, encoder.X64_RAX, encoder.X64_RBP, storage)
         return x64_store2(^e, m, f, al, dst, encoder.X64_RAX)
     }
@@ -738,7 +773,7 @@ x64_asm_inline: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
     x64_keep_xmms(^e, f, al, true)
     if e.streams { encoder.x64_sfence(^e.code) }
     encoder.x64_log(^e.code, encoder.X64EmitKind.Asm, -1, -1, -1)
-    e.code.bytes.extend(leaf.asm_code.copy())
+    e.code.bytes.extend(leaf.asm_code[0..<leaf.asm_code.len()])
     x64_keep_xmms(^e, f, al, false)
     if dst < 0 { return true }
     ty: shared3.x64_type(m, f, dst)
@@ -860,7 +895,7 @@ IRX64StopTail: struct {
     offset: Int,
     path: Int,
     text: Int,
-    target: Int,
+    previous: Int,
 }
 
 // Resolves the source file of a located cold stop: if `cold.at` came from an
@@ -903,9 +938,10 @@ priv x64_cold_stop_line: fn(m: shared3.Module, f: shared3.Function, cold: IRX64C
 }
 
 x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, tables: ^shared3.IRX64FunctionTables, exit: Int, lines: ^[emission.X64LineRow]) {
-    // The shared calls of the numeric stops (.Stop): offset, path, text
-    // and edge of each, stored columnarly.
-    ^stop_tails: Rows<IRX64StopTail>{}
+    // Index shared numeric stops by edge. Distinct cleanup edges must
+    // never scan each other's tails, even with identical source text.
+    ^stop_tails: [IRX64StopTail]{}
+    ^stop_heads: [Int:Int]{}
     // The text row of the function's source path, which every non-inlined stop passes.
     file_path: shared3.x64_text_rows_get(tables.texts, m.names.texts[Int{f.source_file.id}])
     colds: replace(^e.colds, [])
@@ -1015,19 +1051,22 @@ x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
                 ^shared: -1
                 keeps: x64_keeps_xmms(e, f, al)
                 if !keeps {
-                    tail_paths: stop_tails.path
-                    tail_texts: stop_tails.text
-                    tail_targets: stop_tails.target
-                    loop (k, tail) in stop_tails.offset {
-                        if tail_paths[k] == path && tail_texts[k] == cold.text && tail_targets[k] == target {
-                            shared = tail
+                    head: stop_heads.get(target) ?? -1
+                    ^k: head
+                    loop k >= 0 {
+                        tail: stop_tails[k]
+                        if tail.path == path && tail.text == cold.text {
+                            shared = tail.offset
+                            break
                         }
+                        k = tail.previous
+                    }
+                    if shared < 0 {
+                        stop_heads[target] = stop_tails.len()
+                        stop_tails.push(IRX64StopTail{offset: e.code.bytes.len(), path: path, text: cold.text, previous: head})
                     }
                 }
                 if shared >= 0 { x64_jump_to(^e, shared) } else {
-                    if !keeps {
-                        ^_: stop_tails.add(IRX64StopTail{offset: e.code.bytes.len(), path: path, text: cold.text, target: target})
-                    }
                     x64_lea_data(^e, encoder.X64_RDI, path)
                     encoder.x64_mov_ri(^e.code, encoder.X64_RSI, shared3.x64_use_length(tables, path))
                     x64_lea_data(^e, encoder.X64_RCX, cold.text)
@@ -1722,11 +1761,13 @@ x64_zone_stubs: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
     loop (nth, stub) in stubs {
         if nth < from { skip }
         x64_land(^e, stub.site)
-        e.open = stub.open.copy()
-        e.heads = stub.heads.copy()
-        e.falses = [Int]{}
-        e.end_head = [Int]{}
-        e.end_tail = [Int]{}
+        e.open.clear()
+        e.heads.clear()
+        e.open.extend(stub.open[0..<stub.open.len()])
+        e.heads.extend(stub.heads[0..<stub.heads.len()])
+        e.falses.clear()
+        e.end_head.clear()
+        e.end_tail.clear()
         loop _ in 0..<e.open.len() {
             e.falses.push(-1)
             e.end_head.push(-1)
@@ -3816,7 +3857,7 @@ x64_jump_to: fn(e: ^IRX64Emitter, target: Int) {
 // in the code, and lists it for ir_x64_relax.
 x64_patch: fn(e: ^IRX64Emitter, site: Int, target: Int) {
     encoder.x64_patch_rel32(^e.code.bytes, site, target)
-    e.branches.push(site)
+    if e.fixed_branches >= 0 { e.fixed_branches += 1 } else { e.branches.push(site) }
 }
 
 x64_open: fn(e: ^IRX64Emitter, at: Int, head: Int, false_site: Int) {
@@ -3832,7 +3873,7 @@ x64_end: fn(e: ^IRX64Emitter, f: shared3.Function, at: Int) {
     here: e.code.bytes.len()
     row: e.open.len() - 1
     opener: e.open[row]
-    if e.heads[row] >= 0 {
+    if e.fixed_branches < 0 && e.heads[row] >= 0 {
         // A rotated loop (ir_x64_rotate) runs its head test once: its
         // passes start past it.
         e.loops.push(if e.rotated[opener] { e.tests[opener] } else { e.heads[row] })
@@ -3855,7 +3896,8 @@ x64_end: fn(e: ^IRX64Emitter, f: shared3.Function, at: Int) {
 
 // The slow paths, relocations and branches laid out so far.
 x64_marks: fn(e: IRX64Emitter) -> Int {
-    e.colds.len() + e.relocs.len() + e.branches.len() + e.end_pending
+    branches: if e.fixed_branches >= 0 { e.fixed_branches } else { e.branches.len() }
+    e.colds.len() + e.relocs.len() + branches + e.end_pending
 }
 
 // The most code a loop's back edges repeat of its head (ir_x64_rotate).
@@ -3949,10 +3991,72 @@ x64_truth: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shar
     encoder.X64Cond.NE
 }
 
+x64_read_lane: fn(e: ^IRX64Emitter, reg: Int, size: Int, off: Int) {
+    left: size - off
+    if left >= 8 || left == 4 || left == 2 || left == 1 {
+        encoder.x64_load_indexed(^e.code, reg, encoder.X64_R10, -1, 1, off, if left >= 8 { 8 } else { left })
+    } else {
+        encoder.x64_load_u8(^e.code, reg, encoder.X64_R10, size - 1)
+        ^i: size - 1
+        loop i > off {
+            i -= 1
+            encoder.x64_shift_ri(^e.code, encoder.X64Shift.Shl, reg, 8)
+            encoder.x64_load_u8(^e.code, encoder.X64_R11, encoder.X64_R10, i)
+            encoder.x64_alu_rr(^e.code, encoder.X64Alu.Or, reg, encoder.X64_R11)
+        }
+    }
+}
+
+x64_pack_arguments: fn(e: ^IRX64Emitter, id: Int, receive: Bool, base: Int) {
+    loop index in 0..<e.reg_args[id].len() {
+        arg: e.reg_args[id][index].copy()
+        area: base + 32 * index
+        if !receive { encoder.x64_mov_rr(^e.code, encoder.X64_R10, arg.first) }
+        if receive && arg.lane == 4 && arg.size == 12 { encoder.x64_store_indexed_imm(^e.code, encoder.X64_RBP, -1, 1, area + 12, 0, 4) }
+        width: if arg.lane > 0 { arg.lane } else { 8 }
+        loop k in 0..<((arg.size + width - 1) /% width) {
+            off: width * k
+            if arg.lane > 0 {
+                if receive { encoder.x64_float_store(^e.code, width == 4, encoder.X64_RBP, area + off, arg.extra + k) } else {
+                    encoder.x64_float_load(^e.code, width == 4, arg.extra + k, encoder.X64_R10, off)
+                }
+            } else {
+                reg: if k == 0 { arg.first } else { shared3.X64_ARGUMENT_REGISTERS[arg.extra + k - 1] }
+                if receive { encoder.x64_store(^e.code, encoder.X64_RBP, area + off, reg) } else {
+                    x64_read_lane(^e, reg, arg.size, off)
+                }
+            }
+        }
+        if receive { encoder.x64_lea(^e.code, arg.first, encoder.X64_RBP, area) }
+    }
+}
+
+x64_return_register: fn(k: Int) -> Int {
+    if k == 0 { encoder.X64_RAX } else if k == 1 { encoder.X64_RCX } else { encoder.X64_R8 }
+}
+
+// The source may end at a page boundary. Never round a load up to a word.
+x64_register_result: fn(e: ^IRX64Emitter, size: Int) {
+    width: if e.reg_result < 0 { 0 - e.reg_result } else { 8 }
+    payload: if e.reg_result == -4 && size == 16 { 12 } else { size }
+    loop k in 0..<((payload + width - 1) /% width) {
+        off: k * width
+        if e.reg_result < 0 {
+            encoder.x64_float_load(^e.code, width == 4, k, encoder.X64_R10, off)
+            skip
+        }
+        reg: x64_return_register(k)
+        x64_read_lane(^e, reg, size, off)
+    }
+}
+
 x64_return: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, at: Int) {
     slot: f.a[at]
     if slot >= 0 {
-        if slot == al.result_storage {
+        if e.reg_result != 0 {
+            x64_load2(^e, m, f, al, slot, encoder.X64_R10)
+            x64_register_result(^e, m.types[f.result].size)
+        } else if slot == al.result_storage {
             // Built in place: the hidden pointer is the result.
             encoder.x64_load(^e.code, encoder.X64_RAX, encoder.X64_RBP, al.result_home)
         } else if al.result_home != 0 {
@@ -3991,6 +4095,44 @@ at4: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IR
     first: e.colds.len()
     x64_select(^e, m, f, al, tables, at)
     loop index in first..<e.colds.len() { e.colds[index].at = at }
+}
+
+// BuildTypes passes two inline Int constants. Dynamic arguments and
+// exact Int receivers retain their runtime routes.
+x64_fixed_count: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, tables: shared3.IRX64FunctionTables, at: Int) -> Bool {
+    if f.c[at] != 3 || f.dst[at] < 0 { return false }
+    start: f.b[at]
+    kind: x64_imm(al, f.args[start + 1]) ?? -1
+    bits: x64_imm(al, f.args[start + 2]) ?? -1
+    if kind < 0 || kind > 5 || (bits != 8 && bits != 16 && bits != 32 && bits != 64) { return false }
+    x64_load2(^e, m, f, al, f.args[start], encoder.X64_RAX)
+    encoder.x64_count_input(^e.code, kind, bits)
+    if kind == 2 || kind == 3 || kind == 5 {
+        encoder.x64_count_scan(^e.code, kind, bits)
+    } else {
+        if e.allow_simd_use {
+            // Both vector levels certify POPCNT. The whole dispatch is
+            // self-contained, with no relaxable branches inside it.
+            e.count_simd = true
+            cell: shared3.X64_LOCAL_DATA + tables.uses.kinds.len()
+            dispatch: encoder.x64_simd_dispatch_head(^e.code)
+            e.relocs.push(emission.x64_reloc_data(dispatch.simd_site, cell))
+            encoder.x64_popcount_base(^e.code)
+            done: encoder.x64_jmp_rel32(^e.code)
+            probe: encoder.x64_simd_dispatch_probe(^e.code, dispatch)
+            x64_below(^e, 40)
+            e.relocs.push(emission.x64_reloc_data(probe, cell))
+            encoder.x64_patch_rel32(^e.code.bytes, dispatch.to_avx512, e.code.bytes.len())
+            encoder.x64_patch_rel32(^e.code.bytes, dispatch.to_avx2, e.code.bytes.len())
+            encoder.x64_popcnt(^e.code, encoder.X64_RAX, encoder.X64_RAX)
+            encoder.x64_patch_rel32(^e.code.bytes, done, e.code.bytes.len())
+        } else {
+            encoder.x64_popcount_base(^e.code)
+        }
+        if kind == 1 { encoder.x64_count_complement(^e.code, bits) }
+    }
+    x64_store2(^e, m, f, al, f.dst[at], encoder.X64_RAX)
+    true
 }
 
 x64_select: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, tables: shared3.IRX64FunctionTables, at: Int) {
@@ -4070,6 +4212,7 @@ x64_select: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: sha
             e.alloc_row = x64_alloc_type(m, f, dst, symbol)
             atomic: shared3.x64_inline_atomic(m, f, at)
             if {
+                symbol == "jet_numeric_bit_count" && x64_fixed_count(^e, m, f, al, tables, at) -> { e.routed = at }
                 atomic != "" -> x64_atomic(^e, m, f, al, at, atomic)
                 leaf && (symbol == "jet_int_owned_to_i64" || symbol == "jet_rt_int_clone") -> {
                     x64_inline_route(^e, m, f, al, symbol, f.args[f.b[at]], dst)
@@ -4573,7 +4716,7 @@ priv x64_pad_probe: fn(hashes: [Int], links: [Int], head: Int, hash: Int) -> Int
     row
 }
 
-x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, tables: shared3.IRX64FunctionTables, exit: Int, lines: ^[emission.X64LineRow]) {
+x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, tables: shared3.IRX64FunctionTables, exit: Int, lines: ^[emission.X64LineRow], fast_o0: Bool) {
     if e.pads.len() == 0 {
         return
     }
@@ -4643,8 +4786,12 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
                 ^share: -1
                 ^share_label: -1
                 ^share_token: -1
-                hashes: x64_tail_hashes(f, al, pad, first, token)
-                if token >= 0 {
+                // A suffix match can rebuild keys for every instruction and
+                // scan every live slot. O0 shares whole pads and the leave
+                // trampoline only. Keep the original token for that trampoline.
+                tails: token >= 0 && !fast_o0
+                hashes: if tails { x64_tail_hashes(f, al, pad, first, token) } else { [Int]{} }
+                if tails {
                     if tail_seen.len() == 0 {
                         tail_seen.try_reserve(f.op.len()) !! ()
                         loop _ in 0..<f.op.len() { tail_seen.push(-1) }
@@ -4678,13 +4825,15 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
                     entry_nexts.push(head)
                     entry_hashes.push(hash)
                     seen[bucket] = added_idx
-                    e.open = pad.open.copy()
-                    e.heads = pad.heads.copy()
+                    e.open.clear()
+                    e.heads.clear()
+                    e.open.extend(pad.open[0..<pad.open.len()])
+                    e.heads.extend(pad.heads[0..<pad.heads.len()])
                     e.open.push(pad.at)
                     e.heads.push(-1)
-                    e.falses = [Int]{}
-                    e.end_head = [Int]{}
-                    e.end_tail = [Int]{}
+                    e.falses.clear()
+                    e.end_head.clear()
+                    e.end_tail.clear()
                     loop _ in 0..<e.open.len() {
                         e.falses.push(-1)
                         e.end_head.push(-1)
@@ -4709,7 +4858,7 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
                     ^offsets: [Int]{}
                     shared3.x64_debug_line(^lines, e.code.bytes.len(), shared3.code_line_source(f.code_line[pad.at]))
                     loop at in (pad.at + 1)..<stop {
-                        offsets.push(e.code.bytes.len())
+                        if tails { offsets.push(e.code.bytes.len()) }
                         shared3.x64_debug_line(^lines, e.code.bytes.len(), shared3.code_line_source(f.code_line[at]))
                         at4(^e, m, f, al, tables, at)
                     }
@@ -4745,7 +4894,7 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
                             x64_jump_to(^e, resume)
                         }
                     }
-                    if token >= 0 {
+                    if tails {
                         limit: if stop < pad.end - 1 { stop } else { pad.end - 1 }
                         loop from in first..<limit {
                             tail_hash: hashes[pad.end - 1 - from]
@@ -4769,9 +4918,9 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
         e.pad_label[pad.at] = label
         if pad.site >= 0 { x64_patch(^e, pad.site, label) }
     }
-    e.open = [Int]{}
-    e.heads = [Int]{}
-    e.falses = [Int]{}
+    e.open.clear()
+    e.heads.clear()
+    e.falses.clear()
     if e.pads.len() > 0 { e.errors.push("a stop edge left a stop edge of its own") }
 }
 
@@ -5214,7 +5363,7 @@ x64_variables: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Alloc
     // written once (a parameter: never), which keeps the value wherever it
     // is live; an inlined parameter's bind into a slot written more than
     // once holds only over its site's code (ir_x64_formal_runs).
-    ^held_in: [loop slot in 0..<f.slot_type.len() { slot }]
+    ^held_in: [loop slot in 0..<(if f.binds.is_empty() { 0 } else { f.slot_type.len() }) { slot }]
     ^writes: [Int]{}
     if !f.binds.is_empty() && al.binding_writes.len() == 0 {
         writes = [loop _ in 0..<f.slot_type.len() { 0 }]
@@ -5240,7 +5389,7 @@ x64_variables: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Alloc
     // Per slot: whether it holds the address of storage scalar replacement
     // scattered into fields (IRFunction.scattered), whose bytes are stale
     // between its loans: a variable there has no location.
-    ^scattered: [loop _ in 0..<f.slot_type.len() { false }]
+    ^scattered: [loop _ in 0..<(if f.scattered.is_empty() { 0 } else { f.slot_type.len() }) { false }]
     loop slot in f.scattered {
         if slot >= 0 && slot < scattered.len() { scattered[slot] = true }
     }
@@ -5258,13 +5407,13 @@ x64_variables: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Alloc
         indirect: m.types[f.slot_type[slot]].kind == .Aggregate
         parameter: f.slot_kind[slot] == .Param || f.slot_formal[slot]
         variables.push(emission.X64DebugVariable{name: shared3.name_at(m, name), ty: f.slot_type[slot], line: f.slot_line[slot], parameter: parameter, indirect: indirect, site: f.slot_site[slot]})
-        place: held_in[slot]
-        places.push(place)
+        place: if held_in.is_empty() { slot } else { held_in[slot] }
+        if !f.splits.is_empty() { places.push(place) }
         if slot < confined.len() && confined[slot] {
             bounded.push(variable)
             formals.push(slot)
         }
-        if scattered[place] { skip }
+        if !scattered.is_empty() && scattered[place] { skip }
         entry: if slot < entries.len() { entries[slot] } else { -1 }
         // From the body on: the frame-free prefix keeps its values in
         // registers of its own (ir_x64_wrap).
@@ -5311,6 +5460,16 @@ x64_variables: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Alloc
             }
         }
     }
+    if f.splits.is_empty() && formals.is_empty() { return }
+    // Index ranges once. A split used to rescan every named slot and
+    // every variable range, including unrelated inline sites.
+    ^by_place: [loop _ in 0..<(if places.is_empty() { 0 } else { f.slot_type.len() }) { [Int]{} }]
+    loop (k, place) in places { by_place[place].push(k) }
+    ^by_variable: [loop _ in first..<variables.len() { [emission.X64VariableRange]{} }]
+    previous: replace(^ranges, [emission.X64VariableRange]{})
+    loop range in previous {
+        if range.variable < first { ranges.push(range.copy()) } else { by_variable[range.variable - first].push(range.copy()) }
+    }
     // A Loop's split (IRFunction.splits) holds its slot's value over the
     // split's own live range, where the slot's own place is stale: there the
     // variables in that slot are in the split's place, past it in their own
@@ -5329,29 +5488,27 @@ x64_variables: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Alloc
         stop: positions[al.ends[split] + 1]
         if stop <= start { skip }
         location: if al.regs[split] >= 0 { emission.X64DebugLocation{kind: emission.X64DebugLocationKind.Register, value: al.regs[split]} } else { emission.X64DebugLocation{kind: emission.X64DebugLocationKind.Frame, value: al.homes[split]} }
-        loop (k, place) in places {
-            if place != home || scattered[place] { skip }
-            x64_cut_ranges(^ranges, first + k, start, stop)
-            ranges.push(emission.X64VariableRange{variable: first + k, start: start, end: stop, location: location})
+        if home < 0 || home >= by_place.len() || (!scattered.is_empty() && scattered[home]) { skip }
+        loop k in by_place[home] {
+            x64_cut_ranges(^by_variable[k], first + k, start, stop)
+            by_variable[k].push(emission.X64VariableRange{variable: first + k, start: start, end: stop, location: location})
         }
     }
     // An inlined parameter bound to a slot the code writes again (a loop
     // variable passed in, say) has its location only where that slot still
     // holds the value passed: none past those runs, never a stale value.
-    if formals.is_empty() {
-        return
-    }
-    runs: x64_formal_runs(f, formals, held_in, positions)
+    runs: if formals.is_empty() { [[Int]]{} } else { x64_formal_runs(f, formals, held_in, positions) }
     loop (k, variable) in bounded {
         ^from: 0
         loop run in 0..<(runs[k].len() /% 2) {
             if runs[k][2 * run] > from {
-                x64_cut_ranges(^ranges, variable, from, runs[k][2 * run])
+                x64_cut_ranges(^by_variable[variable - first], variable, from, runs[k][2 * run])
             }
             from = runs[k][2 * run + 1]
         }
-        if end > from { x64_cut_ranges(^ranges, variable, from, end) }
+        if end > from { x64_cut_ranges(^by_variable[variable - first], variable, from, end) }
     }
+    loop group in ^^by_variable { ranges.extend(^^group) }
 }
 
 // The code where each inlined parameter `formals[k]` holds the value its
@@ -5471,6 +5628,7 @@ x64_entry_registers: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX6
         entries.push(shared3.X64_ARGUMENT_REGISTERS[general])
         general += 1
     }
+    loop slot in al.packed_params { entries[slot] = -1 }
     loop at in 0..<f.op.len() {
         written: shared3.x64_write(f, at)
         if written >= 0 && written < entries.len() { entries[written] = -1 }
@@ -5560,7 +5718,7 @@ function8: fn(m: shared3.Module, row: Int, names: [String], poll: Int{-2}, trap:
 }
 
 // A stop poll, an `#FFI(asm)` leaf or a body.
-row3: fn(m: shared3.Module, tables: ^shared3.IRX64FunctionTables, row: Int, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, selection: ^shared3.IRX64SelectScratch) -> shared3.IRX64FunctionResult {
+row3: fn(m: shared3.Module, fast: shared3.IRX64FastModule, tables: ^shared3.IRX64FunctionTables, row: Int, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, selection: ^shared3.IRX64SelectScratch) -> shared3.IRX64FunctionResult {
     key: m.names.texts[Int{m.functions[row].key.id}]
     if shared3.stop_key(key) {
         return x64_stop_poll(m, m.functions[row], row, counted: m.step_count && key == shared3.STOP_TURN_KEY)
@@ -5568,7 +5726,7 @@ row3: fn(m: shared3.Module, tables: ^shared3.IRX64FunctionTables, row: Int, poll
     if m.functions[row].asm {
         return x64_asm_function(m, m.functions[row], row, tables)
     }
-    x64_compile_body(m, m.functions[row], ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^selection)
+    x64_compile_body(m, fast, m.functions[row], ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^selection)
 }
 
 // The emission log of a function JET_X64_EMIT_LOG names (X64Code): `x64`
@@ -5682,7 +5840,58 @@ x64_stop_poll: fn(m: shared3.Module, f: shared3.Function, row: Int, counted: Boo
     }
 }
 
-x64_asm_function: fn(m: shared3.Module, f: shared3.Function, row: Int, tables: shared3.IRX64FunctionTables) -> shared3.IRX64FunctionResult {
+// Arguments are data, length, needle. RAX counts consumed bytes, R9
+// holds the remainder across the probe (which uses RSI as scratch).
+priv x64_byte_index_leaf: fn() -> encoder.X64SimdLeaf {
+    ^code: encoder.x64_code()
+    encoder.x64_mov_rr(^code, encoder.X64_R9, encoder.X64_RSI)
+    encoder.x64_movzx_r8(^code, encoder.X64_RDX, encoder.X64_RDX)
+    encoder.x64_mov_ri(^code, encoder.X64_RAX, 0)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R9, 32)
+    short_run: encoder.x64_jcc_rel32(^code, encoder.X64Cond.B)
+    dispatch: encoder.x64_simd_dispatch_head(^code)
+    scalar: encoder.x64_jmp_rel32(^code)
+    probe: encoder.x64_simd_dispatch_probe(^code, dispatch)
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx2, code.bytes.len())
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx512, code.bytes.len())
+    encoder.x64_vmovq_to_xmm(^code, 7, encoder.X64_RDX)
+    encoder.x64_vpbroadcastb(^code, true, 7, 7)
+    chunk: code.bytes.len()
+    encoder.x64_vmovdqu_load(^code, true, 0, encoder.X64_RDI, 0)
+    encoder.x64_vex_rr(^code, 1, 1, true, 0x74, 0, 0, 7)
+    encoder.x64_vpmovmskb(^code, true, encoder.X64_RCX, 0)
+    encoder.x64_test_rr(^code, encoder.X64_RCX, encoder.X64_RCX)
+    hit: encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RAX, 32)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDI, 32)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_R9, 32)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R9, 32)
+    again: encoder.x64_jcc_rel32(^code, encoder.X64Cond.AE)
+    encoder.x64_patch_rel32(^code.bytes, again, chunk)
+    encoder.x64_vzeroupper(^code)
+    tail: code.bytes.len()
+    encoder.x64_patch_rel32(^code.bytes, scalar, tail)
+    encoder.x64_patch_rel32(^code.bytes, short_run, tail)
+    encoder.x64_test_rr(^code, encoder.X64_R9, encoder.X64_R9)
+    exhausted: encoder.x64_jcc_rel32(^code, encoder.X64Cond.E)
+    encoder.x64_load_u8(^code, encoder.X64_RCX, encoder.X64_RDI, 0)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Cmp, encoder.X64_RCX, encoder.X64_RDX)
+    found: encoder.x64_jcc_rel32(^code, encoder.X64Cond.E)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RAX, 1)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDI, 1)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_R9, 1)
+    back: encoder.x64_jmp_rel32(^code)
+    encoder.x64_patch_rel32(^code.bytes, back, tail)
+    encoder.x64_patch_rel32(^code.bytes, hit, code.bytes.len())
+    encoder.x64_vzeroupper(^code)
+    encoder.x64_bsf(^code, encoder.X64_RCX, encoder.X64_RCX)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_RAX, encoder.X64_RCX)
+    encoder.x64_patch_rel32(^code.bytes, exhausted, code.bytes.len())
+    encoder.x64_patch_rel32(^code.bytes, found, code.bytes.len())
+    encoder.X64SimdLeaf{bytes: ^^code.bytes, simd_sites: [Int]{dispatch.simd_site, probe}}
+}
+
+x64_asm_function: fn(m: shared3.Module, f: shared3.Function, row: Int, tables: shared3.IRX64FunctionTables, structural: Bool{false}, byte_index: Bool{false}) -> shared3.IRX64FunctionResult {
     ^code: encoder.x64_code_logged(tables.logged)
     ^cfi: [U8]{}
     encoder.x64_push(^code, encoder.X64_RBP)
@@ -5697,8 +5906,9 @@ x64_asm_function: fn(m: shared3.Module, f: shared3.Function, row: Int, tables: s
     stacked: shared3.X64_ARGUMENT_REGISTERS.len()
     // An unbound template's arguments go through the stack (its own code
     // leaves rsp balanced).
-    pushed: if x64_asm_bound(f) { 0 } else { 8 * f.asm_regs.len() }
-    if x64_asm_bound(f) {
+    bound: x64_asm_bound(f)
+    pushed: if bound { 0 } else { 8 * f.asm_regs.len() }
+    if bound {
         loop index in stacked..<f.asm_regs.len() {
             encoder.x64_load(^code, f.asm_regs[index], encoder.X64_RBP, 16 + 8 * (index - stacked))
         }
@@ -5717,23 +5927,44 @@ x64_asm_function: fn(m: shared3.Module, f: shared3.Function, row: Int, tables: s
     }
     encoder.x64_log(^code, encoder.X64EmitKind.Asm, -1, -1, -1)
     ^relocs: [emission.X64Reloc]{}
-    simd_kind: shared3.x64_simd_leaf_kind(m.names.texts[Int{f.key.id}])
-    if simd_kind >= 0 && tables.simd >= 0 {
+    key: m.names.texts[Int{f.key.id}]
+    simd_kind: shared3.x64_simd_leaf_kind(key)
+    // The cold probe saves four registers and temporarily saves RDX
+    // across XGETBV. Packed each kernels also keep RSI across dispatch.
+    packed: key.starts_with("jet_rt_each_f") || key.starts_with("jet_rt_each_g") || key.starts_with("jet_rt_each_i")
+    probe_stack: if packed { 48 } else if byte_index || simd_kind == shared3.REDUCE_SUM || key.starts_with("jet_rt_each_h2s0") { 40 } else if structural { 32 } else { 0 }
+    if structural {
+        // Two ordinary Jet arguments. LexScan uses the count leaf's length register.
+        encoder.x64_mov_rr(^code, encoder.X64_RDX, encoder.X64_RSI)
+    }
+    if (structural || byte_index || simd_kind >= 0) && tables.simd >= 0 {
         exact: simd_kind == shared3.REDUCE_COUNT_INTS || simd_kind == shared3.REDUCE_COUNT_WIDENED
         built: if {
+            byte_index -> x64_byte_index_leaf()
+            structural -> lex_scan.x64_lex_mask_leaf(if m.names.texts[Int{f.name.id}] == {
+                "lex_non_ident_mask32" -> lex_scan.LexClass.NonIdent
+                "lex_non_space_mask32" -> lex_scan.LexClass.NonSpace
+                "lex_line_end_mask32" -> lex_scan.LexClass.LineEnd
+                "lex_string_stop_mask32" -> lex_scan.LexClass.StringStop
+                else -> lex_scan.LexClass.Structural
+            })
+            simd_kind == shared3.REDUCE_EACH -> shared3.reduce_each_leaf(key)
             simd_kind == shared3.REDUCE_SUM -> int_sum.x64_int_sum_leaf()
             simd_kind == shared3.REDUCE_BAND || simd_kind == shared3.REDUCE_BAND_GUARD -> count_mod.x64_band_leaf(simd_kind == shared3.REDUCE_BAND_GUARD)
             else -> count_mod.x64_count_leaf(shared3.reduce_width(simd_kind), exact)
         }
         leaf_start: code.bytes.len()
-        loop byte in built.bytes { code.bytes.push(byte) }
+        code.bytes.extend(^^built.bytes)
         loop site in built.simd_sites {
             relocs.push(emission.x64_reloc_data(leaf_start + site, tables.simd))
         }
     } else {
         loop byte in f.asm_code { code.bytes.push(byte) }
     }
-    if f.asm_result > 0 { encoder.x64_mov_rr(^code, encoder.X64_RAX, f.asm_result) }
+    if structural || byte_index {
+        // A normal Jet function reports no stop through EDX.
+        encoder.x64_mov_ri(^code, encoder.X64_RDX, 0)
+    } else if f.asm_result > 0 { encoder.x64_mov_rr(^code, encoder.X64_RAX, f.asm_result) }
     encoder.x64_pop(^code, encoder.X64_RBP)
     ret_at: code.bytes.len()
     encoder.x64_ret(^code)
@@ -5750,7 +5981,7 @@ x64_asm_function: fn(m: shared3.Module, f: shared3.Function, row: Int, tables: s
     log: x64_log_text(m, f, code)
     shared3.IRX64FunctionResult{
         function: emission.X64CompiledFunction{id: emission.X64FunctionID{value: row}, name: name, code: ^^code.bytes, relocs: ^^relocs, align: link.X64_FUNCTION_ALIGN},
-        debug: emission.X64FunctionDebug{lines: ^^lines, body: body, cfi: ^^cfi, ranges: [emission.X64VariableRange]{}, stack: 16 + pushed},
+        debug: emission.X64FunctionDebug{lines: ^^lines, body: body, cfi: ^^cfi, ranges: [emission.X64VariableRange]{}, stack: 16 + (if pushed > probe_stack { pushed } else { probe_stack })},
         variables: [emission.X64DebugVariable]{},
         errors: [String]{},
         log: log,
@@ -5979,12 +6210,22 @@ x64_stack_grow: fn(e: ^IRX64Emitter, row: Int, entered: Int, frame: Int, stacked
     encoder.x64_store(^e.code, encoder.X64_RSP, 8, encoder.X64_RDX)
     encoder.x64_float_store(^e.code, false, encoder.X64_RSP, 16, 0)
     encoder.x64_float_store(^e.code, false, encoder.X64_RSP, 24, 1)
+    if e.reg_result != 0 {
+        encoder.x64_store(^e.code, encoder.X64_RSP, 32, encoder.X64_RCX)
+        encoder.x64_store(^e.code, encoder.X64_RSP, 40, encoder.X64_R8)
+        encoder.x64_float_store(^e.code, false, encoder.X64_RSP, 48, 2)
+    }
     shrunk: encoder.x64_call_rel32(^e.code)
     e.relocs.push(emission.x64_reloc_runtime(shrunk, "jet_rt_stack_shrink"))
     encoder.x64_load(^e.code, encoder.X64_RAX, encoder.X64_RSP, 0)
     encoder.x64_load(^e.code, encoder.X64_RDX, encoder.X64_RSP, 8)
     encoder.x64_float_load(^e.code, false, 0, encoder.X64_RSP, 16)
     encoder.x64_float_load(^e.code, false, 1, encoder.X64_RSP, 24)
+    if e.reg_result != 0 {
+        encoder.x64_load(^e.code, encoder.X64_RCX, encoder.X64_RSP, 32)
+        encoder.x64_load(^e.code, encoder.X64_R8, encoder.X64_RSP, 40)
+        encoder.x64_float_load(^e.code, false, 2, encoder.X64_RSP, 48)
+    }
     encoder.x64_mov_rr(^e.code, encoder.X64_RSP, encoder.X64_RBP)
     encoder.x64_pop(^e.code, encoder.X64_RBP)
     returned: e.code.bytes.len()
@@ -6024,49 +6265,82 @@ x64_stack_saved_xmm: fn(xmm: Int) -> Int {
 // Function row `row` (`f`, borrowed from `m`). A function with a fixed slot
 // keeps its encoder's emission log for the fixed-timing check (Timing.jet
 // ir_timing_check_selected).
-x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IRX64FunctionTables, row: Int, poll_in: Int, trap_in: Int, turn_in: Int, zone_plot_in: Int, zone_frame_in: Int, selection: ^shared3.IRX64SelectScratch) -> shared3.IRX64FunctionResult {
+x64_compile_body: fn(m: shared3.Module, fast: shared3.IRX64FastModule, f: shared3.Function, tables: ^shared3.IRX64FunctionTables, row: Int, poll_in: Int, trap_in: Int, turn_in: Int, zone_plot_in: Int, zone_frame_in: Int, selection: ^shared3.IRX64SelectScratch) -> shared3.IRX64FunctionResult {
+    if !fast.reg_returns.is_empty() {
+        return x64_compile_planned(m, f, ^tables, row, poll_in, trap_in, turn_in, zone_plot_in, zone_frame_in, ^selection, fast.reg_returns, fast.reg_args)
+    }
+    if selection.reg_returns.is_empty() { selection.reg_returns = shared3.x64_reg_abi(m, ^selection.reg_args) }
+    plans: replace(^selection.reg_returns, [Int]{})
+    args: replace(^selection.reg_args, [[machine.RegArgument]]{})
+    result: x64_compile_planned(m, f, ^tables, row, poll_in, trap_in, turn_in, zone_plot_in, zone_frame_in, ^selection, plans, args)
+    selection.reg_returns = ^^plans
+    selection.reg_args = ^^args
+    result
+}
+
+priv x64_compile_planned: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IRX64FunctionTables, row: Int, poll_in: Int, trap_in: Int, turn_in: Int, zone_plot_in: Int, zone_frame_in: Int, selection: ^shared3.IRX64SelectScratch, plans: [Int], packed: [[machine.RegArgument]]) -> shared3.IRX64FunctionResult {
     checked: shared3.marked2(f)
     logged: tables.logged
     fast_o0: m.fast_o0 && f.frame_bound < 0 && !checked && !logged
-    // Reuse allocation and instruction columns across optimized rows.
+    // Reuse allocation and instruction columns across all full IR rows.
     ^scratch: shared3.IRX64AllocScratch{}
-    if !m.fast_o0 {
-        scratch.starts = replace(^selection.slot_start, [Int]{})
-        scratch.ends = replace(^selection.slot_end, [Int]{})
-        scratch.writes = replace(^selection.slot_last_depth, [Int]{})
-        scratch.last_write = replace(^selection.slot_last, [Int]{})
-        scratch.weights = replace(^selection.slot_start_depth, [Int]{})
-        scratch.around = replace(^selection.edge_heads, [Int]{})
-        scratch.openers = replace(^selection.edge_open, [Int]{})
-        scratch.branches = replace(^selection.edge_offs, [Int]{})
-        scratch.values = replace(^selection.const_val, [Int]{})
-        scratch.partners = replace(^selection.slot_end_depth, [Int]{})
-        scratch.stack = replace(^selection.g_off, [Int]{})
-        scratch.frames = replace(^selection.homes, [Int]{})
-    }
-    ^al: shared3.x64_allocate_in(m, f, fast_o0, ^scratch)
+    scratch.starts = replace(^selection.slot_start, [Int]{})
+    scratch.ends = replace(^selection.slot_end, [Int]{})
+    scratch.writes = replace(^selection.slot_last_depth, [Int]{})
+    scratch.last_write = replace(^selection.slot_last, [Int]{})
+    scratch.weights = replace(^selection.slot_start_depth, [Int]{})
+    scratch.around = replace(^selection.edge_heads, [Int]{})
+    scratch.openers = replace(^selection.edge_open, [Int]{})
+    scratch.branches = replace(^selection.edge_offs, [Int]{})
+    scratch.values = replace(^selection.const_val, [Int]{})
+    scratch.partners = replace(^selection.slot_end_depth, [Int]{})
+    scratch.stack = replace(^selection.g_off, [Int]{})
+    scratch.frames = replace(^selection.homes, [Int]{})
+    reg_result: plans[row]
+    ^al: shared3.x64_allocate_in(m, f, fast_o0, ^scratch, reg_result != 0)
     op_count: f.op.len()
-    ^e: IRX64Emitter{code: encoder.x64_code_logged(checked || logged), relocs: [emission.X64Reloc]{}, open: [Int]{}, heads: [Int]{}, falses: [Int]{}, end_head: [Int]{}, end_tail: [Int]{}, end_sites: [Int]{}, end_next: [Int]{}, end_pending: 0, returns: [Int]{}, tails: [Int]{}, branches: [Int]{}, loops: [Int]{}, loop_ends: [Int]{}, colds: [IRX64Cold]{}, errors: [String]{}, fused: -1, fused_cond: encoder.X64Cond.NE, end_of: [Int]{}, pad_label: [Int]{}, pads: [IRX64Pad]{}, at: -1, absorbed: [Bool]{}, picks: [Int]{}, select: -1, tests: [Int]{}, rotated: [Bool]{}, exits: [Int]{}, marked: 0, streams: al.has_stream_store, below: 0, dynamic: false, routed: -1, alloc_row: -1, alloc_relocs: [Int]{}, alloc_rows: [Int]{}}
-    if !m.fast_o0 {
-        e.absorbed = replace(^selection.slot_dropped, [Bool]{})
-        e.absorbed.clear()
-        e.end_of = shared3.x64_scratch_rows(^selection.end_of)
-        e.end_sites = shared3.x64_scratch_rows(^selection.end_sites)
-        e.end_next = shared3.x64_scratch_rows(^selection.end_next)
-        e.branches = shared3.x64_scratch_rows(^selection.cold_sites)
-        e.returns = shared3.x64_scratch_rows(^selection.returns)
-        e.tails = shared3.x64_scratch_rows(^selection.tails)
-        e.pad_label = shared3.x64_scratch_rows(^selection.g_hash)
-    }
+    ^e: IRX64Emitter{reg_returns: plans[0..<plans.len()], reg_args: packed[0..<packed.len()], code: encoder.x64_code_logged(checked || logged), relocs: [emission.X64Reloc]{}, open: [Int]{}, heads: [Int]{}, falses: [Int]{}, end_head: [Int]{}, end_tail: [Int]{}, end_sites: [Int]{}, end_next: [Int]{}, end_pending: 0, returns: [Int]{}, tails: [Int]{}, branches: [Int]{}, loops: [Int]{}, loop_ends: [Int]{}, colds: [IRX64Cold]{}, errors: [String]{}, fused: -1, fused_cond: encoder.X64Cond.NE, end_of: [Int]{}, pad_label: [Int]{}, pads: [IRX64Pad]{}, at: -1, absorbed: [Bool]{}, picks: [Int]{}, select: -1, tests: [Int]{}, rotated: [Bool]{}, exits: [Int]{}, marked: 0, streams: al.has_stream_store, below: 0, dynamic: false, routed: -1, alloc_row: -1, alloc_relocs: [Int]{}, alloc_rows: [Int]{}}
+    if fast_o0 { e.fixed_branches = 0 }
+    e.allow_simd_use = selection.allow_simd_use && !checked
+    e.reg_result = reg_result
+    al.frame_bytes += 32 * e.reg_args[row].len()
+    loop arg in e.reg_args[row] { al.packed_params.push(arg.slot) }
+    // Full IR rows can reuse emitter storage at every tier. Direct rows
+    // keep their own workspace in selection.retained.
+    e.absorbed = replace(^selection.slot_dropped, [Bool]{})
+    e.absorbed.clear()
+    e.call_places = replace(^selection.call_places, [Int]{})
+    e.call_stacked = replace(^selection.call_stacked, [Int]{})
+    e.open = shared3.x64_scratch_rows(^selection.emit_open)
+    e.heads = shared3.x64_scratch_rows(^selection.emit_heads)
+    e.falses = shared3.x64_scratch_rows(^selection.emit_falses)
+    e.end_head = shared3.x64_scratch_rows(^selection.emit_end_head)
+    e.end_tail = shared3.x64_scratch_rows(^selection.emit_end_tail)
+    e.loops = shared3.x64_scratch_rows(^selection.emit_loops)
+    e.loop_ends = shared3.x64_scratch_rows(^selection.emit_loop_ends)
+    e.end_of = shared3.x64_scratch_rows(^selection.end_of)
+    e.end_sites = shared3.x64_scratch_rows(^selection.end_sites)
+    e.end_next = shared3.x64_scratch_rows(^selection.end_next)
+    e.branches = shared3.x64_scratch_rows(^selection.cold_sites)
+    e.returns = shared3.x64_scratch_rows(^selection.returns)
+    e.tails = shared3.x64_scratch_rows(^selection.tails)
+    e.pad_label = shared3.x64_scratch_rows(^selection.g_hash)
     if op_count > 0 {
         e.absorbed.try_reserve(op_count) !! ()
         e.code.bytes.try_reserve(op_count * 12 + 64) !! ()
+        if fast_o0 && op_count >= 32 {
+            e.relocs.try_reserve(op_count.div_nonneg(8)) !! ()
+        }
         loop _ in 0..<op_count { e.absorbed.push(false) }
         if tables.structured {
             e.end_of.try_reserve(op_count) !! ()
             loop _ in 0..<op_count { e.end_of.push(-1) }
         }
         if al.has_loop {
+            e.tests = shared3.x64_scratch_rows(^selection.loop_tests)
+            e.exits = shared3.x64_scratch_rows(^selection.loop_exits)
+            e.rotated = replace(^selection.loop_rotated, [Bool]{})
+            e.rotated.clear()
             e.tests.try_reserve(op_count) !! ()
             e.rotated.try_reserve(op_count) !! ()
             e.exits.try_reserve(op_count) !! ()
@@ -6098,11 +6372,22 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
     if f.line > 0 { lines.push(emission.X64LineRow{at: 0, line: f.line}) }
     grow_site: if f.stack_check { x64_stack_check(^e, 16 + 8 * al.saved.len() + al.frame_bytes) } else { -1 }
     entered: e.code.bytes.len()
-    ^positions: [Int]{}
-    if !m.fast_o0 { positions = shared3.x64_scratch_rows(^selection.g_start) }
-    positions.try_reserve(op_count + 1) !! ()
+    ^positions: shared3.x64_scratch_rows(^selection.g_start)
+    // Unnamed temporaries produce no location ranges. Keep the position
+    // column for every inline site and every potentially visible variable,
+    // including late debug requests after level-zero selection.
+    ^track_positions: !f.inline_sites.is_empty()
+    if !track_positions {
+        loop name in f.slot_name {
+            if name >= 0 && name < names_mod.name_count(m.names) && !shared3.name_internal(m, name) {
+                track_positions = true
+                break
+            }
+        }
+    }
+    if track_positions { positions.try_reserve(op_count + 1) !! () }
     ^fast_regs: [Int]{}
-    wrap: if fast_o0 { 0 } else { x64_wrap(e, m, f, al, ^fast_regs) }
+    wrap: if fast_o0 || reg_result != 0 || !al.packed_params.is_empty() { 0 } else { x64_wrap(e, m, f, al, ^fast_regs) }
     if wrap > 0 {
         // Only these three columns differ for the frame-free prefix.
         // Lend it the rest of the allocation, including the op-sized stack
@@ -6117,7 +6402,7 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
             if al.regs[slot] >= 0 { x64_normalize(^e, shared3.x64_type(m, f, slot), al.regs[slot]) }
         }
         loop at in 0..<wrap {
-            positions.push(e.code.bytes.len())
+            if track_positions { positions.push(e.code.bytes.len()) }
             shared3.x64_debug_line(^lines, e.code.bytes.len(), shared3.code_line_source(f.code_line[at]))
             e.code.at = at
             if f.op[at] == .Return { x64_wrap_return(^e, m, f, al, at) } else {
@@ -6155,6 +6440,7 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
     }
     if al.frame_bytes > 0 { encoder.x64_alu_ri(^e.code, encoder.X64Alu.Sub, encoder.X64_RSP, al.frame_bytes) }
 
+    x64_pack_arguments(^e, row, true, 0 - al.frame_bytes - 8 * al.saved.len())
     // Parameters: an aggregate result's hidden pointer first, then each
     // parameter from its register or the caller's stack.
     ^general: 0
@@ -6203,15 +6489,22 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
     // The slow paths of the instruction before `at` start at colds[traps].
     ^traps: 0
     ^at: wrap
-    loop at < f.op.len() {
-        positions.push(e.code.bytes.len())
-        shared3.x64_debug_line(^lines, e.code.bytes.len(), shared3.code_line_source(f.code_line[at]))
+    // Only this loop writes statement rows until the epilogue. Repeated
+    // encoded locations cannot change the last row, even across fused ops.
+    ^previous_location: 0
+    loop at < op_count {
+        if track_positions { positions.push(e.code.bytes.len()) }
+        location: f.code_line[at]
+        if location != previous_location {
+            shared3.x64_debug_line(^lines, e.code.bytes.len(), shared3.code_line_source(location))
+            previous_location = location
+        }
         e.at = at
         e.code.at = at
         stubbed: if e.sunk.len() > 0 { x64_zone_bound(^e, m, at) } else { -1 }
         if stubbed >= at {
             // The region's stub holds its instructions (ir_x64_zone_stubs).
-            loop _ in (at + 1)..<(stubbed + 1) { positions.push(e.code.bytes.len()) }
+            if track_positions { loop _ in (at + 1)..<(stubbed + 1) { positions.push(e.code.bytes.len()) } }
             traps = e.colds.len()
             at = stubbed + 1
             skip
@@ -6220,21 +6513,21 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
         end: if op == .Call { x64_stop_point(^e, m, f, al, at, poll, trap, turn, traps) } else { -1 }
         traps = e.colds.len()
         if end > at {
-            loop _ in (at + 1)..<(end + 1) { positions.push(e.code.bytes.len()) }
+            if track_positions { loop _ in (at + 1)..<(end + 1) { positions.push(e.code.bytes.len()) } }
             at = end + 1
             skip
         }
         cold_end: if op == .If { x64_cold_if(^e, m, f, al, at, poll, trap, turn) } else { -1 }
         if cold_end > at {
             traps = e.colds.len()
-            loop _ in (at + 1)..<(cold_end + 1) { positions.push(e.code.bytes.len()) }
+            if track_positions { loop _ in (at + 1)..<(cold_end + 1) { positions.push(e.code.bytes.len()) } }
             at = cold_end + 1
             skip
         }
         at4(^e, m, f, al, tables, at)
         at += 1
     }
-    positions.push(e.code.bytes.len())
+    if track_positions { positions.push(e.code.bytes.len()) }
     if e.sunk_site >= 0 { x64_patch(^e, e.sunk_site, e.code.bytes.len()) }
     if e.open.len() > 0 {
         e.errors.push("{e.open.len()} structured constructs are never closed")
@@ -6286,12 +6579,15 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
         }
     }
     body_returns: e.returns.len()
-    x64_pads(^e, m, f, al, tables, exit, ^lines)
+    x64_pads(^e, m, f, al, tables, exit, ^lines, fast_o0)
     x64_zone_stubs(^e, m, f, al, tables, ^lines, poll, trap, turn, body_stubs)
     loop nth in 0..<e.returns.len() {
         site: e.returns[nth]
         x64_patch(^e, site, if nth < body_returns { epilogue } else { exit })
     }
+    // The use list is read-only throughout selection. Commit the next
+    // local row reserved by x64_fixed_count before cold paths add uses.
+    if e.count_simd { tables.simd = x64_module.x64_add_use(^tables, shared3.IRX64UseKind.Simd, -1, "", 1) }
     x64_emit_colds(^e, m, f, al, ^tables, exit, ^lines)
     ^grow: shared3.IRX64Grow{start: -1, pushed: -1, based: -1, returned: -1, resumed: -1, left: -1}
     if grow_site >= 0 {
@@ -6304,6 +6600,7 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
     // alone.
     if !e.call_rows.is_empty() {
         ^merged: [emission.X64LineRow]{}
+        merged.try_reserve(lines.len() + 2 * e.call_rows.len()) !! ()
         ^next_row: 0
         ^statement: 0
         loop (k, call) in e.call_rows {
@@ -6338,7 +6635,7 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
     ^cfa_at: pushed
     ^moved: based
     ^saved_marks: saves
-    ^grow_marks: [Int]{grow.start, grow.pushed, grow.based, grow.returned, grow.resumed, grow.left}
+    ^grow_marks: if grow.start >= 0 { [Int]{grow.start, grow.pushed, grow.based, grow.returned, grow.resumed, grow.left} } else { [Int]{} }
     ^cold_at: 0
     ^cold_edges: [Int]{}
     if fast_o0 {
@@ -6483,7 +6780,7 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
                 backend.cfa_offset(^cold_cfi, backend.x64_dwarf_register(reg), 3 + order)
             }
             if grow.start >= 0 {
-                marks: grow_marks.copy()
+                marks: grow_marks[0..<grow_marks.len()]
                 backend.cfa_advance(^cold_cfi, cold_at, marks[0])
                 dwarf.cfa_def_cfa(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
                 backend.cfa_same_value(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP))
@@ -6506,7 +6803,7 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
         } else {
             // Cold half starts directly with x64_stack_grow (CIE initial state
             // is already CFA = rsp + 8 with callee-saved regs untouched).
-            marks: grow_marks.copy()
+            marks: grow_marks[0..<grow_marks.len()]
             backend.cfa_advance(^cold_cfi, marks[0], marks[1])
             backend.cfa_def_cfa_offset(^cold_cfi, 16)
             backend.cfa_offset(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP), 2)
@@ -6557,7 +6854,7 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
 
     ^variables: [emission.X64DebugVariable]{}
     ^ranges: [emission.X64VariableRange]{}
-    x64_variables(m, f, al, positions, body_at, ends, ^variables, ^ranges)
+    if track_positions { x64_variables(m, f, al, positions, body_at, ends, ^variables, ^ranges) }
     // The return address, rbp, the saved registers, the frame homes and the
     // most pushed below them at once, against the bound sema's frame model
     // gives the function (IRFunction.frame_bound). Sema gives one only to a
@@ -6579,29 +6876,41 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
         shared3.check_selected(m, f, facts.TIMING_TARGET_X64, ^^code, ^e.errors)
     }
     inlines: x64_inline_ranges(f, positions)
-    if !m.fast_o0 {
-        selection.slot_start = replace(^al.starts, [Int]{})
-        selection.slot_end = replace(^al.ends, [Int]{})
-        selection.slot_last_depth = replace(^al.binding_writes, [Int]{})
-        selection.slot_last = replace(^scratch.last_write, [Int]{})
-        selection.slot_start_depth = replace(^scratch.weights, [Int]{})
-        selection.edge_heads = replace(^scratch.around, [Int]{})
-        selection.edge_open = replace(^scratch.openers, [Int]{})
-        selection.edge_offs = replace(^scratch.branches, [Int]{})
-        selection.const_val = replace(^al.values, [Int]{})
-        selection.slot_end_depth = replace(^scratch.partners, [Int]{})
-        selection.g_off = replace(^al.stack, [Int]{})
-        selection.homes = replace(^al.frames, [Int]{})
-        selection.slot_dropped = replace(^e.absorbed, [Bool]{})
-        selection.end_of = replace(^e.end_of, [Int]{})
-        selection.end_sites = replace(^e.end_sites, [Int]{})
-        selection.end_next = replace(^e.end_next, [Int]{})
-        selection.cold_sites = replace(^e.branches, [Int]{})
-        selection.returns = replace(^e.returns, [Int]{})
-        selection.tails = replace(^e.tails, [Int]{})
-        selection.g_hash = replace(^e.pad_label, [Int]{})
-        selection.g_start = replace(^positions, [Int]{})
+    selection.slot_start = replace(^al.starts, [Int]{})
+    selection.slot_end = replace(^al.ends, [Int]{})
+    selection.slot_last_depth = if fast_o0 { replace(^scratch.writes, [Int]{}) } else { replace(^al.binding_writes, [Int]{}) }
+    selection.slot_last = replace(^scratch.last_write, [Int]{})
+    selection.slot_start_depth = replace(^scratch.weights, [Int]{})
+    selection.edge_heads = replace(^scratch.around, [Int]{})
+    selection.edge_open = replace(^scratch.openers, [Int]{})
+    selection.edge_offs = replace(^scratch.branches, [Int]{})
+    selection.const_val = replace(^al.values, [Int]{})
+    selection.slot_end_depth = replace(^scratch.partners, [Int]{})
+    selection.g_off = replace(^al.stack, [Int]{})
+    selection.homes = replace(^al.frames, [Int]{})
+    if al.has_loop && op_count > 0 {
+        selection.loop_tests = replace(^e.tests, [Int]{})
+        selection.loop_exits = replace(^e.exits, [Int]{})
+        selection.loop_rotated = replace(^e.rotated, [Bool]{})
     }
+    selection.slot_dropped = replace(^e.absorbed, [Bool]{})
+    selection.call_places = replace(^e.call_places, [Int]{})
+    selection.call_stacked = replace(^e.call_stacked, [Int]{})
+    selection.emit_open = replace(^e.open, [Int]{})
+    selection.emit_heads = replace(^e.heads, [Int]{})
+    selection.emit_falses = replace(^e.falses, [Int]{})
+    selection.emit_end_head = replace(^e.end_head, [Int]{})
+    selection.emit_end_tail = replace(^e.end_tail, [Int]{})
+    selection.emit_loops = replace(^e.loops, [Int]{})
+    selection.emit_loop_ends = replace(^e.loop_ends, [Int]{})
+    selection.end_of = replace(^e.end_of, [Int]{})
+    selection.end_sites = replace(^e.end_sites, [Int]{})
+    selection.end_next = replace(^e.end_next, [Int]{})
+    selection.cold_sites = replace(^e.branches, [Int]{})
+    selection.returns = replace(^e.returns, [Int]{})
+    selection.tails = replace(^e.tails, [Int]{})
+    selection.g_hash = replace(^e.pad_label, [Int]{})
+    selection.g_start = replace(^positions, [Int]{})
     shared3.IRX64FunctionResult{
         function: emission.X64CompiledFunction{id: emission.X64FunctionID{value: row}, name: name, code: ^^e.code.bytes, relocs: ^^e.relocs, align: align, zones: zones, zone_ends: zone_ends, cold_at: cold_at, cold_edges: ^^cold_edges, hot_cfi: ^^hot_cfi, cold_cfi: ^^cold_cfi},
         debug: emission.X64FunctionDebug{lines: ^^lines, body: body_at, cfi: ^^cfi, ranges: ^^ranges, stack: stack, dynamic: e.dynamic, inlines: ^^inlines, allocs: allocs, calls: ^^e.calls},
@@ -9060,8 +9369,174 @@ x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     assert_eq(propagate, 0)
 }
 
+#Test("Closed return plans cover exact byte boundaries, exclude exported and indirect entries and preserve stop registers") {
+    loop size in ([Int]{1, 8, 16, 24, 25}) {
+        ^m: shared3.module_new()
+        m.entry = 0
+        tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Record"})
+        row: shared3.intern_type(^m, "Record", shared3.Type2{ty: tid, kind: .Aggregate, size: size, align: 1, class: .Pointer, signed: false, bits: 64, drop: names_mod.name_empty()})
+        ^root: shared3.function_new(^m, "root", "root", "", "", 1)
+        ^f: shared3.function_new(^m, "identity", "identity", "", "", 1)
+        f.result = row
+        x: shared3.slot2(^f, row, .Param, -1, 1)
+        f.param_moved.push(true)
+        _: shared3.emit2(^f, .Return, -1, x, -1, -1, 1)
+        root.result = row
+        arg: shared3.slot2(^root, row, .Param, -1, 1)
+        dst: shared3.slot2(^root, row, .Temp, -1, 1)
+        args: shared3.args2(^root, [Int]{arg})
+        _: shared3.emit2(^root, .Call, dst, 1, args, 1, 1)
+        _: shared3.emit2(^root, .Return, -1, dst, -1, -1, 1)
+        m.functions.push(root)
+        m.functions.push(f)
+        ^packed: [[machine.RegArgument]]{}
+        plans: shared3.x64_reg_abi(m, ^packed)
+        assert_eq(plans[0], 0)
+        assert_eq(plans[1], if size <= 24 { size } else { 0 })
+        assert_eq(packed[1].len(), if size <= 24 { 1 } else { 0 })
+        tables: shared3.x64_tables(m)
+        caller: shared3.x64_compile_function(m, tables, 0)
+        callee: shared3.x64_compile_function(m, tables, 1)
+        assert(caller.errors.is_empty() && callee.errors.is_empty())
+        if size == 24 {
+            ^want: encoder.x64_code()
+            loop (k, reg) in ([Int]{encoder.X64_RAX, encoder.X64_RCX, encoder.X64_R8}) {
+                encoder.x64_load_indexed(^want, reg, encoder.X64_R10, -1, 1, 8 * k, 8)
+            }
+            assert(x64_code_find(callee.function.code, want.bytes, 0) >= 0)
+            m.functions[1].stack_check = true
+            grown: shared3.x64_compile_function(m, tables, 1)
+            ^saved: encoder.x64_code()
+            encoder.x64_store(^saved, encoder.X64_RSP, 0, encoder.X64_RAX)
+            encoder.x64_store(^saved, encoder.X64_RSP, 8, encoder.X64_RDX)
+            assert(grown.errors.is_empty() && x64_code_find(grown.function.code, saved.bytes, 0) >= 0)
+        }
+        m.functions[1].address_taken = true
+        assert_eq(shared3.x64_reg_returns(m)[1], 0)
+        m.functions[1].address_taken = false
+        m.hooks.push(shared3.LibraryExport{function: 1, symbol: "identity", init_priority: -1, fini_priority: -1, guards: [Int]{}})
+        assert_eq(shared3.x64_reg_returns(m)[1], 0)
+    }
+}
+
+#Test("Homogeneous float pairs and triples use separate lanes at both precisions") {
+    loop width in ([Int]{4, 8}) {
+        loop count in ([Int]{2, 3}) {
+            ^m: shared3.module_new()
+            lane: shared3.scalar_type_row(^m, if width == 4 { foundation.TYPE_ID_FLOAT32 } else { foundation.TYPE_ID_FLOAT })
+            tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Vector"})
+            row: shared3.intern_type(^m, "Vector", shared3.Type2{ty: tid, kind: .Aggregate, size: count * width, align: width, class: .Pointer, signed: false, bits: 64, drop: names_mod.name_empty()})
+            fields: [loop k in 0..<count { shared3.Member{name: names_mod.name_empty(), offset: k * width, ty: lane} }]
+            list: shared3.member_list_add(^m, fields)
+            m.debug_members[row] = list
+            assert_eq(shared3.x64_register_shape(m, row), 0 - width)
+            if width == 4 && count == 3 {
+                m.types[row].size = 16
+                assert_eq(shared3.x64_register_shape(m, row), -4)
+                m.types[row].size = 12
+            }
+            m.members[m.member_start[list]].boxed = true
+            assert_eq(shared3.x64_register_shape(m, row), count * width)
+        }
+    }
+}
+
+#Test("Owned String and List results keep their drop glue and use three words") {
+    ^m: shared3.module_new()
+    p: shared3.program_standalone()
+    text: shared3.scalar_type_row(^m, foundation.TYPE_ID_STRING)
+    list_ty: shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_INT})
+    list: shared3.value_type2(^m, p, list_ty) ?? panic("missing List row")
+    loop row in ([Int]{text, list}) {
+        assert(m.types[row].drop != names_mod.name_empty())
+        assert_eq(shared3.x64_register_shape(m, row), 24)
+    }
+}
+
 shared3: module {
 X64_ARGUMENT_REGISTERS: [Int]{7, 6, 2, 1, 8, 9}
+
+// 0 means indirect. Positive plans count bytes. Negative plans give
+// the lane width of a homogeneous floating aggregate.
+x64_register_shape: fn(m: Module, row: Int) -> Int {
+    if row < 0 || row >= m.types.len() { return 0 }
+    ty: m.types[row]
+    size: ty.size
+    if ty.kind != .Aggregate || size <= 0 || size > 24 { return 0 }
+    list: m.debug_members.get(row) ?? return size
+    count: m.member_count[list]
+    if count < 2 || count > 3 { return size }
+    first: m.member_start[list]
+    ^width: 0
+    loop k in 0..<count {
+        field: m.members[first + k]
+        if field.ty < 0 || field.ty >= m.types.len() || field.boxed { return size }
+        kind: m.types[field.ty].kind
+        lane: if kind == .Float32 { 4 } else if kind == .Float { 8 } else { 0 }
+        if lane == 0 || (k > 0 && lane != width) || field.offset != k * lane { return size }
+        width = lane
+    }
+    // Record layout rounds a twelve-byte F32 triple to sixteen bytes.
+    if count * width == size || (width == 4 && count == 3 && size == 16) { 0 - width } else { size }
+}
+
+internal_reg_return_eligible: fn(m: Module, callee_id: Int, exposed: [Bool]{[Bool]{}}) -> Bool {
+    if callee_id < 0 || callee_id >= m.functions.len() || m.entry < 0 || callee_id == m.entry { return false }
+    if m.functions[callee_id].effect_dispatch { return false }
+    if exposed.is_empty() { return !int_calls.exposed(m, m.functions, true)[callee_id] }
+    !exposed[callee_id]
+}
+
+x64_reg_abi: fn(m: Module, arguments: ^[[machine.RegArgument]]) -> [Int] {
+    arguments.try_reserve(m.functions.len()) !! ()
+    open: int_calls.exposed(m, m.functions, true)
+    ^plans: [loop _ in m.functions { 0 }]
+    loop (id, f) in m.functions {
+        arguments.push([machine.RegArgument]{})
+        if !internal_reg_return_eligible(m, id, open) { skip }
+        plans[id] = x64_register_shape(m, f.result)
+        if f.param_moved.is_empty() { skip }
+        hidden: if plans[id] == 0 && f.result >= 0 && m.types[f.result].kind == .Aggregate { 1 } else { 0 }
+        ^general: hidden
+        ^floats: 0
+        loop slot in 0..<f.param_count {
+            class: x64_slot_class(m, f, slot)
+            if class == .General { general += 1 } else if class == .Float { floats += 1 }
+        }
+        ^next: hidden
+        loop slot in 0..<f.param_count {
+            if next >= 6 || slot >= f.param_moved.len() { break }
+            if x64_slot_class(m, f, slot) != .General { skip }
+            first: X64_ARGUMENT_REGISTERS[next]
+            next += 1
+            // A write parameter aliases the caller's storage. Only take
+            // apart a by-value parameter that owns its incoming bytes.
+            if !f.param_moved[slot] { skip }
+            row: f.slot_type[slot]
+            shape: x64_register_shape(m, row)
+            if shape == 0 { skip }
+            size: m.types[row].size
+            if shape < 0 {
+                payload: if shape == -4 && size == 16 { 12 } else { size }
+                lanes: payload /% (0 - shape)
+                if floats + lanes > 8 { skip }
+                arguments[id].push(machine.RegArgument{slot: slot, first: first, extra: floats, size: payload, lane: 0 - shape})
+                floats += lanes
+            } else {
+                extra: (size - 1) /% 8
+                if general + extra > 6 { skip }
+                arguments[id].push(machine.RegArgument{slot: slot, first: first, extra: general, size: size, lane: 0})
+                general += extra
+            }
+        }
+    }
+    plans
+}
+
+x64_reg_returns: fn(m: Module) -> [Int] {
+    ^args: [[machine.RegArgument]]{}
+    x64_reg_abi(m, ^args)
+}
 
 X64_INT_MIN: #run { -9223372036854775807 - 1 }
 
@@ -9192,7 +9667,9 @@ x64_asm_load_size: fn(leaf: Function) -> Int {
 // (ir_x64_asm_inline): its operand registers are the argument registers in
 // order, and every argument and the result are general.
 x64_asm_inlinable: fn(m: Module, f: Function, leaf: Function, args: [Int], start: Int, count: Int, dst: Int) -> Bool {
-    if leaf.asm_code.len() > 128 { return false }
+    // Dispatch reads and writes the module SIMD byte through relocations.
+    // Inlining a bare byte template would lose both sites.
+    if leaf.asm_code.len() > 128 || x64_simd_leaf_kind(m.names.texts[Int{leaf.key.id}]) >= 0 { return false }
     if count != leaf.asm_regs.len() || count > X64_ARGUMENT_REGISTERS.len() { return false }
     if dst >= 0 && (leaf.asm_result < 0 || x64_class(x64_type(m, f, dst)) != .General) {
         return false
@@ -9340,7 +9817,26 @@ x64_compile_function: fn(m: Module, tables: IRX64Tables, row: Int) -> IRX64Funct
 
 // Per-worker storage shared across selections. Join allocates its workspace lazily.
 IRX64SelectScratch: struct {
+    call_places: [Int]{[Int]{}},
+    call_stacked: [Int]{[Int]{}},
+    // Whole-module emission resolves new uses after selection. Single
+    // function compilation against prebuilt tables cannot add a cell.
+    allow_simd_use: Bool{false},
+    reg_returns: [Int]{[Int]{}},
+    reg_args: [[machine.RegArgument]]{[[machine.RegArgument]]{}},
+    peak_ns: Int{0},
     retained: [JoinWorkspace]{[JoinWorkspace]{}},
+    drops: [DropScratch]{[DropScratch]{}},
+    emit_open: [Int]{[Int]{}},
+    emit_heads: [Int]{[Int]{}},
+    emit_falses: [Int]{[Int]{}},
+    emit_end_head: [Int]{[Int]{}},
+    emit_end_tail: [Int]{[Int]{}},
+    emit_loops: [Int]{[Int]{}},
+    emit_loop_ends: [Int]{[Int]{}},
+    loop_tests: [Int]{[Int]{}},
+    loop_exits: [Int]{[Int]{}},
+    loop_rotated: [Bool]{[Bool]{}},
     homes: [Int]{[Int]{}},
     slot_start: [Int]{[Int]{}},
     slot_start_depth: [Int]{[Int]{}},
@@ -9391,7 +9887,148 @@ priv x64_join_collect_stub: fn(row: Int, name: String, message: String) -> IRX64
 
 // Retained selection records CPU time. Incremental hits and misses must
 // stay on the pure selector and never consult a retained packet.
-priv(package) x64_select_program_row: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, selection: ^IRX64SelectScratch) -> IRX64FunctionResult {
+priv(package) x64_select_program_row: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, selection: ^IRX64SelectScratch, peak: Shared<FunctionPeak>?) -> IRX64FunctionResult {
+    if peak == .Val(shared_peak) {
+        started: select_time.instant()
+        result: x64_program_body(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^selection)
+        ns: started.elapsed().ns
+        if ns > selection.peak_ns {
+            selection.peak_ns = ns
+            record_function_peak(shared_peak, ns, m, row)
+        }
+        return result
+    }
+    x64_program_body(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^selection)
+}
+
+// Only substitute the release Raw implementation. Sentry builds retain
+// the source gate and its checks. A same-named safe function must never
+// gain a raw memory read through selection.
+priv x64_structural_mask: fn(m: Module, row: Int) -> Bool {
+    f: m.functions[row]
+    if f.param_count != 2 || f.result < 0 || f.unsafe_ranges.is_empty() || f.asm || f.host_symbol.id != U32{0} || f.toolchain_entry || row == m.entry { return false }
+    fn_name: m.names.texts[Int{f.name.id}]
+    if fn_name != "lex_structural_mask32" && fn_name != "lex_non_ident_mask32" && fn_name != "lex_non_space_mask32" && fn_name != "lex_line_end_mask32" && fn_name != "lex_string_stop_mask32" { return false }
+    if f.stack_check || f.frame_bound >= 0 || marked2(f) || f.effect_dispatch { return false }
+    path: m.names.texts[Int{f.source_file.id}]
+    if path != "JetLexer/Source/Lexer/Scan.jet" && !path.ends_with("/JetLexer/Source/Lexer/Scan.jet") { return false }
+    if f.slot_type.len() < 2 || m.types[f.result].ty != foundation.TYPE_ID_U64 { return false }
+    m.types[f.slot_type[0]].ty == foundation.TYPE_ID_I64 && m.types[f.slot_type[1]].ty == foundation.TYPE_ID_I64
+}
+
+#Test("Structural mask substitution requires a Raw lexer body and relocates both SIMD sites") {
+    ^m: module_new()
+    word: scalar_type_row(^m, foundation.TYPE_ID_I64)
+    ^f: function_new(^m, "lex_structural_mask32", "function:scan.lex_structural_mask32<>", "", "Compiler/JetLexer/Source/Lexer/Scan.jet", 1)
+    ^_: slot2(^f, word, SlotKind.Param, -1, 1)
+    ^_: slot2(^f, word, SlotKind.Param, -1, 1)
+    f.result = scalar_type_row(^m, foundation.TYPE_ID_U64)
+    m.functions.push(f)
+    assert(!x64_structural_mask(m, 0))
+    m.functions[0].unsafe_ranges.push(0)
+    m.functions[0].unsafe_ranges.push(1)
+    assert(x64_structural_mask(m, 0))
+    ^selection: IRX64SelectScratch{}
+    compiled: x64_program_body(m, x64_fast_module_empty(), 0, [String]{}, -1, -1, -1, -1, -1, ^selection)
+    assert_eq(compiled.local_relocs.len(), 2)
+    assert_eq(compiled.function.relocs.len(), 2)
+    first: compiled.function.relocs[0]
+    second: compiled.function.relocs[1]
+    assert(first.at != second.at && first.target == second.target)
+    assert(compiled.uses.kinds[first.target - X64_LOCAL_DATA] == .Simd)
+    assert_eq(compiled.debug.stack, 48)
+    m.entry = 0
+    assert(!x64_structural_mask(m, 0))
+}
+
+// Retained bodies bypass the IR loop recognizer. Install the same leaves
+// before numbering live rows so both selectors use one dispatch cell and
+// the object writer sees ordinary function relocations.
+priv(package) x64_join_leaves: fn(m: ^Module, names: [String]) -> [Int] {
+    ^roots: [Int]{}
+    ^search: false
+    ^sum: false
+    ^minimum: false
+    ^maximum: false
+    loop name in names {
+        if name == "contains" || name == "index_of" { search = true }
+        if name == "sum" { sum = true }
+        if name == "min" { minimum = true }
+        if name == "max" { maximum = true }
+        if search && sum && minimum && maximum { break }
+    }
+    if search {
+        byte: scalar_type_row(^m, foundation.TYPE_ID_U8)
+        roots.push(build_routes.list_byte_index(^m, program_standalone(), byte))
+    }
+    if sum || minimum || maximum {
+        word: word_row2(^m)
+        ^specs: [String]{}
+        loop operation in [String]{"sum", "min", "max"} {
+            if (operation == "sum" && !sum) || (operation == "min" && !minimum) || (operation == "max" && !maximum) { skip }
+            loop suffix in [String]{"u32", "i32", "u64", "i64", "f64", "u8"} {
+                if suffix == "u8" && operation == "sum" { skip }
+                spec: "h2s0{operation}{suffix}"
+                if keyed_function(m, opt_reduce.each_key(spec)) == None { specs.push(spec) }
+            }
+        }
+        exact: sum && keyed_function(m, opt_reduce.reduce_key(REDUCE_SUM)) == None
+        ^functions: replace(^m.functions, [Function]{})
+        if exact {
+            bodies: functions.len()
+            ^leaves: [loop _ in 0..<opt_reduce.REDUCE_KINDS { -1 }]
+            leaves[REDUCE_SUM] = bodies
+            opt_reduce.add_leaves(^m, ^functions, leaves, bodies, word)
+        }
+        opt_reduce.add_each_leaves(^m, ^functions, specs, word)
+        m.functions = ^^functions
+    }
+    roots
+}
+
+priv x64_byte_index_body: fn(m: Module, row: Int) -> Bool {
+    f: m.functions[row]
+    if f.param_count != 3 || f.result < 0 || f.asm || f.host_symbol.id != U32{0} || f.toolchain_entry || row == m.entry { return false }
+    if m.names.texts[Int{f.key.id}] != "#list.byte.index" || f.stack_check || f.frame_bound >= 0 || marked2(f) || f.effect_dispatch { return false }
+    if f.slot_type.len() < 3 || f.slot_type[0] != f.result || f.slot_type[1] != f.result { return false }
+    m.types[f.result].size == 8 && m.types[f.slot_type[2]].ty == foundation.TYPE_ID_U8
+}
+
+#Test("Byte search substitutes only the internal helper and relocates both dispatch sites") {
+    ^m: module_new()
+    word: word_row2(^m)
+    byte: scalar_type_row(^m, foundation.TYPE_ID_U8)
+    ^f: function_new(^m, "list.byte.index", "#list.byte.index", "", "", 0)
+    loop ty in [Int]{word, word, byte} { ^_: slot2(^f, ty, SlotKind.Param, -1, 0) }
+    f.result = word
+    m.functions.push(f)
+    assert(x64_byte_index_body(m, 0))
+    ^selection: IRX64SelectScratch{}
+    compiled: x64_program_body(m, x64_fast_module_empty(), 0, [String]{}, -1, -1, -1, -1, -1, ^selection)
+    assert_eq(compiled.local_relocs.len(), 2)
+    assert_eq(compiled.function.relocs.len(), 2)
+    assert_eq(compiled.debug.stack, 56)
+    assert(x64_code_find(compiled.function.code, [U8]{0xc4, 0xe2, 0x7d, 0x78, 0xff}, 0) >= 0)
+    assert(x64_code_find(compiled.function.code, [U8]{0xc4, 0xe1, 0x7d, 0x74, 0xc7}, 0) >= 0)
+    assert(x64_code_find(compiled.function.code, [U8]{0xc4, 0xe1, 0x7d, 0xd7, 0xc8}, 0) >= 0)
+    m.entry = 0
+    assert(!x64_byte_index_body(m, 0))
+}
+
+priv x64_program_body: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, selection: ^IRX64SelectScratch) -> IRX64FunctionResult {
+    selection.allow_simd_use = true
+    byte_index: names.is_empty() && x64_byte_index_body(m, row)
+    if names.is_empty() && (byte_index || x64_structural_mask(m, row)) {
+        ^tables: x64_function_tables(m, row, names)
+        simd: x64_module.x64_add_use(^tables, IRX64UseKind.Simd, -1, "", 1)
+        tables.simd = simd
+        ^compiled: x64_asm_function(m, m.functions[row], row, tables, structural: !byte_index, byte_index: byte_index)
+        compiled.uses = ^^tables.uses
+        loop (at, reloc) in compiled.function.relocs {
+            if reloc.kind == emission.X64_RELOC_DATA && reloc.target == simd { compiled.local_relocs.push(at) }
+        }
+        return compiled
+    }
     if retained_selection_enabled() && m.fast_o0 && row < fast.join.part_of.len() && fast.join.part_of[row] >= 0 && !fast.fn_is_stop[row] && !m.functions[row].asm {
         points: FlatPoints{
             poll: if poll != -2 { poll } else { keyed_function(m, STOP_POLL_KEY) ?? -1 },
@@ -9400,7 +10037,18 @@ priv(package) x64_select_program_row: fn(m: Module, fast: IRX64FastModule, row: 
         }
         if selection.retained.len() == 0 { selection.retained.push(JoinWorkspace{}) }
         ^log: [String]{}
-        if join_made(^selection.retained[0], m, fast, row, points, ^log) == .Val(made) {
+        if fast.reg_returns.is_empty() {
+            if selection.reg_returns.is_empty() { selection.reg_returns = x64_reg_abi(m, ^selection.reg_args) }
+            selection.retained[0].flat.reg_returns = replace(^selection.reg_returns, [Int]{})
+            selection.retained[0].flat.reg_self = row
+            selection.retained[0].flat.reg_args = replace(^selection.reg_args, [[machine.RegArgument]]{})
+        }
+        joined_row: join_made(^selection.retained[0], m, fast, row, points, ^log)
+        if fast.reg_returns.is_empty() {
+            selection.reg_args = replace(^selection.retained[0].flat.reg_args, [[machine.RegArgument]]{})
+            selection.reg_returns = replace(^selection.retained[0].flat.reg_returns, [Int]{})
+        }
+        if joined_row == .Val(made) {
             ^joined: made
             joined.log = ^^log
             return joined
@@ -9435,12 +10083,14 @@ function_in2: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], po
             p_poll: if poll != -2 { poll } else { (keyed_function(m, STOP_POLL_KEY) ?? -1) }
             p_trap: if trap != -2 { trap } else { (keyed_function(m, STOP_TRAP_KEY) ?? -1) }
             p_turn: if turn != -2 { turn } else { (keyed_function(m, STOP_TURN_KEY) ?? -1) }
-            plan: drop_plan(m, f, p_poll, p_trap, p_turn)
-            if plan.slots.len() > 0 {
+            if selection.drops.len() == 0 { selection.drops.push(drop_scratch_new()) }
+            drop_plan_into(^selection.drops[0], m, fast, f, p_poll, p_trap, p_turn)
+            // A no-drop row leaves the previous move columns intact.
+            if selection.drops[0].has_moves {
                 ^fc: f.copy()
-                drop_apply(^fc, plan)
+                drop_apply_scratch(^fc, ^selection.drops[0])
                 ^tables: x64_function_tables_in(m, fc, names)
-                ^compiled: x64_compile_body(m, fc, ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^selection)
+                ^compiled: x64_compile_body(m, fast, fc, ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^selection)
                 compiled.uses = ^^tables.uses
                 compiled.hot = ^^tables.hot
                 compiled.cold = ^^tables.cold
@@ -9458,7 +10108,7 @@ function_in2: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], po
         }
     }
     ^tables: x64_function_tables(m, row, names)
-    ^compiled: row3(m, ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^selection)
+    ^compiled: row3(m, fast, ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^selection)
     compiled.uses = ^^tables.uses
     compiled.hot = ^^tables.hot
     compiled.cold = ^^tables.cold
@@ -9481,6 +10131,7 @@ function_in2: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], po
 // pop, so no binding overwrites an argument not yet read. A logged leaf's
 // log holds one `asm` row: the checker refuses what a template does.
 x64_simd_leaf_kind: fn(key: String) -> Int {
+    if key.starts_with("jet_rt_each_") && key.ends_with("#asm") { return REDUCE_EACH }
     if key == {
         "jet_rt_int_sum#asm" -> return REDUCE_SUM
         "jet_rt_count_bytes#asm" -> return REDUCE_COUNT_BYTES
@@ -9554,3 +10205,5 @@ x64_test_stop_edge: fn(f: ^Function, flag: Int, callee: Int, exit: Op2, line: In
     end2(^f, line)
 }
 }
+
+machine: module {}

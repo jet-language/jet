@@ -1,0 +1,91 @@
+// Inspect the checked spawn itself. A successful check alone cannot tell a
+// borrowed capture from a snapshot.
+// Use the registration graph so calls to work and consume have declaration
+// IDs. The standalone snapshot checker drops incomplete functions.
+use {
+    foundation: jet_foundation.common
+    entry: jet_parser.entry
+    shared4: jet_driver.shared4
+    shared3: jet_sema.shared3
+}
+use {
+    diagnostic: jet_foundation.diagnostic
+    comptime_items: jet_sema.comptime_items
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    finalize: jet_sema.finalize
+    items: jet_sema.items
+    names: jet_foundation.names
+    target_machine: jet_foundation.target_machine
+    threads: jet_foundation.threads
+}
+
+priv task_local_program: fn(source: ^^String) -> shared3.GraphResult {
+    parsed: entry.parse_generated_source(source.bytes())
+    if parsed.diagnostics.len() != 0 { panic("task fixture did not parse: {source}") }
+    ^table: names.module_table()
+    module_id: names.module_intern(^table, "user/task_local")
+    effects: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
+    effects_id: effects.module_identity
+    facts: shared3.BuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: source.len()}, source_file: "user/task_local/fixture.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    input: shared3.RegistrationModuleInput{package_identity: "user", module_identity: module_id, module_name: "fixture", core_source_alias: "", module_path: "fixture.jet", source_file: "user/task_local/fixture.jet", source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: ^^parsed.program, foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: ^^source}
+    graph: items.registration_prepare_graph([shared3.RegistrationModuleInput]{input, effects}, [shared3.RegistrationImportEdge]{}, "user", module_id, effects_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: ^^parsed.names) !! panic("registration failed {err:Debug}")
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^type_delta: [foundation.InternerDelta]{}
+    ^stage: comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads.compiler_threads_single(), None) !! panic("declaration checking failed {err:Debug}")
+    declared: ^^stage.graph
+    stage.graph = None
+    registration: ^^declared ?? panic("declaration pass lost registration graph")
+    finalize.registration_graph(^type_delta, registration, None, stage, [shared3.ComptimeItemValue]{}, [shared3.ComptimeFunctionResult]{}, hooks, threads.compiler_threads_single(), None) !! panic("finalization failed {err:Debug}")
+}
+
+priv check_local_borrow: fn(source: ^^String, name: String, expected: Bool) {
+    checked: task_local_program(^^source)
+    loop report in checked.diagnostics {
+        if report.severity == diagnostic.ERROR { panic("{report.code}: {report.what}") }
+    }
+    loop module_row in checked.modules {
+        loop function in module_row.functions {
+            if function.name != "run" { skip }
+            ^matches: 0
+            loop node in function.tree.nodes {
+                slot: if node.kind == .Wide(wide) { wide } else { skip }
+                if function.tree.wide_nodes[slot] == .CoreClosureCall(kind) && kind == .Spawn(_, _, _, child) {
+                    loop (index, capture) in child.captures {
+                        if capture.source != name { skip }
+                        matches += 1
+                        assert_eq(child.capture_facts.lent.contains(index), expected)
+                        if expected { assert(!child.capture_facts.cloned.contains(name)) }
+                    }
+                }
+            }
+            assert_eq(matches, 1)
+            return
+        }
+    }
+    panic("task fixture has no checked run body")
+}
+
+#Test("task_group_lends_an_immutable_outer_list") {
+    check_local_borrow("run: fn() {{\n    xs: [Int]{{1, 2}}\n    g: #Task(.Group) {{\n        #Task xs.len()\n    }}\n}}\n", "xs", true)
+}
+
+#Test("task_group_releases_a_changeable_list_at_join") {
+    check_local_borrow("run: fn() {{\n    ^buf: [Int]{{}}\n    buf.push(1)\n    g: #Task(.Group) {{\n        #Task buf.len()\n    }}\n    buf.push(2)\n}}\n", "buf", true)
+}
+
+#Test("task_group_snapshots_a_loop_counter") {
+    check_local_borrow("work: fn(n: Int) -> Int {{ n + 1 }}\nrun: fn() {{\n    ^i: 0\n    g: #Task(.Group) {{\n        loop i < 4 {{\n            #Task work(i)\n            i += 1\n        }}\n    }}\n}}\n", "i", false)
+}
+
+#Test("task_group_snapshots_before_a_later_move") {
+    check_local_borrow("consume: fn(xs: ^^[Int]) -> Int {{ xs.len() }}\nrun: fn() {{\n    xs: [Int]{{1, 2}}\n    g: #Task(.Group) {{\n        #Task xs.len()\n        _: consume(^^xs)\n    }}\n}}\n", "xs", false)
+}
+
+#Test("task_group_snapshots_before_a_write_receiver") {
+    check_local_borrow("run: fn() {{\n    ^buf: [Int]{{1}}\n    g: #Task(.Group) {{\n        #Task buf.len()\n        buf.push(2)\n    }}\n}}\n", "buf", false)
+}
+
+#Test("task_group_keeps_a_detachable_snapshot") {
+    check_local_borrow("run: fn() {{\n    xs: [Int]{{1}}\n    g: #Task(.Group) {{\n        t: #Task xs.len()\n        t.detach()\n    }}\n}}\n", "xs", false)
+}

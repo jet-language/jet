@@ -6,6 +6,7 @@
 // their inputs unchanged.
 use {
     builtin: jet_builtins
+    swiss: core.collections.map
     mem: core.mem
 }
 
@@ -1027,19 +1028,20 @@ priv HashSetTable: struct<T> {
 
     len: fn(self) -> Int { self.slots.len() }
 
-    capacity: fn(self) -> Int { self.slots.index_len() }
+    // Five words per eight buckets, plus one mirror word.
+    capacity: fn(self) -> Int { (self.slots.index_len() /% 5) << 3 }
 
     is_empty: fn(self) -> Bool { self.slots.len() == 0 }
 
     priv probe: fn(self, value: T, h: Int) -> mem.HashProbe {
-        cap: self.slots.index_len()
+        cap: self.capacity()
         if cap == 0 {
             return mem.HashProbe{bucket: -1, entry: -1, insert_bucket: -1}
         }
         mask: cap - 1
         ^idx: h & mask
         loop {
-            hit: self.slots.scan_hash(h, idx)
+            hit: swiss.swiss_scan(self.slots, cap, idx, h)
             if hit.entry < 0 { return hit }
             loop held in self.slots.view_at(hit.entry) { if mem.__key_equal<T>(held.value, value) { return hit } }
             idx = (hit.bucket + 1) & mask
@@ -1049,45 +1051,52 @@ priv HashSetTable: struct<T> {
     priv rehash: fn(^self, requested: Int) {
         min_idx: (self.slots.len() + 1) * 2
         new_idx: mem.table_next_pow2(if requested > min_idx { requested } else { min_idx })
-        if !self.slots.grow(mem.table_slot_cap(new_idx), new_idx) { panic("HashSetTable.rehash: allocation failed") }
+        ^fresh: mem.table_slots_empty<HashSetEntry<T>>()
+        if !swiss.swiss_init(^fresh, new_idx) { panic("HashSetTable.rehash: allocation failed") }
+        loop pos in 0..<self.slots.len() {
+            h: mem.table_hash<T>(self.slots.with_at(pos)[0].value)
+            at: swiss.swiss_empty(fresh, new_idx, h)
+            swiss.swiss_write(^fresh, new_idx, at, pos, h)
+        }
+        // Once the first entry moves, cancellation must wait for the
+        // new index and the dense storage to become visible together.
+        #Shield {
+            swiss.swiss_move(^self.slots, ^fresh)
+            self.slots = ^^fresh
+        }
     }
 
     priv remove_at: fn(^self, bucket: Int, pos: Int) -> HashSetEntry<T> {
-        cap: self.slots.index_len()
+        cap: self.capacity()
         mask: cap - 1
         ^empty: bucket
         ^scan: (empty + 1) & mask
         loop {
-            w: self.slots.trailer_get(scan)
-            if w == U64{0} { break }
-            home: mem.table_word_hash(w) & mask
+            current: swiss.swiss_pos(self.slots, scan)
+            if current < 0 { break }
+            hash: mem.table_hash<T>(self.slots.with_at(current)[0].value)
+            home: hash & mask
             if ((empty - home + cap) & mask) < ((scan - home + cap) & mask) {
-                self.slots.trailer_set(empty, w)
+                swiss.swiss_write(^self.slots, cap, empty, current, hash)
                 empty = scan
             }
             scan = (scan + 1) & mask
         }
-        self.slots.trailer_set(empty, U64{0})
+        swiss.swiss_write(^self.slots, cap, empty, -1, 0)
 
         last: self.slots.len() - 1
         removed: self.slots.swap_pop(pos)
         if pos < last {
             moved_h: mem.table_hash<T>(self.slots.with_at(pos)[0].value)
-            old_word: mem.table_word(moved_h, last)
-            new_word: mem.table_word(moved_h, pos)
             ^b: moved_h & mask
-            loop {
-                if self.slots.trailer_get(b) == old_word {
-                    self.slots.trailer_set(b, new_word)
-                    break
-                }
-                b = (b + 1) & mask
-            }
+            loop swiss.swiss_pos(self.slots, b) != last { b = (b + 1) & mask }
+            swiss.swiss_write(^self.slots, cap, b, pos, moved_h)
         }
         removed
     }
 
     has: fn(self, value: T) -> Bool {
+        if self.is_empty() { return false }
         h: mem.table_hash<T>(value)
         self.probe(value, h).entry >= 0
     }
@@ -1096,18 +1105,24 @@ priv HashSetTable: struct<T> {
         h: mem.table_hash<T>(value)
         found: self.probe(value, h)
         if found.entry >= 0 { return false }
-        ^at: found.insert_bucket
-        if self.slots.len() >= self.slots.capacity() {
-            self.rehash(self.slots.index_len() * 2)
-            mask: self.slots.index_len() - 1
-            at = self.slots.find_empty_bucket(h & mask)
-        }
-        pos: self.slots.push(HashSetEntry<T>{value: ^^value})
-        self.slots.trailer_set(at, mem.table_word(h, pos))
+        self.place(^^value, h, found.insert_bucket)
         true
     }
 
+    #Inline(Always)
+    priv place: fn(^self, value: ^^T, h: Int, bucket: Int) {
+        ^at: bucket
+        if self.slots.len() >= self.slots.capacity() {
+            self.rehash(self.capacity() * 2)
+            at = swiss.swiss_empty(self.slots, self.capacity(), h)
+        }
+        pos: self.slots.push(HashSetEntry<T>{value: ^^value})
+        cap_now: self.capacity()
+        swiss.swiss_write(^self.slots, cap_now, at, pos, h)
+    }
+
     take: fn(^self, value: T) -> T? {
+        if self.is_empty() { return None }
         h: mem.table_hash<T>(value)
         found: self.probe(value, h)
         if found.entry < 0 { return None }
@@ -1128,12 +1143,19 @@ priv HashSetTable: struct<T> {
             old: self.slots.replace_at(found.entry, HashSetEntry<T>{value: ^^value})
             return Val(^^old.value)
         }
-        _: self.add(^^value)
+        self.place(^^value, h, found.insert_bucket)
         None
     }
 
     clear: fn(^self) {
-        self.slots.clear()
+        // Repair the index before each destructor, even if it unwinds.
+        mask: self.capacity() - 1
+        loop self.slots.len() > 0 {
+            last: self.slots.len() - 1
+            ^at: mem.table_hash<T>(self.slots.with_at(last)[0].value) & mask
+            loop swiss.swiss_pos(self.slots, at) != last { at = (at + 1) & mask }
+            _: self.remove_at(at, last)
+        }
     }
 
     to_list: fn(self) -> [T] {
@@ -1262,6 +1284,13 @@ priv SetRoleProbe: enum { Read, Write }
     }
     assert(Set<SetRoleProbe>.from_bits(U64{4}) == None)
     assert(Set<SetRoleProbe>.from_bits(U64{7}) == None)
+}
+
+#Test("set replacement inserts missing items across growth") {
+    ^items: Set<Int>.new()
+    loop i in 0..<65 { assert(items.replace(i) == None) }
+    assert_eq(items.len(), 65)
+    loop i in 0..<65 { assert(items.has(i)) }
 }
 
 #Test("set replacement and take return the stored strings independently of the table") {
@@ -2018,4 +2047,19 @@ impl Rank<T: Debug>.Debug {
     /// votes.is_empty() // => true
     /// ```
     clear: fn(^self) { self.counts.clear() }
+}
+
+#Test("set growth preserves dense order and membership through churn") {
+    ^table: HashSetTable<Int>.new()
+    loop i in 0..<10000 { assert(table.add(i)) }
+    assert_eq(table.to_list(), [loop i in 0..<10000 { i }])
+    loop _ in 0..<3 {
+        loop i in 0..<5000 { assert_eq(table.take(i * 2), Val(i * 2)) }
+        loop i in 0..<5000 { assert(table.add(i * 2)) }
+    }
+    loop i in 0..<10000 { assert(table.has(i)) }
+    table.clear()
+    assert(table.is_empty())
+    assert(table.add(7))
+    assert(table.has(7))
 }

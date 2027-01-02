@@ -323,10 +323,20 @@ value_put: fn(o: ^Written, f: ^Feed, body: check.Body, program: check.Program, n
         if !lay(^f.lay, program, inner) && !simple(inner) { return left_to(^o, WRITTEN_TYPE, node) }
         word: option_word(program, inner)
         if b == 0 {
-            if word { final_bytes.word_put(^o.v.bytes, at, final_bytes.INT_COUNT) }
+            if word { low_put(^o.v.bytes, at, option_none(program, inner), f.lay.size[Int{ty}]) }
             return true
         }
-        if word { return value_put(^o, ^f, body, program, names, tables, a, inner, at) }
+        if word {
+            width: f.lay.size[Int{ty}]
+            // A present enum or Char may be wider outside the Option.
+            if width < f.lay.size[Int{inner}] {
+                temp: final_bytes.room(^o.v, 8, f.lay.size[Int{inner}])
+                if !value_put(^o, ^f, body, program, names, tables, a, inner, temp) { return false }
+                loop k in 0..<width { o.v.bytes[at + k] = o.v.bytes[temp + k] }
+                return true
+            }
+            return value_put(^o, ^f, body, program, names, tables, a, inner, at)
+        }
         _: final_bytes.room(^o.v, 16, 16)
         box: final_bytes.room(^o.v, 16, f.lay.size[Int{inner}])
         final_bytes.point(^o.v, at, box)
@@ -392,8 +402,11 @@ default_of: fn(o: Written, f: Feed, program: check.Program, row: Int, ty: U32) -
     }
     if kind == check.KIND_OPTION {
         inner: program.type_row[Int{ty}]
-        want: if option_word(program, inner) { OPTION_NONE } else { 0 }
-        absent: final_bytes.word_read(o.v.bytes, o.at[row]) == want && o.fix_end[row] == o.fix[row]
+        want: option_none(program, inner)
+        ^absent: o.fix_end[row] == o.fix[row]
+        loop k in 0..<f.lay.size[Int{ty}] {
+            if o.v.bytes[o.at[row] + k] != U8{(want >> (8 * k)) & 255} { absent = false }
+        }
         return Default{kind: if absent { DEFAULT_EMPTY } else { 0 }, number: 0}
     }
     empty: kind == check.KIND_LIST && o.fix_end[row] == o.fix[row]
@@ -457,7 +470,7 @@ shape_of: fn(s: ^final_bytes.Shapes, known: ^[Int], f: ^Feed, program: check.Pro
         inner: program.type_row[Int{ty}]
         item: shape_of(^s, ^known, ^f, program, inner)
         if item < 0 { return shape_none(^known, ty) }
-        if inner == check.TYPE_INT { final_bytes.shape_int(^s, row) } else if option_word(program, inner) { final_bytes.shape_plain(^s, row, 8) } else { final_bytes.shape_box(^s, row, item) }
+        if inner == check.TYPE_INT { final_bytes.shape_int(^s, row) } else if option_word(program, inner) { final_bytes.shape_plain(^s, row, f.lay.size[Int{ty}]) } else { final_bytes.shape_box(^s, row, item) }
     } else if kind == check.KIND_STRUCT {
         ^parts: [final_bytes.Part]{}
         loop field in Int{program.struct_start[Int{program.type_row[Int{ty}]}]}..<Int{program.struct_start[Int{program.type_row[Int{ty}]} + 1]} {

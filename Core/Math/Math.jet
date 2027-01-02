@@ -6703,9 +6703,10 @@ Vec4: struct {
     /// a.distance_sq(Vec4.splat(1.0)) // => 14.0
     /// ```
     dot: fn(self, other: Vec4) -> Float {
-        ^total: Float{0.0}
-        loop i in 0..<4 { total += self.lanes[i] * other.lanes[i] }
-        total
+        // Products are independent. Keep the initial positive zero and
+        // every rounding point of the ordered sum, including cancellation.
+        products: self * other
+        ((0.0 + products.lanes[0]) + products.lanes[1]) + products.lanes[2] + products.lanes[3]
     }
 
     length: fn(self) -> Float { sqrt(self.dot(self)) }
@@ -11982,6 +11983,91 @@ impl U64.Div(U64x4) {
     div: fn(self, rhs: U64x4) -> U64x4 { U64x4.splat(self) / rhs }
 }
 
+#Test("floating lane extrema skip NaNs and keep the last equal zero") {
+    neg: F32{-0.0}
+    pos: F32{0.0}
+    nan: f32_from_bits(U32{0x7fc00001})
+    four: F32x4.new(nan, pos, neg, nan)
+    eight: F32x8.new(nan, neg, nan, neg, nan, nan, pos, nan)
+    assert_eq(f32_to_bits(four.min()), f32_to_bits(neg))
+    assert_eq(f32_to_bits(four.max()), f32_to_bits(neg))
+    assert_eq(f32_to_bits(eight.min()), f32_to_bits(pos))
+    assert_eq(f32_to_bits(eight.max()), f32_to_bits(pos))
+    assert_eq(f32_to_bits(F32x8.splat(nan).min()), U32{0x7f800000})
+    assert_eq(f32_to_bits(F32x8.splat(nan).max()), U32{0xff800000})
+    doubled: F32x8.splat(F32.MAX) * F32x8.splat(F32{2.0})
+    assert_eq(f32_to_bits(doubled.lane(7)), U32{0x7f800000})
+}
+
+#Test("single precision list operations match scalar bits across vector tails") {
+    loop n in [Int]{0, 1, 3, 4, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 1000, 1025} {
+        left: [loop i in 0..<n { if i % 2 == 0 { F32{-0.0} } else { F32{1.25} } }]
+        right: [loop i in 0..<n { if i % 3 == 0 { F32{0.0} } else { F32{-2.5} } }]
+        ^added: left.copy()
+        ^scaled: left.copy()
+        ^low: left.copy()
+        ^high: left.copy()
+        loop i in 0..<n { added[i] = left[i] + right[i] }
+        loop i in 0..<n { scaled[i] = left[i] * right[i] }
+        loop i in 0..<n {
+            x: left[i]
+            y: right[i]
+            low[i] = if x < y { x } else { y }
+            high[i] = if x > y { x } else { y }
+        }
+        loop i in 0..<n {
+            x: left[i]
+            y: right[i]
+            assert_eq(f32_to_bits(added[i]), f32_to_bits(x + y))
+            assert_eq(f32_to_bits(scaled[i]), f32_to_bits(x * y))
+            assert_eq(f32_to_bits(low[i]), f32_to_bits(if x < y { x } else { y }))
+            assert_eq(f32_to_bits(high[i]), f32_to_bits(if x > y { x } else { y }))
+        }
+    }
+}
+
+#Test("packed arithmetic keeps separate rounding and signed zero in every lane") {
+    factor: f32_from_bits(U32{0x3f800001})
+    offset: f32_from_bits(U32{0xbf800002})
+    four: F32x4.splat(factor) * F32x4.splat(factor) + F32x4.splat(offset)
+    eight: F32x8.splat(factor) * F32x8.splat(factor) + F32x8.splat(offset)
+    loop lane in 0..<4 { assert_eq(f32_to_bits(four.lane(lane)), U32{0}) }
+    loop lane in 0..<8 { assert_eq(f32_to_bits(eight.lane(lane)), U32{0}) }
+    zeros: F64x4.new(-0.0, 0.0, -0.0, 0.0)
+    products: zeros * F64x4.splat(-2.0)
+    loop lane in 0..<4 { assert_eq(to_bits(products.lane(lane)), to_bits(zeros.lane(lane) * -2.0)) }
+    assert_eq(to_bits(F64x4.new(NAN, 0.0, -0.0, NAN).min()), to_bits(-0.0))
+    assert_eq(to_bits(F64x4.new(NAN, -0.0, 0.0, NAN).max()), to_bits(0.0))
+}
+
+#Test("explicit fused loops preserve cancellation and replay NaN payloads") {
+    factor: from_bits(0x3ff0000000000001)
+    offset: from_bits(0xbff0000000000002)
+    loop n in [Int]{0, 1, 3, 4, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 1025} {
+        ^left: [loop _ in 0..<n { factor }]
+        right: [loop _ in 0..<n { factor }]
+        ^addends: [loop _ in 0..<n { offset }]
+        ^results: [loop _ in 0..<n { 0.0 }]
+        if n > 8 {
+            left[6] = from_bits(0x7ff8000000000123)
+            addends[6] = from_bits(0x7ff8000000000456)
+        }
+        loop i in 0..<n { results[i] = fma(left[i], right[i], addends[i]) }
+        loop i in 0..<n { assert_eq(to_bits(results[i]), to_bits(fma(left[i], right[i], addends[i]))) }
+    }
+}
+
+#Test("horizontal integer reductions respect signed endpoints and byte width") {
+    extremes: I64x4.new(I64.MAX, I64.MIN, I64{1}, I64{0})
+    assert_eq(extremes.min(), I64.MIN)
+    assert_eq(extremes.max(), I64.MAX)
+    assert_eq(extremes.sum(), I64{0})
+    bytes: U8x32.splat(U8{7})
+    assert_eq(bytes.sum(), U8{224})
+    assert_eq(bytes.min(), U8{7})
+    assert_eq(bytes.max(), U8{7})
+}
+
 #Test("SIMD lane types fold left to right and act lane by lane") {
     floats: F32x4.new(F32{1.0}, F32{2.0}, F32{3.0}, F32{4.0})
     assert_eq(floats.sum(), F32{10.0})
@@ -14781,4 +14867,80 @@ F64le: struct {
     assert_eq(f64b.to_bytes()[0], U8{0x3F})
     assert_eq(f64b.to_bytes()[1], U8{0xF0})
     assert_eq((F64le.new(3.25) * F64le.new(2.0)).get(), 6.5)
+}
+
+#Test("horizontal list extrema and sums cover empty vectors and tails") {
+    loop n in [Int]{0, 1, 3, 4, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 1025} {
+        ^signed: [loop i in 0..<n { I64{i} }]
+        ^wide: [loop i in 0..<n { U64{i} }]
+        ^small: [loop i in 0..<n { I32{i} }]
+        ^words: [loop i in 0..<n { U32{i} }]
+        ^bytes: [loop i in 0..<n { U8{i % 251} }]
+        expected: n * (n - 1) /% 2
+        assert_eq(signed.sum(), I64{expected})
+        assert_eq(wide.sum(), U64{expected})
+        assert_eq(small.sum(), I32{expected})
+        assert_eq(words.sum(), U32{expected})
+        if n == 0 {
+            assert(signed.min() == None && signed.max() == None)
+            assert(wide.min() == None && wide.max() == None)
+            assert(small.min() == None && small.max() == None)
+            assert(words.min() == None && words.max() == None)
+            assert(bytes.min() == None && bytes.max() == None)
+            skip
+        }
+        signed[n - 1] = I64.MIN
+        small[n - 1] = I32.MIN
+        wide[n - 1] = U64.MAX
+        words[n - 1] = U32.MAX
+        bytes[n - 1] = U8{255}
+        assert_eq(signed.min() ?? I64{0}, I64.MIN)
+        assert_eq(small.min() ?? I32{0}, I32.MIN)
+        assert_eq(wide.max() ?? U64{0}, U64.MAX)
+        assert_eq(words.max() ?? U32{0}, U32.MAX)
+        assert_eq(bytes.max() ?? U8{0}, U8{255})
+        if n > 1 {
+            signed[n /% 2 - 1] = I64.MAX
+            small[n /% 2 - 1] = I32.MAX
+            assert_eq(signed.max() ?? I64{0}, I64.MAX)
+            assert_eq(small.max() ?? I32{0}, I32.MAX)
+            assert_eq(wide.min() ?? U64.MAX, U64{0})
+            assert_eq(words.min() ?? U32.MAX, U32{0})
+            assert_eq(bytes.min() ?? U8{255}, U8{0})
+        }
+    }
+}
+
+#Test("list reductions keep the eight-lane tree and total order at exceptional lanes") {
+    loop n in [Int]{0, 1, 3, 4, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 1025} {
+        ^xs: [loop i in 0..<n { if i % 3 == 0 { 1e20 } else if i % 3 == 1 { -1e20 } else { 1.0 } }]
+        ^ys: [loop i in 0..<n { if i % 3 == 0 { F32{33554432.0} } else if i % 3 == 1 { F32{-33554432.0} } else { F32{1.0} } }]
+        assert_eq(to_bits(xs.sum()), to_bits(xs.lazy().sum()))
+        assert_eq(f32_to_bits(ys.sum()), f32_to_bits(ys.lazy().sum()))
+        if n == 0 {
+            assert(xs.min() == None && xs.max() == None)
+            assert(ys.min() == None && ys.max() == None)
+            skip
+        }
+        loop i in 0..<n {
+            xs[i] = 1.0
+            ys[i] = F32{1.0}
+        }
+        xs[n /% 2] = NAN
+        ys[n /% 2] = f32_from_bits(U32{0x7fc00001})
+        assert_eq(to_bits(xs.max() ?? 0.0), to_bits(NAN))
+        assert_eq(f32_to_bits(ys.max() ?? F32{0.0}), U32{0x7fc00001})
+        if n > 1 {
+            assert_eq(xs.min() ?? 0.0, 1.0)
+            assert_eq(ys.min() ?? F32{0.0}, F32{1.0})
+            xs[n /% 2] = 0.0
+            ys[n /% 2] = F32{0.0}
+            xs[0] = -0.0
+            ys[0] = F32{-0.0}
+            assert_eq(to_bits(xs.min() ?? 1.0), to_bits(-0.0))
+            assert_eq(f32_to_bits(ys.min() ?? F32{1.0}), f32_to_bits(F32{-0.0}))
+        }
+    }
+    assert_eq(to_bits([Float]{-0.0, 0.0}.max() ?? 1.0), to_bits(0.0))
+    assert_eq(f32_to_bits([F32]{F32{-0.0}, F32{0.0}}.max() ?? F32{1.0}), U32{0})
 }

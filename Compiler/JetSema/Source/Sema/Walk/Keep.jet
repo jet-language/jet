@@ -7,6 +7,7 @@ use {
     names_mod: jet_foundation.names
     tasks: core.tasks
     threads_mod: jet_foundation.threads
+    trace: jet_foundation.trace
     type_views: jet_foundation.type_views
     types: jet_foundation.types
 }
@@ -14,6 +15,8 @@ use {
 shared3: module {
 // One worker's bodies. Type numbers are those of its own `program`.
 CorePart: struct {
+    name_index: shared5.TypeNameIndex{shared5.TypeNameIndex{}},
+    machine_types: shared5.MachineTypeCache{shared5.MachineTypeCache{}},
     program: [shared5.Program]{[shared5.Program]{}},
     bodies: [CoreKeptBody]{[CoreKeptBody]{}},
     trees: [foundation.ASTTables]{[foundation.ASTTables]{}},
@@ -108,88 +111,246 @@ priv core_tables_split: fn(modules: [RegistrationModule], wanted: [Int], from: I
     count - 1
 }
 
-core_tables_slim_range: fn(modules: [RegistrationModule], wanted: [Int], from: Int, count: Int, workers: Int) -> [foundation.ASTTables] {
-    if count <= 0 { return [foundation.ASTTables]{} }
+// Keep each leaf's wide AST table rows together through the task tree.
+// Only the small list handles move at intermediate joins.
+priv core_table_chunks: fn(modules: [RegistrationModule], wanted: [Int], from: Int, count: Int, workers: Int, values_only: Bool) -> [[foundation.ASTTables]] {
+    if count <= 0 { return [[foundation.ASTTables]]{} }
     if count == 1 || workers <= 1 {
-        return [loop at in from..<(from + count) { core_tables_slim(modules[wanted[at]].program.tables) }]
+        rows: [loop at in from..<(from + count) { if values_only { core_values_tables_slim(modules[wanted[at]].program.tables) } else { core_tables_slim(modules[wanted[at]].program.tables) } }]
+        return [[foundation.ASTTables]]{^^rows}
     }
     mid: core_tables_split(modules, wanted, from, count, workers)
     left_workers: workers /% 2
-    ^left: [foundation.ASTTables]{}
-    ^right: [foundation.ASTTables]{}
+    ^left: [[foundation.ASTTables]]{}
+    ^right: [[foundation.ASTTables]]{}
     slim_tables_group: #Task(.Group) {
-        head: #Task core_tables_slim_range(modules, wanted, from, mid, left_workers)
-        right = core_tables_slim_range(modules, wanted, from + mid, count - mid, workers - left_workers)
+        head: #Task core_table_chunks(modules, wanted, from, mid, left_workers, values_only)
+        right = core_table_chunks(modules, wanted, from + mid, count - mid, workers - left_workers, values_only)
         left = threads_mod.compiler_threads_joined(head)
     }
     left.extend(^^right)
     left
 }
 
-priv CoreUsedRefs: struct {
-    fns: [Int]{[Int]{}},
-    methods: [Int]{[Int]{}},
+core_tables_slim_range: fn(modules: [RegistrationModule], wanted: [Int], from: Int, count: Int, workers: Int, values_only: Bool) -> [foundation.ASTTables] {
+    if count <= 0 { return [foundation.ASTTables]{} }
+    if count == 1 || workers <= 1 {
+        return [loop at in from..<(from + count) { if values_only { core_values_tables_slim(modules[wanted[at]].program.tables) } else { core_tables_slim(modules[wanted[at]].program.tables) } }]
+    }
+    chunks: core_table_chunks(modules, wanted, from, count, workers, values_only)
+    ^tables: [foundation.ASTTables]{}
+    tables.try_reserve(count) !! ()
+    loop chunk in ^^chunks { tables.extend(^^chunk) }
+    tables
 }
 
-priv core_used_refs_range: fn(parts: [CorePart], fn_len: Int, method_len: Int, from: Int, count: Int, workers: Int) -> CoreUsedRefs {
-    if count <= 0 { return CoreUsedRefs{} }
-    if count == 1 || workers <= 1 {
-        ^used_fn_b: [loop _ in 0..<fn_len { false }]
-        ^used_m_b: [loop _ in 0..<method_len { false }]
-        ^fns: [Int]{}
-        ^methods: [Int]{}
-        loop pi in from..<(from + count) {
-            loop bi in 0..<parts[pi].bodies.len() {
-                fn_i: parts[pi].bodies[bi].function
-                if fn_i >= 0 && fn_i < fn_len && !used_fn_b[fn_i] {
-                    used_fn_b[fn_i] = true
-                    fns.push(fn_i)
+// Function, method and value IDs are dense. Union fixed-size bitmaps
+// at every join, independent of how many workers called the same function.
+priv CoreUsedRefs: struct {
+    fns: [U64]{[U64]{}},
+    methods: [U64]{[U64]{}},
+    wanted: [U64]{[U64]{}},
+}
+
+priv core_ref_set: fn(bits: ^[U64], row: Int) {
+    word: row >> 6
+    bits[word] = bits[word] | (U64{1} << U64{row & 63})
+}
+
+priv core_ref_used: fn(bits: [U64], row: Int) -> Bool {
+    (bits[row >> 6] & (U64{1} << U64{row & 63})) != U64{0}
+}
+
+#Test("kept references preserve duplicates and word boundaries as a set") {
+    ^bits: [U64]{U64{0}, U64{0}, U64{0}}
+    loop row in [Int]{128, 64, 63, 64, 0} { core_ref_set(^bits, row) }
+    loop row in 0..<129 {
+        assert_eq(core_ref_used(bits, row), row == 0 || row == 63 || row == 64 || row == 128)
+    }
+}
+
+// A part can hold most of the retained program. Split even that part
+// without moving its bodies or changing their order.
+priv CoreRefSlice: struct { part: Int, first: Int, end: Int, work: Int }
+
+// Validate disjoint body ranges without copying the bodies. A collision
+// falls back to ordered first-wins filtering, including across task boundaries.
+priv CoreKeepPlan: struct {
+    seen: [U64]{[U64]{}},
+    modules: [Int]{[Int]{}},
+    slices: [CoreRefSlice]{[CoreRefSlice]{}},
+    work: Int{0},
+    conflict: Bool{false},
+}
+
+priv core_keep_plans: fn(parts: [CorePart], ranges: [CoreRefSlice], first: Int, count: Int, workers: Int, functions: Int, modules: Int) -> [CoreKeepPlan] {
+    if workers > 1 && count > 1 {
+        lw: workers /% 2
+        mid: count * lw /% workers
+        ^left: [CoreKeepPlan]{}
+        ^right: [CoreKeepPlan]{}
+        keep_plan_group: #Task(.Group) {
+            head: #Task core_keep_plans(parts, ranges, first, mid, lw, functions, modules)
+            right = core_keep_plans(parts, ranges, first + mid, count - mid, workers - lw, functions, modules)
+            left = threads_mod.compiler_threads_joined(head)
+        }
+        left.extend(^^right)
+        return left
+    }
+    ^plan: CoreKeepPlan{seen: [loop _ in 0..<((functions + 63) /% 64) { U64{0} }]}
+    plan.slices.try_reserve(count) !! ()
+    ^prior: -1
+    loop i in first..<(first + count) {
+        pi: ranges[i].part
+        ^start: ranges[i].first
+        ^work: 0
+        loop bi in ranges[i].first..<ranges[i].end {
+            m: parts[pi].bodies[bi].at_module
+            f: parts[pi].bodies[bi].function
+            if m < 0 || m >= modules || f < 0 || f >= functions { return [CoreKeepPlan]{CoreKeepPlan{conflict: true}} }
+            word: f >> 6
+            mask: U64{1} << U64{f & 63}
+            if (plan.seen[word] & mask) != U64{0} { return [CoreKeepPlan]{CoreKeepPlan{conflict: true}} }
+            plan.seen[word] = plan.seen[word] | mask
+            if prior != m {
+                plan.modules.push(m)
+                prior = m
+            }
+            work += 1 + parts[pi].bodies[bi].body.node_kind.len() + parts[pi].bodies[bi].body.fact_kind.len()
+            if work >= 4096 || bi + 1 == ranges[i].end {
+                plan.work += work
+                plan.slices.push(CoreRefSlice{part: pi, first: start, end: bi + 1, work: plan.work})
+                start = bi + 1
+                work = 0
+            }
+        }
+    }
+    [CoreKeepPlan]{^^plan}
+}
+
+priv core_keep_parallel_plan: fn(parts: [CorePart], functions: Int, modules: Int, workers: Int, module_tree: ^[Int], wanted: ^[Int], slices: ^[CoreRefSlice]) -> Bool {
+    if workers <= 1 { return false }
+    ^total: 0
+    loop part in parts { total += part.bodies.len() }
+    if total < 1024 { return false }
+    ^ranges: [CoreRefSlice]{}
+    ranges.try_reserve(parts.len() + total /% 128) !! ()
+    loop pi in 0..<parts.len() {
+        ^first: 0
+        size: parts[pi].bodies.len()
+        loop first < size {
+            end: if first + 128 < size { first + 128 } else { size }
+            ranges.push(CoreRefSlice{part: pi, first: first, end: end, work: 0})
+            first = end
+        }
+    }
+    lanes: if workers < ranges.len() { workers } else { ranges.len() }
+    plans: core_keep_plans(parts, ranges, 0, ranges.len(), lanes, functions, modules)
+    ^seen: [loop _ in 0..<((functions + 63) /% 64) { U64{0} }]
+    ^count: 0
+    loop plan in plans {
+        if plan.conflict { return false }
+        loop (i, bits) in plan.seen {
+            if (seen[i] & bits) != U64{0} { return false }
+            seen[i] = seen[i] | bits
+        }
+        count += plan.slices.len()
+    }
+    slices.try_reserve(count) !! ()
+    ^work: 0
+    loop plan in ^^plans {
+        loop m in plan.modules {
+            if module_tree[m] < 0 {
+                module_tree[m] = wanted.len()
+                wanted.push(m)
+            }
+        }
+        // Publish offsets while consuming each plan. No second task tree
+        // or intermediate slice buffers for the prefix adjustment.
+        loop row in plan.slices {
+            slices.push(CoreRefSlice{part: row.part, first: row.first, end: row.end, work: work + row.work})
+        }
+        work += plan.work
+    }
+    true
+}
+
+priv core_used_refs_range: fn(parts: [CorePart], slices: [CoreRefSlice], fn_len: Int, method_len: Int, constants: [U32], fields: Int, params: Int, settled: [Bool], from: Int, count: Int, workers: Int) -> CoreUsedRefs {
+    if count <= 1 || workers <= 1 {
+        limit: constants.len() + fields + params
+        ^wanted: [loop _ in 0..<((limit + 63) /% 64) { U64{0} }]
+        ^fns: [loop _ in 0..<((fn_len + 63) /% 64) { U64{0} }]
+        ^methods: [loop _ in 0..<((method_len + 63) /% 64) { U64{0} }]
+        loop si in from..<(from + count) {
+            pi: slices[si].part
+            loop bi in slices[si].first..<slices[si].end {
+                loop node in 0..<parts[pi].bodies[bi].body.node_kind.len() {
+                    row: core_named_row(parts[pi].bodies[bi].body, node, constants.len(), fields, settled, constants, limit)
+                    if row >= 0 { core_ref_set(^wanted, row) }
                 }
+                fn_i: parts[pi].bodies[bi].function
+                if fn_i >= 0 && fn_i < fn_len { core_ref_set(^fns, fn_i) }
                 loop at in 0..<parts[pi].bodies[bi].body.fact_kind.len() {
                     fk: parts[pi].bodies[bi].body.fact_kind[at]
+                    if fk != shared5.FACT_CALLS && fk != shared5.FACT_ROW { skip }
                     target: Int{parts[pi].bodies[bi].body.fact_a[at]}
-                    if fk == shared5.FACT_CALLS && target < fn_len && !used_fn_b[target] {
-                        used_fn_b[target] = true
-                        fns.push(target)
-                    } else if fk == shared5.FACT_ROW && target < method_len && !used_m_b[target] {
-                        used_m_b[target] = true
-                        methods.push(target)
-                    }
+                    if fk == shared5.FACT_CALLS {
+                        if target < fn_len { core_ref_set(^fns, target) }
+                    } else if target < method_len { core_ref_set(^methods, target) }
                 }
             }
         }
-        return CoreUsedRefs{fns: ^^fns, methods: ^^methods}
+        return CoreUsedRefs{wanted: ^^wanted, fns: ^^fns, methods: ^^methods}
     }
-    mid: count /% 2
     left_workers: workers /% 2
+    base: if from == 0 { 0 } else { slices[from - 1].work }
+    target: base + (slices[from + count - 1].work - base) * left_workers /% workers
+    // Keep a slice for each worker on both sides of a heavy body.
+    ^mid: left_workers
+    ^hi: count - (workers - left_workers)
+    loop mid < hi {
+        probe: (mid + hi) /% 2
+        if slices[from + probe - 1].work < target { mid = probe + 1 } else { hi = probe }
+    }
     ^left: CoreUsedRefs{}
     ^right: CoreUsedRefs{}
     used_refs_group: #Task(.Group) {
-        head: #Task core_used_refs_range(parts, fn_len, method_len, from, mid, left_workers)
-        right = core_used_refs_range(parts, fn_len, method_len, from + mid, count - mid, workers - left_workers)
+        head: #Task core_used_refs_range(parts, slices, fn_len, method_len, constants, fields, params, settled, from, mid, left_workers)
+        right = core_used_refs_range(parts, slices, fn_len, method_len, constants, fields, params, settled, from + mid, count - mid, workers - left_workers)
         left = threads_mod.compiler_threads_joined(head)
     }
-    left.fns.extend(^^right.fns)
-    left.methods.extend(^^right.methods)
+    loop (i, bits) in right.fns { left.fns[i] = left.fns[i] | bits }
+    loop (i, bits) in right.wanted { left.wanted[i] = left.wanted[i] | bits }
+    loop (i, bits) in right.methods { left.methods[i] = left.methods[i] | bits }
     left
 }
 
-priv core_symbol_keys_range: fn(symbols: types.SymbolTable, sym_ids: [foundation.SymbolID], used: [Bool], from: Int, count: Int, workers: Int) -> [String] {
-    if count <= 0 { return [String]{} }
+priv core_symbol_key_chunks: fn(symbols: types.SymbolTable, sym_ids: [foundation.SymbolID], used: [U64], from: Int, count: Int, workers: Int) -> [[String]] {
+    if count <= 0 { return [[String]]{} }
     if count <= 256 || workers <= 1 {
-        return [loop idx in from..<(from + count) { if !used[idx] || types.symbol_is_none(sym_ids[idx]) { "" } else { types.symbol_table_key(symbols, sym_ids[idx]) } }]
+        keys: [loop idx in from..<(from + count) { if !core_ref_used(used, idx) || types.symbol_is_none(sym_ids[idx]) { "" } else { types.symbol_table_key(symbols, sym_ids[idx]) } }]
+        return [[String]]{^^keys}
     }
-    mid: count /% 2
     left_workers: workers /% 2
-    ^left: [String]{}
-    ^right: [String]{}
+    mid: count * left_workers /% workers
+    ^left: [[String]]{}
+    ^right: [[String]]{}
     sym_keys_group: #Task(.Group) {
-        head: #Task core_symbol_keys_range(symbols, sym_ids, used, from, mid, left_workers)
-        right = core_symbol_keys_range(symbols, sym_ids, used, from + mid, count - mid, workers - left_workers)
+        head: #Task core_symbol_key_chunks(symbols, sym_ids, used, from, mid, left_workers)
+        right = core_symbol_key_chunks(symbols, sym_ids, used, from + mid, count - mid, workers - left_workers)
         left = threads_mod.compiler_threads_joined(head)
     }
     left.extend(^^right)
     left
+}
+
+// Move each key once into its final slot, independent of task tree depth.
+priv core_symbol_keys_range: fn(symbols: types.SymbolTable, sym_ids: [foundation.SymbolID], used: [U64], from: Int, count: Int, workers: Int) -> [String] {
+    chunks: core_symbol_key_chunks(symbols, sym_ids, used, from, count, workers)
+    ^keys: [String]{}
+    keys.try_reserve(count) !! ()
+    loop chunk in ^^chunks { keys.extend(^^chunk) }
+    keys
 }
 
 // Lightweight `ASTTables` slice for `CoreValues.trees`: copies only the 10
@@ -211,74 +372,33 @@ core_values_tables_slim: fn(t: foundation.ASTTables) -> foundation.ASTTables {
     }
 }
 
-core_values_tables_slim_range: fn(modules: [RegistrationModule], wanted: [Int], from: Int, count: Int, workers: Int) -> [foundation.ASTTables] {
-    if count <= 0 { return [foundation.ASTTables]{} }
-    if count == 1 || workers <= 1 {
-        return [loop at in from..<(from + count) { core_values_tables_slim(modules[wanted[at]].program.tables) }]
-    }
-    mid: core_tables_split(modules, wanted, from, count, workers)
-    left_workers: workers /% 2
-    ^left: [foundation.ASTTables]{}
-    ^right: [foundation.ASTTables]{}
-    slim_val_tables_group: #Task(.Group) {
-        head: #Task core_values_tables_slim_range(modules, wanted, from, mid, left_workers)
-        right = core_values_tables_slim_range(modules, wanted, from + mid, count - mid, workers - left_workers)
-        left = threads_mod.compiler_threads_joined(head)
-    }
-    left.extend(^^right)
-    left
-}
-
 priv CoreKeptKeys: struct {
     key: [String]{[String]{}},
     method: [String]{[String]{}},
 }
 
-priv core_kept_build_keys: fn(symbols: types.SymbolTable, parts: [CorePart], func_syms: [foundation.SymbolID], row_syms: [foundation.SymbolID], pool_w: Int) -> CoreKeptKeys {
-    ^used_fn: [loop _ in 0..<func_syms.len() { false }]
-    ^used_method: [loop _ in 0..<row_syms.len() { false }]
-    if pool_w > 1 && parts.len() >= 2 {
-        ref_w: if parts.len() < pool_w { parts.len() } else { pool_w }
-        refs: core_used_refs_range(parts, used_fn.len(), used_method.len(), 0, parts.len(), ref_w)
-        loop fn_i in refs.fns { used_fn[fn_i] = true }
-        loop m_i in refs.methods { used_method[m_i] = true }
-    } else {
-        loop pi in 0..<parts.len() {
-            loop bi in 0..<parts[pi].bodies.len() {
-                fn_i: parts[pi].bodies[bi].function
-                if fn_i >= 0 && fn_i < used_fn.len() { used_fn[fn_i] = true }
-                loop at in 0..<parts[pi].bodies[bi].body.fact_kind.len() {
-                    fk: parts[pi].bodies[bi].body.fact_kind[at]
-                    target: Int{parts[pi].bodies[bi].body.fact_a[at]}
-                    if fk == shared5.FACT_CALLS && target < used_fn.len() {
-                        used_fn[target] = true
-                    } else if fk == shared5.FACT_ROW && target < used_method.len() {
-                        used_method[target] = true
-                    }
-                }
-            }
-        }
-    }
+priv core_kept_build_keys: fn(symbols: types.SymbolTable, refs: CoreUsedRefs, func_syms: [foundation.SymbolID], row_syms: [foundation.SymbolID], pool_w: Int) -> CoreKeptKeys {
     ^key: [String]{}
     ^method: [String]{}
     if pool_w > 1 && (func_syms.len() >= 512 || row_syms.len() >= 512) {
-        kw: if pool_w > 2 { pool_w - 2 } else { 1 }
-        mw: if pool_w > 2 { 2 } else { 1 }
+        // Method-heavy programs should not serialize their keys on two lanes.
+        mw: 1 + (pool_w - 2) * row_syms.len() /% (func_syms.len() + row_syms.len())
+        kw: pool_w - mw
         kept_keys_pair: #Task(.Group) {
-            m_task: #Task core_symbol_keys_range(symbols, row_syms, used_method, 0, row_syms.len(), mw)
-            key = core_symbol_keys_range(symbols, func_syms, used_fn, 0, func_syms.len(), kw)
+            m_task: #Task core_symbol_keys_range(symbols, row_syms, refs.methods, 0, row_syms.len(), mw)
+            key = core_symbol_keys_range(symbols, func_syms, refs.fns, 0, func_syms.len(), kw)
             method = threads_mod.compiler_threads_joined(m_task)
         }
     } else {
-        key = [loop (idx, symbol) in func_syms { if !used_fn[idx] || types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(symbols, symbol) } }]
-        method = [loop (idx, symbol) in row_syms { if !used_method[idx] || types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(symbols, symbol) } }]
+        key = [loop (idx, symbol) in func_syms { if !core_ref_used(refs.fns, idx) || types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(symbols, symbol) } }]
+        method = [loop (idx, symbol) in row_syms { if !core_ref_used(refs.methods, idx) || types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(symbols, symbol) } }]
     }
     CoreKeptKeys{key: ^^key, method: ^^method}
 }
 
 // Copies only the compact per-body columns that JetIR/Join + Machine read,
 // omitting the ~400KB+ `name_local` / `plain_nominal` / scratch ownership tables.
-core_body_slim: fn(body: shared5.Body) -> shared5.Body {
+core_body_slim: fn(body: ^shared5.Body) -> shared5.Body {
     ^slim: shared5.body_new()
     slim.node_kind = body.node_kind.copy()
     slim.node_type = body.node_type.copy()
@@ -299,7 +419,7 @@ core_body_slim: fn(body: shared5.Body) -> shared5.Body {
     slim.local_flags = body.local_flags.copy()
     slim.clean_flag = body.clean_flag.copy()
     slim.fact_kind = body.fact_kind.copy()
-    slim.context_key_text = body.context_key_text.copy()
+    slim.context_key_text = replace(^body.context_key_text, [Int:String]{})
     slim.fact_a = body.fact_a.copy()
     slim.fact_b = body.fact_b.copy()
     slim.function = body.function
@@ -342,6 +462,7 @@ core_keep: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundatio
     }
     ^worker: core_worker(facts)
     core_worker_ensure(^worker, facts, false)
+    ^name_index: shared5.TypeNameIndex{}
     core_context_keys(^worker.body, graph, facts)
     ^part: CorePart{}
     loop candidate in ordered {
@@ -352,7 +473,7 @@ core_keep: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundatio
         tables: graph.modules[at_module].program.tables
         shared5.body_reset(^worker.body, facts.names.texts.len())
         begun: tasks.cpu_ns()
-        taken: shared5.check_one(^worker.body, ^worker.program, facts.files[at_module], facts.names, tables, row, func)
+        taken: shared5.check_indexed(^name_index, at_module, ^worker.body, ^worker.program, facts.files[at_module], facts.names, tables, row, func)
         spent: tasks.cpu_ns() - begun
         if !taken || shared5.tells_error(worker.body) { skip }
         if core_tidy_owed(worker.body, worker.program, tables) != 0 || core_keyed(worker.body, worker.program) { skip }
@@ -360,7 +481,7 @@ core_keep: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundatio
             part.trees.push(tables.copy())
             part.tree_module.push(at_module)
         }
-        part.bodies.push(CoreKeptBody{body: core_body_slim(worker.body), function: row, at_module: at_module, tree: part.trees.len() - 1, start: func.span.start, end: func.span.end, check_ns: spent})
+        part.bodies.push(CoreKeptBody{body: core_body_slim(^worker.body), function: row, at_module: at_module, tree: part.trees.len() - 1, start: func.span.start, end: func.span.end, check_ns: spent})
     }
     if part.bodies.len() == 0 { return [CoreKept]{} }
     part.program.push(^^worker.program)
@@ -559,7 +680,7 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
     core_worker_ensure(^worker[0], program.core[0], true)
     core_context_keys(^worker[0].body, program.registration_graph, program.core[0])
     shared5.body_reset(^worker[0].body, program.core[0].names.texts.len())
-    taken: shared5.check_one(^worker[0].body, ^worker[0].program, program.core[0].files[at_module], program.core[0].names, tables, row, func)
+    taken: shared5.check_indexed(^worker[0].kept.name_index, at_module, ^worker[0].body, ^worker[0].program, program.core[0].files[at_module], program.core[0].names, tables, row, func)
     if !taken {
         ^_: core_left(^worker, func, worker[0].body.why)
         return None
@@ -609,7 +730,7 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
     core_align_value_rows(^worker[0].body, worker[0].program, tables)
     core_align_if_tests(^worker[0].body, tables)
     ^pending_values: [Int]{}
-    ^mc_why: core_machine_eligible_code_with(^worker[0].mc_size, ^worker[0].mc_drop, ^worker[0].mc_settle, ^worker[0].mc_inline, worker[0].body, worker[0].program, program.core[0], tables, row, at_module, program.boxed_edges, program.registration_graph.interner, true, ^pending_values)
+    ^mc_why: core_machine_eligible_code_with(^worker[0].kept.machine_types, ^worker[0].mc_size, ^worker[0].mc_drop, ^worker[0].mc_settle, ^worker[0].mc_inline, worker[0].body, worker[0].program, program.core[0], tables, row, at_module, program.boxed_edges, program.registration_graph.interner, true, ^pending_values)
     if mc_why == 0 {
         loop node in pending_values {
             field: worker[0].body.node_kind[node] == shared5.NODE_DEFAULT
@@ -630,93 +751,260 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
     if worker[0].body.reports.len() > 0 {
         loop rep in worker[0].body.reports { worker[0].marks.reports.push(rep.copy()) }
     }
-    worker[0].kept.bodies.push(CoreKeptBody{body: core_body_slim(worker[0].body), function: row, at_module: at_module, tree: 0, start: func.span.start, end: func.span.end, check_ns: 0})
+    slim: core_body_slim(^worker[0].body)
+    worker[0].kept.bodies.push(CoreKeptBody{body: ^^slim, function: row, at_module: at_module, tree: 0, start: func.span.start, end: func.span.end, check_ns: 0})
     Val(stand_in)
+}
+
+priv CorePartOrder: struct {
+    at_module: Int,
+    start: Int,
+    function: Int,
+    index: Int,
+}
+
+// A later part wins even when its bodies are subsequently filtered out.
+// Index the winning map without moving nested payloads through intermediate
+// hash tables. Keys span constants followed by fields, never parameters.
+priv CoreDirectIndex: struct {
+    owner: [Int]{[Int]{}},
+    maps: [[Int:foundation.TComptimeValue]]{[[Int:foundation.TComptimeValue]]{}},
+}
+
+// Numeric retention reads the winning payload without consuming it. Once
+// the worklist drains, release those values and losing duplicates by part.
+// Move map handles only and join before the next syntax allocation.
+priv core_release_value_maps: fn(raw: ^^[[Int:foundation.TComptimeValue]], workers: Int) -> Int {
+    ^maps: ^^raw
+    if workers <= 1 || maps.len() <= 1 { return maps.len() }
+    lw: workers /% 2
+    take: if maps.len() < workers { maps.len() /% 2 } else { maps.len() * lw /% workers }
+    ^batch: [[Int:foundation.TComptimeValue]]{}
+    batch.try_reserve(take) !! ()
+    loop _ in 0..<take {
+        entry: maps.pop() ?? break
+        batch.push(^^entry)
+    }
+    ^released: 0
+    release_values_group: #Task(.Group) {
+        head: #Task core_release_value_maps(^^batch, lw)
+        released = core_release_value_maps(^^maps, workers - lw)
+        released += threads_mod.compiler_threads_joined(head)
+    }
+    released
+}
+
+// Limit both readers to the program columns. The caller takes the program
+// for value checking immediately after the join.
+priv core_kept_columns: fn(prog: shared5.Program, fields: Int, parts: [CorePart], slices: [CoreRefSlice], functions: Int, methods: Int, settled: [Bool], pool_w: Int, ref_workers: Int, refs: ^CoreUsedRefs, columns: ^CoreValues) {
+    kept_columns_group: #Task(.Group) {
+        columns_task: #Task core_value_storage(prog, fields, pool_w)
+        refs = core_used_refs_range(parts, slices, functions, methods, prog.const_type, fields, prog.param_type.len(), settled, 0, slices.len(), ref_workers)
+        columns = threads_mod.compiler_threads_joined(columns_task)
+    }
+}
+
+// Extract keys on their owning workers. Replay in part order so duplicate
+// keys always select the last part, including parts rejected by validation.
+priv core_direct_keys: fn(maps: [[Int:foundation.TComptimeValue]], first: Int, count: Int, workers: Int) -> [[Int]] {
+    if workers <= 1 || count <= 1 {
+        return [loop i in first..<(first + count) { [loop key in maps[i].keys() { key }] }]
+    }
+    lw: workers /% 2
+    mid: count * lw /% workers
+    ^left: [[Int]]{}
+    ^right: [[Int]]{}
+    direct_keys_group: #Task(.Group) {
+        head: #Task core_direct_keys(maps, first, mid, lw)
+        right = core_direct_keys(maps, first + mid, count - mid, workers - lw)
+        left = threads_mod.compiler_threads_joined(head)
+    }
+    left.extend(^^right)
+    left
+}
+
+// Borrow the maps only until the owner column is complete. The caller then
+// transfers the original payloads to the direct index.
+priv core_direct_owners: fn(raw: [[Int:foundation.TComptimeValue]], limit: Int, lanes: Int, owner: ^[Int]) {
+    ^keys: [[Int]]{}
+    direct_index_group: #Task(.Group) {
+        extracted: #Task core_direct_keys(raw, 0, raw.len(), lanes)
+        owner = [loop _ in 0..<limit { -1 }]
+        keys = threads_mod.compiler_threads_joined(extracted)
+    }
+    loop (index, rows) in keys {
+        loop key in rows { owner[key] = index }
+    }
+}
+
+priv core_direct_index: fn(raw: ^^[[Int:foundation.TComptimeValue]], limit: Int, workers: Int{1}) -> CoreDirectIndex {
+    if raw.len() == 0 { return CoreDirectIndex{} }
+    ^owner: [Int]{}
+    if workers > 1 && raw.len() > 1 {
+        lanes: if raw.len() < workers { raw.len() } else { workers - 1 }
+        core_direct_owners(raw, limit, lanes, ^owner)
+    } else {
+        owner = [loop _ in 0..<limit { -1 }]
+        loop (index, values) in raw {
+            loop key in values.keys() { owner[key] = index }
+        }
+    }
+    CoreDirectIndex{owner: ^^owner, maps: ^^raw}
+}
+
+priv core_validate_parts: fn(parts: ^[CorePart], functions: Int, module_limit: Int, pool_w: Int, module_tree: ^[Int], wanted_mods: ^[Int], slices: ^[CoreRefSlice]) {
+    if !core_keep_parallel_plan(parts, functions, module_limit, pool_w, ^module_tree, ^wanted_mods, ^slices) {
+        ^seen: [loop _ in 0..<functions { false }]
+        ^work: 0
+        // Scan valid parts once. Only rebuild the individual parts with rejected bodies.
+        loop pi in 0..<parts.len() {
+            ^reject: [Int]{}
+            ^first: 0
+            ^slice_base: work
+            loop bi in 0..<parts[pi].bodies.len() {
+                at_m: parts[pi].bodies[bi].at_module
+                fn_i: parts[pi].bodies[bi].function
+                if at_m < 0 || at_m >= module_limit || fn_i < 0 || fn_i >= seen.len() || seen[fn_i] {
+                    reject.push(bi)
+                    skip
+                }
+                seen[fn_i] = true
+                work += 1 + parts[pi].bodies[bi].body.node_kind.len() + parts[pi].bodies[bi].body.fact_kind.len()
+                if work - slice_base >= 4096 {
+                    end: bi + 1 - reject.len()
+                    slices.push(CoreRefSlice{part: pi, first: first, end: end, work: work})
+                    first = end
+                    slice_base = work
+                }
+                if module_tree[at_m] < 0 {
+                    module_tree[at_m] = wanted_mods.len()
+                    wanted_mods.push(at_m)
+                }
+            }
+            kept_count: parts[pi].bodies.len() - reject.len()
+            if first < kept_count { slices.push(CoreRefSlice{part: pi, first: first, end: kept_count, work: work}) }
+            if reject.len() > 0 {
+                old_b: replace(^parts[pi].bodies, [CoreKeptBody]{})
+                parts[pi].bodies.try_reserve(kept_count) !! ()
+                ^next_reject: 0
+                loop (bi, b) in ^^old_b {
+                    if next_reject < reject.len() && reject[next_reject] == bi {
+                        next_reject += 1
+                        skip
+                    }
+                    parts[pi].bodies.push(^^b)
+                }
+            }
+        }
+    }
 }
 
 // Assembles `CoreKept` directly from per-worker `CorePart`s in deterministic
 // `(at_module, start, function)` order with zero second Walk pass and zero
 // redundant copies of `CoreFacts` tables.
 core_kept_from_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [U32:foundation.TComptimeValue], raw_parts: ^^[CorePart]) -> [CoreKept] {
-    ^unsorted: [CorePart]{}
-    loop part in ^^raw_parts {
-        if part.bodies.len() > 0 && part.program.len() == 1 { unsorted.push(^^part) }
+    core_kept_from_direct_traced(graph, ^facts, landed, ^^raw_parts, None)
+}
+
+// The lead owns the sink. Worker tasks borrow only the input columns.
+core_kept_from_direct_traced: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [U32:foundation.TComptimeValue], raw_parts: ^^[CorePart], trace_sink: trace.CompilerTraceSink?) -> [CoreKept] {
+    if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_kept.order", "", -1, -1) }
+    // Sort compact descriptors and transfer each accepted part only once.
+    ^order: [CorePartOrder]{}
+    order.try_reserve(raw_parts.len()) !! ()
+    loop (i, part) in raw_parts {
+        if part.bodies.len() == 0 || part.program.len() != 1 { skip }
+        order.push(CorePartOrder{at_module: part.bodies[0].at_module, start: part.bodies[0].start, function: part.bodies[0].function, index: i})
     }
-    if unsorted.len() == 0 { return [CoreKept]{} }
-    ^order: [loop i in 0..<unsorted.len() { [Int]{unsorted[i].bodies[0].at_module, unsorted[i].bodies[0].start, unsorted[i].bodies[0].function, i} }]
-    order.sort_by(fn(a: [Int], b: [Int]) {
-        if a[0] != b[0] { a[0] <=> b[0] } else if a[1] != b[1] { a[1] <=> b[1] } else { a[2] <=> b[2] }
+    if order.len() == 0 {
+        if trace_sink == .Val(sink) { sink.end("sema.bodies.core_kept.order", 0) }
+        return [CoreKept]{}
+    }
+    ^unsorted: ^^raw_parts
+    order.sort_by(fn(a: CorePartOrder, b: CorePartOrder) {
+        if a.at_module != b.at_module { a.at_module <=> b.at_module } else if a.start != b.start { a.start <=> b.start } else { a.function <=> b.function }
     })
     ^parts: [CorePart]{}
+    parts.try_reserve(order.len()) !! ()
+    pool_w: if facts.pool_limit < 1 { 1 } else { facts.pool_limit }
+    ^maps: [[Int:foundation.TComptimeValue]]{}
+    ^entries: 0
     loop row in order {
-        extra: replace(^unsorted[row[3]].direct_values, [Int:foundation.TComptimeValue]{})
-        loop (key, value) in extra {
-            if key < facts.const_symbol.len() {
-                facts.pure_const[key] = value.copy()
-            } else {
-                facts.pure_field[key - facts.const_symbol.len()] = value.copy()
-            }
+        if unsorted[row.index].direct_values.len() > 0 {
+            entries += unsorted[row.index].direct_values.len()
+            maps.push(replace(^unsorted[row.index].direct_values, [Int:foundation.TComptimeValue]{}))
         }
-        parts.push(replace(^unsorted[row[3]], CorePart{}))
+        unsorted[row.index].name_index = shared5.TypeNameIndex{}
+        unsorted[row.index].machine_types = shared5.MachineTypeCache{}
+        parts.push(replace(^unsorted[row.index], CorePart{}))
     }
-    ^seen: [loop _ in 0..<facts.func_symbol.len() { false }]
+    unsorted.clear()
+    if trace_sink == .Val(sink) { sink.end("sema.bodies.core_kept.order", parts.len()) }
+    if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_kept.validate", "", -1, -1) }
     ^module_tree: [loop _ in graph.modules { -1 }]
     ^wanted_mods: [Int]{}
-    // Scan valid parts once. Only rebuild the individual parts with rejected bodies.
-    loop pi in 0..<parts.len() {
-        ^reject: [Int]{}
-        loop bi in 0..<parts[pi].bodies.len() {
-            at_m: parts[pi].bodies[bi].at_module
-            fn_i: parts[pi].bodies[bi].function
-            if at_m < 0 || at_m >= facts.files.len() || at_m >= graph.modules.len() || fn_i < 0 || fn_i >= seen.len() || seen[fn_i] {
-                reject.push(bi)
-                skip
-            }
-            seen[fn_i] = true
-            if module_tree[at_m] < 0 {
-                module_tree[at_m] = wanted_mods.len()
-                wanted_mods.push(at_m)
-            }
+    wanted_mods.try_reserve(graph.modules.len()) !! ()
+    ^slices: [CoreRefSlice]{}
+    module_limit: if facts.files.len() < graph.modules.len() { facts.files.len() } else { graph.modules.len() }
+    functions: facts.func_symbol.len()
+    limit: facts.const_symbol.len() + facts.value_fields
+    ^direct: CoreDirectIndex{}
+    if pool_w > 1 && entries >= 256 {
+        kept_validate_group: #Task(.Group) {
+            pending: #Task core_direct_index(^^maps, limit, pool_w)
+            core_validate_parts(^parts, functions, module_limit, pool_w, ^module_tree, ^wanted_mods, ^slices)
+            direct = threads_mod.compiler_threads_joined(pending)
         }
-        if reject.len() > 0 {
-            old_b: replace(^parts[pi].bodies, [CoreKeptBody]{})
-            ^next_reject: 0
-            loop (bi, b) in ^^old_b {
-                if next_reject < reject.len() && reject[next_reject] == bi {
-                    next_reject += 1
-                    skip
-                }
-                parts[pi].bodies.push(^^b)
-            }
-        }
+    } else {
+        direct = core_direct_index(^^maps, limit)
+        core_validate_parts(^parts, functions, module_limit, pool_w, ^module_tree, ^wanted_mods, ^slices)
     }
-    pool_w: if facts.pool_limit > 24 { 24 } else if facts.pool_limit < 1 { 1 } else { facts.pool_limit }
-    slim_workers: if pool_w <= 1 || wanted_mods.len() < 4 { 1 } else if wanted_mods.len() < pool_w { wanted_mods.len() } else { pool_w }
+    if trace_sink == .Val(sink) { sink.end("sema.bodies.core_kept.validate", slices.len()) }
+    if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_kept.bodies", "", -1, -1) }
+    slim_workers: if pool_w <= 1 || wanted_mods.len() < 2 { 1 } else if wanted_mods.len() < pool_w * 3 { wanted_mods.len() } else { pool_w * 3 }
     settled: replace(^facts.const_settled, [Bool]{})
     func_syms: replace(^facts.func_symbol, [foundation.SymbolID]{})
     row_syms: replace(^facts.row_symbol, [foundation.SymbolID]{})
+    ref_workers: if slices.len() < pool_w { slices.len() } else { pool_w }
     ^values: CoreValues{}
     ^key: [String]{}
     ^method: [String]{}
     ^trees: [foundation.ASTTables]{}
     if pool_w > 1 {
         kept_assemble_group: #Task(.Group) {
-            trees_task: #Task core_tables_slim_range(graph.modules, wanted_mods, 0, wanted_mods.len(), slim_workers)
-            keys_task: #Task core_kept_build_keys(graph.symbols, parts, func_syms, row_syms, pool_w)
-            values = core_values_direct(graph, ^facts, landed, parts, settled)
+            trees_task: #Task core_tables_slim_range(graph.modules, wanted_mods, 0, wanted_mods.len(), slim_workers, false)
+            // End both program borrows before core_values_direct takes it.
+            ^refs: CoreUsedRefs{}
+            ^columns: CoreValues{}
+            core_kept_columns(facts.program, facts.value_fields, parts, slices, func_syms.len(), row_syms.len(), settled, pool_w, ref_workers, ^refs, ^columns)
+            keys_task: #Task core_kept_build_keys(graph.symbols, refs, func_syms, row_syms, pool_w)
+            if trace_sink == .Val(sink) { sink.end("sema.bodies.core_kept.bodies", slices.len()) }
+            if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_kept.values", "", -1, -1) }
+            values = core_values_indexed(graph, ^facts, landed, refs.wanted, settled, ^^columns, ^^direct, true, trace_sink)
+            if trace_sink == .Val(sink) { sink.end("sema.bodies.core_kept.values", values.ty.len()) }
+            if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_kept.merge", "", -1, -1) }
             trees = threads_mod.compiler_threads_joined(trees_task)
             km: threads_mod.compiler_threads_joined(keys_task)
             key = ^^km.key
             method = ^^km.method
         }
     } else {
-        values = core_values_direct(graph, ^facts, landed, parts, settled)
-        km: core_kept_build_keys(graph.symbols, parts, func_syms, row_syms, 1)
+        refs: core_used_refs_range(parts, slices, func_syms.len(), row_syms.len(), facts.program.const_type, facts.value_fields, facts.program.param_type.len(), settled, 0, slices.len(), ref_workers)
+        columns: core_value_columns(facts.program, facts.value_fields)
+        if trace_sink == .Val(sink) { sink.end("sema.bodies.core_kept.bodies", slices.len()) }
+        if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_kept.values", "", -1, -1) }
+        values = core_values_indexed(graph, ^facts, landed, refs.wanted, settled, ^^columns, ^^direct, false, trace_sink)
+        if trace_sink == .Val(sink) { sink.end("sema.bodies.core_kept.values", values.ty.len()) }
+        if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_kept.merge", "", -1, -1) }
+        km: core_kept_build_keys(graph.symbols, refs, func_syms, row_syms, 1)
         key = ^^km.key
         method = ^^km.method
-        trees = core_tables_slim_range(graph.modules, wanted_mods, 0, wanted_mods.len(), 1)
+        trees = core_tables_slim_range(graph.modules, wanted_mods, 0, wanted_mods.len(), 1, false)
     }
-    if values.body.len() != 1 || values.program.len() != 1 { return [CoreKept]{} }
+    if values.body.len() != 1 || values.program.len() != 1 {
+        if trace_sink == .Val(sink) { sink.end("sema.bodies.core_kept.merge", 0) }
+        return [CoreKept]{}
+    }
     ^source: [loop _ in graph.modules { [U8]{} }]
     loop pi in 0..<parts.len() {
         loop ti in 0..<parts[pi].tree_module.len() {
@@ -731,6 +1019,7 @@ core_kept_from_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [
     names: replace(^facts.names.texts, [String]{})
     constant: replace(^facts.const_number, [Int]{})
     plain_nominal: replace(^facts.plain_nominal, [U8]{})
+    if trace_sink == .Val(sink) { sink.end("sema.bodies.core_kept.merge", parts.len()) }
     [CoreKept]{CoreKept{values: ^^values, parts: ^^parts, key: ^^key, method: ^^method, type_id: ^^type_id, names: ^^names, source: ^^source, constant: ^^constant, settled: ^^settled, trees: ^^trees, module_tree: ^^module_tree, plain_nominal: ^^plain_nominal}}
 }
 
@@ -2592,42 +2881,6 @@ priv core_machine_method_arg_count: fn(body: shared5.Body, program: shared5.Prog
     cnt
 }
 
-priv core_machine_has_type_param: fn(program: shared5.Program, ty: U32, depth: Int) -> Bool {
-    if depth <= 0 || ty == shared5.TYPE_NONE || Int{ty} >= program.type_kind.len() { return false }
-    k: program.type_kind[Int{ty}]
-    if k == shared5.KIND_PARAM { return true }
-    if k == shared5.KIND_LIST || k == shared5.KIND_OPTION {
-        return core_machine_has_type_param(program, program.type_row[Int{ty}], depth - 1)
-    }
-    if k == shared5.KIND_RESULT || k == shared5.KIND_APPLY {
-        return core_machine_has_type_param(program, program.type_row[Int{ty}], depth - 1) || core_machine_has_type_param(program, program.argument[Int{ty}], depth - 1)
-    }
-    if k == shared5.KIND_CORE {
-        cr: Int{program.type_row[Int{ty}]}
-        loop p in Int{program.core_start[cr]}..<Int{program.core_start[cr + 1]} {
-            if core_machine_has_type_param(program, program.core_part[p], depth - 1) { return true }
-        }
-        return false
-    }
-    if k == shared5.KIND_STRUCT {
-        sr: Int{program.type_row[Int{ty}]}
-        loop at in Int{program.struct_start[sr]}..<Int{program.struct_start[sr + 1]} {
-            if core_machine_has_type_param(program, program.field_type[at], depth - 1) { return true }
-        }
-        return false
-    }
-    if k == shared5.KIND_FN {
-        fr: Int{program.type_row[Int{ty}]}
-        if fr >= 0 && fr + 1 < program.fn_start.len() {
-            loop at in Int{program.fn_start[fr]}..<Int{program.fn_start[fr + 1]} {
-                if core_machine_has_type_param(program, program.fn_param[at] & shared5.PARAM_TYPE, depth - 1) { return true }
-            }
-            return core_machine_has_type_param(program, program.fn_result[fr], depth - 1)
-        }
-    }
-    false
-}
-
 priv core_machine_eq_is_recursive_or_deep: fn(program: shared5.Program, ty: Int, depth: Int, seen: ^[Int]) -> Bool {
     if depth <= 0 { return true }
     if ty < 0 || ty >= program.type_kind.len() { return false }
@@ -2785,76 +3038,6 @@ priv core_machine_shape_id_ok: fn(methods: shared5.MethodTable, shape: U32, name
     false
 }
 
-priv core_machine_shape_concrete: fn(program: shared5.Program, shape: U32) -> U32 {
-    if shape < shared5.SHAPE_FIRST { return shape }
-    idx: Int{shape - shared5.SHAPE_FIRST}
-    if idx < 0 || idx >= program.methods.shape_kind.len() { return shared5.TYPE_NONE }
-    sk: program.methods.shape_kind[idx]
-    first: Int{program.methods.shape_start[idx]}
-    end: Int{program.methods.shape_start[idx + 1]}
-    if sk == shared5.SHAPE_LIST && end - first == 1 {
-        elem: core_machine_shape_concrete(program, program.methods.shape_part[first])
-        if elem != shared5.TYPE_NONE {
-            loop t in 0..<program.type_kind.len() {
-                if program.type_kind[t] == shared5.KIND_LIST && program.type_row[t] == elem { return U32{t} }
-            }
-        }
-        return shared5.TYPE_NONE
-    }
-    if sk == shared5.SHAPE_OPTION && end - first == 1 {
-        inner: core_machine_shape_concrete(program, program.methods.shape_part[first])
-        if inner != shared5.TYPE_NONE {
-            loop t in 0..<program.type_kind.len() {
-                if program.type_kind[t] == shared5.KIND_OPTION && program.type_row[t] == inner { return U32{t} }
-            }
-        }
-        return shared5.TYPE_NONE
-    }
-    if sk == shared5.SHAPE_NAMED {
-        want_name: program.methods.shape_name[idx]
-        arity: end - first
-        if arity == 0 {
-            loop t in 0..<program.type_kind.len() {
-                if program.core_home.get(U32{t}) == .Val(head) && head == want_name { return U32{t} }
-            }
-            loop t in 0..<program.type_kind.len() {
-                if program.type_kind[t] == shared5.KIND_CORE {
-                    cr: Int{program.type_row[t]}
-                    if program.core_head[cr] == want_name && program.core_start[cr] == program.core_start[cr + 1] { return U32{t} }
-                }
-            }
-        } else if arity == 1 {
-            a0: core_machine_shape_concrete(program, program.methods.shape_part[first])
-            if a0 != shared5.TYPE_NONE {
-                loop t in 0..<program.type_kind.len() {
-                    if program.type_kind[t] == shared5.KIND_CORE {
-                        cr: Int{program.type_row[t]}
-                        cs: Int{program.core_start[cr]}
-                        if program.core_head[cr] == want_name && Int{program.core_start[cr + 1]} - cs == 1 && program.core_part[cs] == a0 {
-                            return U32{t}
-                        }
-                    }
-                }
-            }
-        } else if arity == 2 {
-            a0: core_machine_shape_concrete(program, program.methods.shape_part[first])
-            a1: core_machine_shape_concrete(program, program.methods.shape_part[first + 1])
-            if a0 != shared5.TYPE_NONE && a1 != shared5.TYPE_NONE {
-                loop t in 0..<program.type_kind.len() {
-                    if program.type_kind[t] == shared5.KIND_CORE {
-                        cr: Int{program.type_row[t]}
-                        cs: Int{program.core_start[cr]}
-                        if program.core_head[cr] == want_name && Int{program.core_start[cr + 1]} - cs == 2 && program.core_part[cs] == a0 && program.core_part[cs + 1] == a1 {
-                            return U32{t}
-                        }
-                    }
-                }
-            }
-        }
-    }
-    shared5.TYPE_NONE
-}
-
 priv core_machine_shape_matches_arg_ty: fn(program: shared5.Program, part_shape: U32, arg_ty: U32, depth: Int) -> Bool {
     if depth <= 0 { return false }
     if part_shape < shared5.SHAPE_FIRST { return part_shape == arg_ty }
@@ -2912,7 +3095,7 @@ priv core_machine_shape_known_size: fn(methods: shared5.MethodTable, shape: U32,
     -1
 }
 
-priv core_machine_union_arg_ok: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, shape: U32, arg_ty: U32, access: U8) -> Bool {
+priv core_machine_union_arg_ok: fn(cache: ^shared5.MachineTypeCache, mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, shape: U32, arg_ty: U32, access: U8) -> Bool {
     if shape < shared5.SHAPE_FIRST || facts.names.texts.len() == 0 { return false }
     idx: Int{shape - shared5.SHAPE_FIRST}
     if idx < 0 || idx >= program.methods.shape_kind.len() || program.methods.shape_kind[idx] != shared5.SHAPE_UNION { return false }
@@ -2925,7 +3108,7 @@ priv core_machine_union_arg_ok: fn(mc_size: ^[Int], mc_inline: ^[U8], program: s
         part_shape: program.methods.shape_part[p]
         if !core_machine_shape_id_ok(program.methods, part_shape, facts.names.texts, 6) { return false }
         is_match: core_machine_shape_matches_arg_ty(program, part_shape, arg_ty, 6)
-        mty: if is_match { arg_ty } else { core_machine_shape_concrete(program, part_shape) }
+        mty: if is_match { arg_ty } else { shared5.machine_shape_type(^cache, program, part_shape) }
         if mty != shared5.TYPE_NONE {
             msize: core_machine_type_size_c(^mc_size, program, facts, mty, 16)
             if !core_machine_size_ok(msize) { return false }
@@ -3007,16 +3190,24 @@ priv core_machine_string_rt_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[
 // 11109=Core module row missing row_symbol, 11165=builtin/collection row not inline,
 // 11166=builtin static row not inline, 11160=row_min!=row_max, 11161=unsupported shape,
 // 11162=lends_ok rejected, 11163=arg/recv/write-arg/crossed, 11164=return type.
-priv core_machine_method_code_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, indirect_param: [Bool], n: Int, wild: ^Bool, fn_consumed: ^[Bool]) -> Int {
+priv core_machine_method_code_c: fn(cache: ^shared5.MachineTypeCache, mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, indirect_param: [Bool], n: Int, wild: ^Bool, fn_consumed: ^[Bool]) -> Int {
     method_row: Int{body.node_a[n]}
     ty: body.node_type[n]
     if ty == shared5.TYPE_NEVER || (ty != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, ty, 16)) { return 11164 }
+    // Borrow the spelling for the entire eligibility check, including
+    // the empty fallback used for a missing name.
+    name: Int{program.methods.row_name[method_row]}
+    if name >= 0 && name < facts.names.texts.len() {
+        return core_machine_method_named_c(^cache, ^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, n, ^wild, ^fn_consumed, method_row, ty, facts.names.texts[name])
+    }
+    core_machine_method_named_c(^cache, ^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, n, ^wild, ^fn_consumed, method_row, ty, "")
+}
+
+priv core_machine_method_named_c: fn(cache: ^shared5.MachineTypeCache, mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, indirect_param: [Bool], n: Int, wild: ^Bool, fn_consumed: ^[Bool], method_row: Int, ty: U32, mname: String) -> Int {
     start: Int{body.node_b[n]}
     recv: Int{body.list[start]}
     recv_ty: body.node_type[recv]
     rkind: program.type_kind[Int{recv_ty}]
-    rname_id: Int{program.methods.row_name[method_row]}
-    mname: if rname_id >= 0 && rname_id < facts.names.texts.len() { facts.names.texts[rname_id].copy() } else { "" }
     // Built-in `String` methods (mirrors `FromRows.jet:string_rt_take` + `split` + `MKIND_DIRECT_ROLE`)
     if recv_ty == shared5.TYPE_STRING {
         sargc: core_machine_method_arg_count(body, program, n)
@@ -3516,7 +3707,7 @@ priv core_machine_method_code_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: 
         if at > 0 {
             ashape: program.methods.arg_shape[arg_base + at - 1]
             if ashape >= shared5.SHAPE_FIRST && program.methods.shape_kind[Int{ashape - shared5.SHAPE_FIRST}] == shared5.SHAPE_UNION {
-                if !core_machine_union_arg_ok(^mc_size, ^mc_inline, program, facts, ashape, part, access) { return 11161 }
+                if !core_machine_union_arg_ok(^cache, ^mc_size, ^mc_inline, program, facts, ashape, part, access) { return 11161 }
                 skip
             }
             if core_machine_method_shape_unsupported(program.methods, ashape, recv_params, 8, true) { return 11161 }
@@ -3544,7 +3735,8 @@ priv core_machine_method_code_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: 
 }
 
 core_machine_method_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, indirect_param: [Bool], n: Int, wild: ^Bool, fn_consumed: ^[Bool]) -> Bool {
-    core_machine_method_code_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, n, ^wild, ^fn_consumed) == 0
+    ^cache: shared5.MachineTypeCache{}
+    core_machine_method_code_c(^cache, ^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, n, ^wild, ^fn_consumed) == 0
 }
 
 core_machine_method: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, n: Int, wild: ^Bool) -> Bool {
@@ -4449,7 +4641,8 @@ priv core_trait_object_call_ok: fn(interner: foundation.Interner, program: share
 core_machine_eligible_code: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, function: Int, at_module: Int{-1}, boxed_edges: [U32:[String]]{[U32:[String]]{}}) -> Int {
     empty_interner: foundation.interner()
     ^pending_values: [Int]{}
-    core_machine_eligible_code_with(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, body, program, facts, tables, function, at_module, boxed_edges, empty_interner, false, ^pending_values)
+    ^cache: shared5.MachineTypeCache{}
+    core_machine_eligible_code_with(^cache, ^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, body, program, facts, tables, function, at_module, boxed_edges, empty_interner, false, ^pending_values)
 }
 
 // Trace suffixes 00..10 are Walk type_kind rows. Special types have
@@ -4530,7 +4723,8 @@ priv core_machine_apply_base: fn(program: shared5.Program, facts: CoreFacts, box
     0
 }
 
-priv core_machine_eligible_code_with: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, function: Int, at_module: Int{-1}, boxed_edges: [U32:[String]]{[U32:[String]]{}}, interner: foundation.Interner, has_interner: Bool, pending_values: ^[Int]) -> Int {
+priv core_machine_eligible_code_with: fn(cache: ^shared5.MachineTypeCache, mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, function: Int, at_module: Int{-1}, boxed_edges: [U32:[String]]{[U32:[String]]{}}, interner: foundation.Interner, has_interner: Bool, pending_values: ^[Int]) -> Int {
+    shared5.machine_type_begin(^cache, facts.program.type_kind.len())
     marks: program.func_marks[function]
     if !core_machine_marks_ok(marks) { return 11101 }
     // subject_open already restricts indexed subjects to lists rooted in locals.
@@ -4549,6 +4743,7 @@ priv core_machine_eligible_code_with: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_set
     }
     params: Int{program.func_start[function + 1] - program.func_start[function]}
     ^indirect_param: [Bool]{}
+    indirect_param.try_reserve(params) !! ()
     loop at in Int{program.func_start[function]}..<Int{program.func_start[function + 1]} {
         pt: program.param_type[at]
         pty: pt & shared5.PARAM_TYPE
@@ -4557,6 +4752,7 @@ priv core_machine_eligible_code_with: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_set
         indirect_param.push((pt & shared5.PARAM_WRITE) != U32{0} && !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, pty))
     }
     ^defined_local: [Bool]{}
+    defined_local.try_reserve(body.local_type.len()) !! ()
     loop (loc_idx, ty) in body.local_type {
         if !core_machine_type_c(^mc_size, program, facts, ty, 16) { return 11106 }
         defined_local.push(loc_idx < params || (body.local_flags[loc_idx] & shared5.LOCAL_BORROWED) != U8{0})
@@ -4657,7 +4853,7 @@ priv core_machine_eligible_code_with: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_set
                 arg_raw: body.list[a + at - first]
                 if arg_raw == shared5.FIELD_OPEN { return 11173 }
                 ^pty: raw_pty
-                if core_machine_has_type_param(program, raw_pty, 8) {
+                if shared5.machine_type_param(^cache, program, raw_pty) {
                     pty = body.node_type[Int{arg_raw}]
                 }
                 if !core_machine_type_c(^mc_size, program, facts, pty, 16) { return 11171100 + core_machine_failed_kind(program, pty) }
@@ -4687,7 +4883,7 @@ priv core_machine_eligible_code_with: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_set
             skip
         }
         if kind == shared5.NODE_METHOD {
-            mwhy: core_machine_method_code_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, n, ^wild, ^fn_consumed)
+            mwhy: core_machine_method_code_c(^cache, ^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, n, ^wild, ^fn_consumed)
             if mwhy != 0 { return mwhy }
             skip
         }

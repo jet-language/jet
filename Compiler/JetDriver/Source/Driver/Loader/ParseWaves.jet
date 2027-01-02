@@ -283,7 +283,9 @@ priv parse_stream_issue_spec: fn(stream: ^ParseStream, jobs: Sender<shared4.Pars
 }
 
 priv parse_stream_issue_prefix: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, inc_dir: String) {
-    width: if stream.threads > 8 { stream.threads /% 2 } else { 4 }
+    // A borrowed snapshot can rank the entire frontier immediately.
+    // Reserve only the blocked file and its successor ahead of that order.
+    width: if stream.threads <= 8 { 4 } else if stream.snapshot_borrowed { 2 } else { stream.threads /% 2 }
     // Keep a small head-of-line lookahead issued ahead of heaviest-first /
     // speculative files so the coordinator never stalls waiting on upcoming
     // sequential merges while multi-MB files occupy the worker pool.
@@ -302,11 +304,8 @@ priv parse_stream_issue_prefix: fn(stream: ^ParseStream, jobs: Sender<shared4.Pa
     }
 }
 
-// Rank a bounded window, not the whole load: the earliest outstanding
-// merge can never be starved by heavy jobs from subsequent imports.
-// Always prioritize `stream.next_merge` first so the coordinator never stalls
-// waiting for a small head-of-line file (e.g. `run.jet`) buried at the bottom
-// of a heaviest-first window.
+// The merge prefix has priority over weight. Rank all published snapshot
+// slots together, but keep only a bounded number in the worker FIFO.
 priv parse_stream_refill: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, request: shared4.CompileRequest, inc_dir: String) {
     cap: parse_stream_queue_cap(stream)
     if stream.next_issue < stream.slots.len() { parse_stream_issue_prefix(^stream, jobs, inc_dir) }
@@ -320,9 +319,10 @@ priv parse_stream_refill: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStr
         }
         if stream.issue_order.len() == 0 {
             first: stream.next_issue
-            ^end: first + cap
+            ^end: if stream.snapshot_borrowed { stream.slots.len() } else { first + cap }
             if end > stream.slots.len() { end = stream.slots.len() }
             weights: [loop pos in first..<end { stream.slots[pos].weight }]
+            stream.issue_order.try_reserve(end - first) !! ()
             loop rank in threads.compiler_threads_heaviest_first(weights) {
                 stream.issue_order.push(first + rank)
             }
@@ -489,7 +489,8 @@ priv parse_stream_flush_merges: fn(stream: ^ParseStream, jobs: Sender<shared4.Pa
         expr_count: unit.parsed.program.tables.expr_tag.len()
         // Future files can remap while the coordinator walks earlier imports.
         // Keep tiny jobs local and avoid a round trip for the blocked slot.
-        if stream.threads <= 1 || expr_count < 64 || (inline_pos == pos && expr_count < 2048) {
+        ready_next: pos + 1 < stream.slots.len() && stream.slots[pos + 1].parsed.len() > 0
+        if stream.threads <= 1 || expr_count < 64 || (inline_pos == pos && !ready_next && expr_count < 2048) {
             unit.ready_held = shared4.core_ready_remap(^^unit.ready_held, base, remap)
             unit.ready_regions = shared4.core_ready_remap(^^unit.ready_regions, base, remap)
             unit.parsed = remap_mod.ast_apply_late_names_with_items(^^unit.parsed, remap, ^unit.dropped)
@@ -517,8 +518,13 @@ priv parse_stream_accept: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStr
     if streamed.failure == .Val(failure) { threads.compiler_threads_failed(failure) }
     position: streamed.position
     unit: ^^streamed.unit ?? threads.compiler_threads_failed(TaskFailure.Canceled)
-    if position <= -2 {
+    // Return the parse lane before interning a potentially long ready prefix.
+    // Remap replies own no parse lane. Only the cursor publishes names.
+    if position <= -2 || position >= stream.next_merge {
         stream.parse_outstanding -= 1
+        parse_stream_refill(^stream, jobs, request, inc_dir)
+    }
+    if position <= -2 {
         spec_id: -position - 2
         stream.spec_done[spec_id] = true
         real_pos: stream.spec_to_pending[spec_id]
@@ -549,7 +555,6 @@ priv parse_stream_accept: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStr
         // A remap consumes no parse slot and cannot advance next_merge.
         return
     } else {
-        stream.parse_outstanding -= 1
         stream.slots[position].parsed.push(^^unit)
         stream.slots[position].late_hashes = ^^streamed.late_hashes
         stream.slots[position].nested_imports = ^^streamed.nested_imports
@@ -558,7 +563,7 @@ priv parse_stream_accept: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStr
         stream.slots[position].has_bodyless_module = streamed.has_bodyless_module
         parse_stream_flush_merges(^stream, jobs, ^compilation_names, inline_pos: inline_pos)
     }
-    parse_stream_refill(^stream, jobs, request, inc_dir)
+    if stream.next_issue < stream.slots.len() { parse_stream_issue_prefix(^stream, jobs, inc_dir) }
 }
 
 shared4: module {
@@ -745,8 +750,19 @@ parse_stream_speculate: fn(
     stream.spec_done.try_reserve(cand_count) !! ()
     stream.spec_to_pending.try_reserve(cand_count) !! ()
     stream.spec_pending_units.try_reserve(cand_count) !! ()
-    loop i in 0..<cand_count {
-        spec_id: base_id + i
+    if largest > stream.largest { stream.largest = largest }
+    runnable: stream.parse_outstanding + stream.remap_outstanding + (stream.slots.len() - stream.next_issue) + stream.spec_remaining
+    beside: threads.compiler_threads_admit(threads.compiler_threads_beside(request.compiler_threads, 1), runnable, stream.pending_bytes + total_bytes, PARSE_MIN_BYTES_PER_THREAD, stream.largest * PARSE_SCRATCH_PER_BYTE, 0)
+    if !stream.snapshot_borrowed && beside > stream.threads {
+        parse_stream_spawn(group, beside - stream.threads, claims, done, stream.remaps)!
+        stream.threads = beside
+    }
+    // Speculative IDs are private to this stream. Assign them in weight
+    // order and start the first workers while publishing the remaining
+    // slots. Only the coordinator can accept a reply, after publication.
+    ^issued: 0
+    loop (rank, i) in order {
+        spec_id: base_id + rank
         stream.spec_slots[cand_units[i]] = spec_id
         stream.spec_weights.push(cand_weights[i])
         stream.spec_roots.push(cand_roots[i])
@@ -760,29 +776,16 @@ parse_stream_speculate: fn(
         stream.spec_has_bodyless.push(false)
         stream.spec_done.push(false)
         stream.spec_to_pending.push(-1)
+        if stream.parse_outstanding < stream.threads {
+            stream.spec_pending_units.push(spec_id)
+            parse_stream_issue_spec(^stream, jobs, request, inc_dir, stream.parse_outstanding + 1)
+            issued += 1
+        }
     }
-    // Push lightest-first so `.pop()` issues the heaviest files first.
-    ^rev_i: order.len()
-    loop rev_i > 0 {
-        rev_i -= 1
-        stream.spec_pending_units.push(base_id + order[rev_i])
-    }
-    if largest > stream.largest { stream.largest = largest }
-    runnable: stream.parse_outstanding + stream.remap_outstanding + (stream.slots.len() - stream.next_issue) + stream.spec_remaining
-    beside: threads.compiler_threads_admit(threads.compiler_threads_beside(request.compiler_threads, 1), runnable, stream.pending_bytes + total_bytes, PARSE_MIN_BYTES_PER_THREAD, stream.largest * PARSE_SCRATCH_PER_BYTE, 0)
-    if !stream.snapshot_borrowed && beside > stream.threads {
-        parse_stream_spawn(group, beside - stream.threads, claims, done, stream.remaps)!
-        stream.threads = beside
-    }
-    // Launch the top heaviest speculative stragglers (e.g. PreludeRows.jet,
-    // Effects/Checks.jet, Diagnostics.jet, Pipeline.jet) immediately on ms 0
-    // right after `pending[0]` (`run.jet`), while leaving the majority of cores
-    // open so head-of-line entry files (`pending[1..5]`) never stall behind them.
-    // The entry is already in flight. Fill one worker wave now, leaving
-    // the second queue window free for newly discovered imports.
-    spec_burst: stream.threads
-    if stream.spec_pending_units.len() > 0 && stream.parse_outstanding < spec_burst {
-        parse_stream_issue_spec(^stream, jobs, request, inc_dir, spec_burst)
+    ^remaining: cand_count
+    loop remaining > issued {
+        remaining -= 1
+        stream.spec_pending_units.push(base_id + remaining)
     }
 }
 
@@ -878,6 +881,13 @@ parse_stream_send: fn(
         // Issue the ordered merge frontier before the large-file burst
         // enters the FIFO. Refill alone would place all but one behind it.
         parse_stream_issue_prefix(^stream, jobs, inc_dir)
+        // Snapshot slots borrow source metadata. Publish this whole batch
+        // before filling the remaining lanes so a late heavy file can run
+        // in the first wave. The prefix above is already parsing.
+        if stream.snapshot_borrowed {
+            if position + 1 == pending.len() { parse_stream_refill(^stream, jobs, request, inc_dir) }
+            skip
+        }
         ^longs: [Int]{}
         ^long_weights: [Int]{}
         // Previous checkpoints already issued every long file they saw.

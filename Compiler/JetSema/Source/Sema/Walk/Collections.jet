@@ -33,6 +33,165 @@ core_opaque_display: fn(body: ^shared5.Body, graph: RegistrationGraph, facts: Co
 }
 
 shared5: module {
+// Keep grows a worker's type table. Join reuses a feed across workers.
+// Only the original declaration prefix has stable numbers across both.
+MachineTypeCache: struct {
+    base: Int{0},
+    params: [U8]{[U8]{}},
+    shapes: [U32]{[U32]{}},
+    local_shapes: [Int]{[Int]{}},
+}
+
+priv SHAPE_UNKNOWN: U32{4294967295}
+
+machine_type_begin: fn(cache: ^MachineTypeCache, base: Int) {
+    cache.base = base
+    loop idx in cache.local_shapes { cache.shapes[idx] = SHAPE_UNKNOWN }
+    cache.local_shapes.clear()
+}
+
+// Recursive calls must observe their own remaining depth even on cycles.
+machine_type_param: fn(cache: ^MachineTypeCache, program: Program, ty: U32) -> Bool {
+    idx: Int{ty}
+    if idx >= cache.base { return type_param_walk(program, ty, 8) }
+    loop cache.params.len() <= idx { cache.params.push(U8{0}) }
+    known: cache.params[idx]
+    if known != U8{0} { return known == U8{2} }
+    found: type_param_walk(program, ty, 8)
+    cache.params[idx] = if found { U8{2} } else { U8{1} }
+    found
+}
+
+type_param_walk: fn(program: Program, ty: U32, depth: Int) -> Bool {
+    if depth <= 0 || ty == TYPE_NONE || Int{ty} >= program.type_kind.len() { return false }
+    k: program.type_kind[Int{ty}]
+    if k == KIND_PARAM { return true }
+    if k == KIND_LIST || k == KIND_OPTION {
+        return type_param_walk(program, program.type_row[Int{ty}], depth - 1)
+    }
+    if k == KIND_RESULT || k == KIND_APPLY {
+        return type_param_walk(program, program.type_row[Int{ty}], depth - 1) || type_param_walk(program, program.argument[Int{ty}], depth - 1)
+    }
+    if k == KIND_CORE {
+        cr: Int{program.type_row[Int{ty}]}
+        loop p in Int{program.core_start[cr]}..<Int{program.core_start[cr + 1]} {
+            if type_param_walk(program, program.core_part[p], depth - 1) { return true }
+        }
+        return false
+    }
+    if k == KIND_STRUCT {
+        sr: Int{program.type_row[Int{ty}]}
+        loop at in Int{program.struct_start[sr]}..<Int{program.struct_start[sr + 1]} {
+            if type_param_walk(program, program.field_type[at], depth - 1) { return true }
+        }
+        return false
+    }
+    if k == KIND_FN {
+        fr: Int{program.type_row[Int{ty}]}
+        if fr >= 0 && fr + 1 < program.fn_start.len() {
+            loop at in Int{program.fn_start[fr]}..<Int{program.fn_start[fr + 1]} {
+                if type_param_walk(program, program.fn_param[at] & PARAM_TYPE, depth - 1) { return true }
+            }
+            return type_param_walk(program, program.fn_result[fr], depth - 1)
+        }
+    }
+    false
+}
+
+machine_shape_type: fn(cache: ^MachineTypeCache, program: Program, shape: U32) -> U32 {
+    if shape < SHAPE_FIRST { return shape }
+    idx: Int{shape - SHAPE_FIRST}
+    if idx >= program.methods.shape_kind.len() { return TYPE_NONE }
+    loop cache.shapes.len() <= idx { cache.shapes.push(SHAPE_UNKNOWN) }
+    known: cache.shapes[idx]
+    if known != SHAPE_UNKNOWN { return known }
+    found: machine_shape_find(^cache, program, idx)
+    cache.shapes[idx] = found
+    // A missing type may appear later. A zero-argument Core fallback can
+    // likewise be superseded by a newly registered home.
+    first: Int{program.methods.shape_start[idx]}
+    end: Int{program.methods.shape_start[idx + 1]}
+    ^local: found == TYPE_NONE || Int{found} >= cache.base || (first == end && program.type_kind[Int{found}] == KIND_CORE)
+    if !local {
+        loop at in first..<end {
+            part: program.methods.shape_part[at]
+            if part >= SHAPE_FIRST && cache.local_shapes.contains(Int{part - SHAPE_FIRST}) { local = true }
+        }
+    }
+    if local {
+        cache.local_shapes.push(idx)
+    }
+    found
+}
+
+priv machine_shape_find: fn(cache: ^MachineTypeCache, program: Program, idx: Int) -> U32 {
+    sk: program.methods.shape_kind[idx]
+    first: Int{program.methods.shape_start[idx]}
+    end: Int{program.methods.shape_start[idx + 1]}
+    if sk == SHAPE_LIST && end - first == 1 {
+        elem: machine_shape_type(^cache, program, program.methods.shape_part[first])
+        if elem != TYPE_NONE {
+            loop t in 0..<program.type_kind.len() {
+                if program.type_kind[t] == KIND_LIST && program.type_row[t] == elem { return U32{t} }
+            }
+        }
+        return TYPE_NONE
+    }
+    if sk == SHAPE_OPTION && end - first == 1 {
+        inner: machine_shape_type(^cache, program, program.methods.shape_part[first])
+        if inner != TYPE_NONE {
+            loop t in 0..<program.type_kind.len() {
+                if program.type_kind[t] == KIND_OPTION && program.type_row[t] == inner { return U32{t} }
+            }
+        }
+        return TYPE_NONE
+    }
+    if sk == SHAPE_NAMED {
+        want_name: program.methods.shape_name[idx]
+        arity: end - first
+        if arity == 0 {
+            // Only the sparse home rows can match. U32 iteration is ascending.
+            loop (t, head) in program.core_home {
+                if head == want_name && Int{t} < program.type_kind.len() { return t }
+            }
+            loop t in 0..<program.type_kind.len() {
+                if program.type_kind[t] == KIND_CORE {
+                    cr: Int{program.type_row[t]}
+                    if program.core_head[cr] == want_name && program.core_start[cr] == program.core_start[cr + 1] { return U32{t} }
+                }
+            }
+        } else if arity == 1 {
+            a0: machine_shape_type(^cache, program, program.methods.shape_part[first])
+            if a0 != TYPE_NONE {
+                loop t in 0..<program.type_kind.len() {
+                    if program.type_kind[t] == KIND_CORE {
+                        cr: Int{program.type_row[t]}
+                        cs: Int{program.core_start[cr]}
+                        if program.core_head[cr] == want_name && Int{program.core_start[cr + 1]} - cs == 1 && program.core_part[cs] == a0 {
+                            return U32{t}
+                        }
+                    }
+                }
+            }
+        } else if arity == 2 {
+            a0: machine_shape_type(^cache, program, program.methods.shape_part[first])
+            a1: machine_shape_type(^cache, program, program.methods.shape_part[first + 1])
+            if a0 != TYPE_NONE && a1 != TYPE_NONE {
+                loop t in 0..<program.type_kind.len() {
+                    if program.type_kind[t] == KIND_CORE {
+                        cr: Int{program.type_row[t]}
+                        cs: Int{program.core_start[cr]}
+                        if program.core_head[cr] == want_name && Int{program.core_start[cr + 1]} - cs == 2 && program.core_part[cs] == a0 && program.core_part[cs + 1] == a1 {
+                            return U32{t}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    TYPE_NONE
+}
+
 // A text with `{…}` parts.
 text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     row: Int{node - tables.expr_base}
@@ -432,6 +591,50 @@ shows_method_inner: fn(program: Program, ty: U32, word: U32, seen: ^[U32:Bool], 
     false
 }
 
+// Forward member keys are nonnegative module/name pairs. A worker's private
+// copy also carries reverse keys for public names and the current file.
+// Only indexed checks enable these lookups. Other walks use the original
+// declaration order, even when they share this worker between checks.
+TypeNameIndex: struct {
+    at_module: Int{-1},
+    local_keys: [Int]{[Int]{}},
+    limit: U32{U32{0}},
+}
+
+priv member_name_key: fn(ty: U32) -> Int { -2 - 2 * Int{ty} }
+
+check_indexed: fn(index: ^TypeNameIndex, at_module: Int, body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, func: foundation.Func) -> Bool {
+    if index.at_module < 0 {
+        index.limit = U32{program.type_kind.len()}
+        // Finish the ordered traversal before writing to the same map.
+        ^keys: [Int]{}
+        loop (key, decl) in program.members {
+            if decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE { keys.push(key) }
+        }
+        loop key in keys {
+            slot: member_name_key(program.members[key] >> 3)
+            if !program.members.has_key(slot) { program.members[slot] = U32{key & 0xffffffff} }
+        }
+    }
+    if at_module != index.at_module {
+        loop key in index.local_keys { _: program.members.remove(key) }
+        index.local_keys.clear()
+        index.at_module = at_module
+        loop (name, decl) in file.decl {
+            if decl & U32{7} != DECL_TYPE && decl & U32{7} != DECL_OPAQUE { skip }
+            slot: member_name_key(decl >> 3) - 1
+            if !program.members.has_key(slot) && file.brought.get(name) == None {
+                program.members[slot] = name
+                index.local_keys.push(slot)
+            }
+        }
+    }
+    program.members[-1] = index.limit
+    taken: check_one(^body, ^program, file, names, tables, function, func)
+    _: program.members.remove(-1)
+    taken
+}
+
 // How messages write type `ty`, "" when a part of it has no name here.
 type_text: fn(program: Program, file: File, names: names_mod.NameTable, ty: U32) -> String {
     if ty < TYPE_USER {
@@ -451,9 +654,16 @@ type_text: fn(program: Program, file: File, names: names_mod.NameTable, ty: U32)
         return if part == "" { "" } else if kind == KIND_LIST { "[{part}]" } else { "{part}?" }
     }
     if kind != KIND_STRUCT && kind != KIND_ENUM && kind != KIND_OPAQUE { return "" }
-    // The file's own first; an import may have given the type another name.
+    if program.members.get(-1) == .Val(limit) && ty < limit {
+        slot: member_name_key(ty)
+        if program.members.get(slot - 1) == .Val(own) { return names_mod.name_text(names, names_mod.Name{id: own}) }
+        name: program.members.get(slot) ?? return ""
+        return names_mod.name_text(names, names_mod.Name{id: name})
+    }
+    // The file's own first. An import may have given the type another name.
     loop (name, decl) in file.decl { if decl >> 3 == ty && (decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE) && file.brought.get(name) == None { return names_mod.name_text(names, names_mod.Name{id: name}) } }
-    loop (key, decl) in program.members { if decl >> 3 == ty && (decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE) { return names_mod.name_text(names, names_mod.Name{id: U32{key & 0xffffffff}}) } }
+    // Standalone walks have no worker index.
+    loop (key, decl) in program.members { if key >= 0 && decl >> 3 == ty && (decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE) { return names_mod.name_text(names, names_mod.Name{id: U32{key & 0xffffffff}}) } }
     ""
 }
 

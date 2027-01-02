@@ -654,7 +654,7 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [shared.RawFact], emit_ter
                 text: intern_source(^tables, source, start, end)
                 built: for(kind, source, facts, index, text, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics)
                 if built.keep {
-                    tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: built.decoded.copy(), literal: built.literal})
+                    tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: built.decoded, literal: built.literal})
                 }
             }
         }
@@ -806,7 +806,6 @@ report_bidi_controls: fn(source: [U8], from: Int, to: Int, diagnostics: ^[founda
 // An interpolation's nested source: payload only, no terminator pass.
 lex_payload_at_depth: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^shared.TokenTables) -> LexedTokens {
     ^facts: [shared.RawFact]{}
-    if source.len() > 16 { facts.try_reserve((source.len() >> 2) + 16) !! () }
     scanned: shared.raw_token_facts_range(source, config_surface, 0, source.len(), -1, ^facts)
     if scanned.has_paste { tables.has_paste = true }
     ^unused: [foundation.Diagnostic]{}
@@ -984,9 +983,7 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
             limit: if end < source_len { end } else { source_len }
             #Raw("0 <= cursor <= limit <= source.len(), and DECODE_ASCII_OK has 256 U8 entries") {
                 #Unchecked(bounds) {
-                    loop cursor + 4 <= limit && (DECODE_ASCII_OK[Int{source[cursor]}] & DECODE_ASCII_OK[Int{source[cursor + 1]}] & DECODE_ASCII_OK[Int{source[cursor + 2]}] & DECODE_ASCII_OK[Int{source[cursor + 3]}]) != (U8{0}) {
-                        cursor += 4
-                    }
+                    if cursor + 8 <= limit { cursor = shared.literal_word_end(source, cursor, limit, true) }
                     loop cursor < limit && DECODE_ASCII_OK[Int{source[cursor]}] != (U8{0}) {
                         cursor += 1
                     }
@@ -1812,11 +1809,11 @@ for: fn(kind: Int, source: [U8], facts: [shared.RawFact], index: Int, text: name
             }
         }
         number: numeric_payload(kind, source, start, end, ^tables, ^diagnostics)
-        return {decoded: number.decoded.copy(), keep: true, literal: number.literal}
+        return {decoded: number.decoded, keep: true, literal: number.literal}
     }
     if kind == shared.TOKEN_FLOAT || kind == shared.TOKEN_UNIT_NUMBER {
         number: numeric_payload(kind, source, start, end, ^tables, ^diagnostics)
-        return {decoded: number.decoded.copy(), keep: true, literal: number.literal}
+        return {decoded: number.decoded, keep: true, literal: number.literal}
     }
     if kind == shared.TOKEN_STRING {
         if ((Int{f.kf} >> 8) & shared.FACT_PLAIN_STR_OK) != 0 && end >= start + 2 {
@@ -1877,9 +1874,7 @@ for: fn(kind: Int, source: [U8], facts: [shared.RawFact], index: Int, text: name
             if c_start >= 0 && c_end <= source.len() {
                 #Raw("0 <= c_start <= scan_at <= c_end <= source.len(), and PLAIN_PAYLOAD_OK has 256 U8 entries") {
                     #Unchecked(bounds) {
-                        loop scan_at + 4 <= c_end && (PLAIN_PAYLOAD_OK[Int{source[scan_at]}] & PLAIN_PAYLOAD_OK[Int{source[scan_at + 1]}] & PLAIN_PAYLOAD_OK[Int{source[scan_at + 2]}] & PLAIN_PAYLOAD_OK[Int{source[scan_at + 3]}]) != (U8{0}) {
-                            scan_at += 4
-                        }
+                        if scan_at + 8 <= c_end { scan_at = shared.literal_word_end(source, scan_at, c_end, false) }
                         loop scan_at < c_end && PLAIN_PAYLOAD_OK[Int{source[scan_at]}] != (U8{0}) {
                             scan_at += 1
                         }

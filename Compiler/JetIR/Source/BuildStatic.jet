@@ -419,7 +419,7 @@ storage_start_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
 // `object` the way memory holds a value of that row: an aggregate's bytes in
 // place, any other value's word. false when it cannot be frozen.
 static_into: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared3.StaticBuild, object: Int, offset: Int, ty: foundation.TypeID, row: Int, value: foundation.TComptimeValue) -> Bool {
-    if value == .Unit { return true }
+    if value == .Unit && !m.types[row].result_inline { return true }
     if m.types[row].kind == .Aggregate {
         return static_fill(^m, p, ^s, object, offset, ty, row, value)
     }
@@ -568,6 +568,21 @@ static_enum_at: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared3.StaticBui
 // a List as its frozen header over a static element buffer (ir_list_from), a
 // byte List over its data row (ir_comptime_bytes).
 static_fill: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared3.StaticBuild, object: Int, offset: Int, ty: foundation.TypeID, row: Int, value: foundation.TComptimeValue) -> Bool {
+    if m.types[row].result_inline && shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Result(ok, err) {
+        start: offset + shared3.result_row_offset(m, row)
+        if value == .Failed(report) {
+            if report == .Told(told) {
+                arm: shared3.value_type2(^m, p, err) ?? return false
+                shared3.static_put(^s, object, offset, shared3.StaticWord{word: 0}, 1)
+                return static_into(^m, p, ^s, object, start, err, arm, told)
+            }
+            return false
+        }
+        arm: shared3.value_type2(^m, p, ok) ?? return false
+        shared3.static_put(^s, object, offset, shared3.StaticWord{word: 1}, 1)
+        if value == .Present(inner) { return static_into(^m, p, ^s, object, start, ok, arm, inner) }
+        return static_into(^m, p, ^s, object, start, ok, arm, value)
+    }
     if value == {
         .Enum(_, variant, args) -> {
             if !shared3.enum_inline(m, p, row) { return false }

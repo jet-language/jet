@@ -1666,11 +1666,48 @@ priv check_declaration_and_sources_claimers: fn(environment: shared3.ScopeEnviro
     }
 }
 
+priv DeclarationWeights: struct {
+    rows: [Int]{[Int]{}},
+    scope_rows: Int{0},
+    work: Int{0},
+}
+
+// Borrow the program for the entire scan. Only module ordinals cross
+// the slice boundary, and the largest scope still determines admission.
+priv declaration_weight_range: fn(program: shared3.ProgramTables, modules: [Int], first: Int, last: Int, workers: Int) -> DeclarationWeights {
+    ^out: DeclarationWeights{}
+    if workers <= 1 || last - first <= 32 {
+        out.work = shared3.check_declaration_weights(program, modules[first..<last], ^out.rows, ^out.scope_rows)
+        return out
+    }
+    lw: workers /% 2
+    mid: first + (last - first) * lw /% workers
+    ^tail: DeclarationWeights{}
+    declaration_weight_group: #Task(.Group) {
+        head: #Task declaration_weight_range(program, modules, first, mid, lw)
+        tail = declaration_weight_range(program, modules, mid, last, workers - lw)
+        out = threads_mod.compiler_threads_joined(head)
+    }
+    out.work += tail.work
+    if tail.scope_rows > out.scope_rows { out.scope_rows = tail.scope_rows }
+    out.rows.extend(^^tail.rows)
+    out
+}
+
+priv declaration_weights: fn(program: shared3.ProgramTables, modules: [Int], threads: threads_mod.CompilerThreads, weights: ^[Int], scope_rows: ^Int) -> Int {
+    width: threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 32, 0, 0)
+    if width <= 1 { return shared3.check_declaration_weights(program, modules, ^weights, ^scope_rows) }
+    result: declaration_weight_range(program, modules, 0, modules.len(), width)
+    weights = ^^result.rows
+    scope_rows = result.scope_rows
+    result.work
+}
+
 priv check_declaration_and_sources_all: fn(environment: shared3.ScopeEnvironment, program: ^shared3.ProgramTables, module_count: Int, threads: threads_mod.CompilerThreads) -> [DeclarationAndSourcesCheck?] Err! {
     every_module: [loop mod_idx in 0..<module_count { mod_idx }]
     ^weights: [Int]{}
     ^scope_rows: 0
-    work: shared3.check_declaration_weights(program, every_module, ^weights, ^scope_rows)
+    work: declaration_weights(program, every_module, threads, ^weights, ^scope_rows)
     workers: threads_mod.compiler_threads_admit(threads, module_count, work, shared3.DECLARATION_MIN_BYTES_PER_THREAD, scope_rows * shared3.BODY_SCOPE_BYTES_PER_BINDING, 0)
     ^placed: [DeclarationAndSourcesCheck?]{}
     placed.try_reserve(module_count) !! ()
@@ -1876,7 +1913,7 @@ comptime_modules_with_values: fn(type_delta: ^[foundation.InternerDelta], progra
 priv check_declaration_batch: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: ^shared3.ProgramTables, modules: [Int], values: [shared3.ComptimeItemValue], foreign: Bool, threads: threads_mod.CompilerThreads) -> [shared3.DeclarationCheck] Err! {
     ^weights: [Int]{}
     ^scope_rows: 0
-    work: shared3.check_declaration_weights(program, modules, ^weights, ^scope_rows)
+    work: declaration_weights(program, modules, threads, ^weights, ^scope_rows)
     workers: threads_mod.compiler_threads_admit(threads, modules.len(), work, shared3.DECLARATION_MIN_BYTES_PER_THREAD, scope_rows * shared3.BODY_SCOPE_BYTES_PER_BINDING, 0)
     ^checks: [shared3.DeclarationCheck]{}
     checks.try_reserve(modules.len()) !! ()

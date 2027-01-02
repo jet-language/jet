@@ -2,6 +2,8 @@
 // handle yet fails its function with one message naming the construct; the
 // module build keeps going and reports every failure (collect-all).
 use {
+    ir_build_clock: core.time
+    sum_layout: jet_foundation.layout
     runtime_object: jet_backend.runtime_object
     foundation: jet_foundation.common
     types_mod: jet_foundation.types
@@ -14,6 +16,7 @@ use {
     build_core_closures
     build_expr
     build_foreign
+    core_reach
     build_own
     build_routes
     build_traits
@@ -165,6 +168,7 @@ priv source_block: fn(sources: shared3.SourceTexts, start: Int, end: Int, skip_i
     ^block: SourceBlock{bytes: [[U8]]{}, lines: [[Int]]{}}
     block.bytes.try_reserve(end - start) !! ()
     block.lines.try_reserve(end - start) !! ()
+    block.ranks.try_reserve(end - start) !! ()
     loop id in start..<end {
         if id < skip_id.len() && skip_id[id] {
             block.lines.push([Int]{})
@@ -200,8 +204,19 @@ priv source_blocks: fn(sources: shared3.SourceTexts, bounds: [Int], part: Int, i
 }
 
 source_index2: fn(sources: shared3.SourceTexts, workers: Int{1}, skip_id: [Bool]{[Bool]{}}) -> SourceIndex {
+    source_index_rows(sources, workers, skip_id, sources.keys.copy(), sources.moved.copy())
+}
+
+priv source_index_owned: fn(input: ^^shared3.SourceTexts, workers: Int, skip_id: [Bool]) -> SourceIndex {
+    ^sources: ^^input
+    keys: replace(^sources.keys, names_mod.name_column_table())
+    moved: foundation.compiler_take_rows<shared3.SourceMoved>(^sources.moved)
+    source_index_rows(sources, workers, skip_id, ^^keys, ^^moved)
+}
+
+priv source_index_rows: fn(sources: shared3.SourceTexts, workers: Int, skip_id: [Bool], keys: ^^names_mod.NameTable, moved: ^^[shared3.SourceMoved]) -> SourceIndex {
     count: sources.texts.len()
-    ^index: SourceIndex{bytes: [[U8]]{}, lines: [[Int]]{}, keys: sources.keys.copy(), rows: names_mod.name_column(count), moved: sources.moved.copy()}
+    ^index: SourceIndex{bytes: [[U8]]{}, lines: [[Int]]{}, keys: ^^keys, rows: names_mod.name_column(count), moved: ^^moved}
     ^active: 0
     // Source text ids already are path ids. Only id zero has no file.
     loop id in 1..<count {
@@ -234,6 +249,8 @@ SourceRank: struct {
 priv source_line_starts: fn(bytes: [U8], rank: ^SourceRank) -> [Int] {
     ^starts: [Int]{0}
     rank.blocks.try_reserve((bytes.len() >> 5) + 1) !! ()
+    starts.try_reserve(bytes.len() >> 6) !! ()
+    rank.unicode.try_reserve((bytes.len() >> 6) + 1) !! ()
     ^block: 0
     ^unicode: false
     loop (at, byte) in bytes {
@@ -262,7 +279,7 @@ priv source_line_index: fn(rank: SourceRank, offset: Int) -> Int {
 // Declaration probes use only function keys. Run their shards alongside
 // type/implementation indexing, before the owner pass mutates method kinds.
 priv program_tables: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.TImplDef], constant_defs: ^^[foundation.TConstantDef], threads: threads_mod.CompilerThreads) -> shared3.Program {
-    workers: threads_mod.compiler_threads_admit(threads, functions.len(), functions.len(), 1024, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, functions.len(), functions.len(), 256, 0, 0)
     if workers <= 1 {
         ^p: shared3.program_declared(^^type_defs, impl_defs, ^^constant_defs, functions, ^^symbols, ^^interner, threads)
         program_bind(^p, ^^functions, decls, threads, skip_signature_unions: true)
@@ -275,8 +292,8 @@ priv program_tables: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclT
     p.symbols = ^^symbols
     ^owned: ^^functions
     declared_owners_program(^p, ^owned)
-    tables: collect_bind_tables(p, owned, workers, threads, build_templates: true)
-    scanned: apply_bind_tables(^p, owned, decls, threads_mod.compiler_threads_taken(^indexes), ^^tables)
+    tables: collect_bind_tables(p, owned, workers, threads)
+    scanned: apply_bind_tables(^p, owned, decls, threads_mod.compiler_threads_taken(^indexes), ^^tables, symbols_ready: true)
     p.functions = ^^owned
     p.quiet_points = shared3.find_quiet_points(p, threads)
     program_scan_bodies_apply(^p, ^^scanned)
@@ -286,12 +303,24 @@ priv program_tables: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclT
 // Borrow both large inputs through read parameters. Their owner moves
 // them into the program only after the probe task has joined.
 priv program_index_tables: fn(functions: [foundation.FnBody], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.TImplDef], constant_defs: ^^[foundation.TConstantDef], threads: threads_mod.CompilerThreads, workers: Int, programs: ^[shared3.Program], indexes: ^[BindIndex]) {
-    probes: workers /% 2
+    // Key probes are one pass. Leave more lanes for the successive type,
+    // union and implementation passes sharing this admission budget.
+    probes: (workers + 3) /% 4
     declaring: threads_mod.compiler_threads_capped(threads, threads_mod.compiler_threads_limit(threads) - probes)
     ir_program_table_tasks: #Task(.Group) {
-        indexing: #Task build_bind_index(functions, decls, symbols, probes)
+        // Fresh declarations need no previous binding state. Populate their
+        // symbol column while probing function keys and declaring types.
+        // Template spans depend only on the checked trees. Index them
+        // alongside declarations before owner resolution mutates methods.
+        templates_task: #Task program_build_templates(functions)
+        symbols_task: #Task fresh_decl_symbols(decls)
+        indexing: #Task fresh_bind_index(functions, decls, symbols, probes)
         programs.push(shared3.program_declared_in(^^type_defs, impl_defs, ^^constant_defs, functions, symbols, ^^interner, declaring))
         indexes.push(threads_mod.compiler_threads_joined(indexing))
+        programs[0].decl_symbols = threads_mod.compiler_threads_joined(symbols_task)
+        templates: threads_mod.compiler_threads_joined(templates_task)
+        programs[0].source_templates_keys = ^^templates.keys
+        programs[0].source_templates = ^^templates.files
     }
 }
 
@@ -310,7 +339,6 @@ program_take_sources: fn(p: ^shared3.Program, index: ^^SourceIndex) {
 priv BuiltTemplates: struct {
     keys: names_mod.NameTable{names_mod.name_column_table()},
     files: [[foundation.TemplateSpan]]{[[foundation.TemplateSpan]]{}},
-    built: Bool{false},
 }
 
 priv program_build_templates: fn(functions: [foundation.FnBody]) -> BuiltTemplates {
@@ -332,12 +360,7 @@ priv program_build_templates: fn(functions: [foundation.FnBody]) -> BuiltTemplat
         loop template in function.tree.templates { files[id].push(template) }
     }
     loop id in 0..<files.len() { files[id] = foundation.template_table(replace(^files[id], [foundation.TemplateSpan]{})) }
-    BuiltTemplates{keys: ^^keys, files: ^^files, built: true}
-}
-
-priv program_build_templates_if: fn(functions: [foundation.FnBody], build_templates: Bool) -> BuiltTemplates {
-    if !build_templates { return BuiltTemplates{} }
-    program_build_templates(functions)
+    BuiltTemplates{keys: ^^keys, files: ^^files}
 }
 
 // The templates that replaced calls of `functions`, by the file of the call: a
@@ -403,7 +426,29 @@ priv function_hashed: fn(p: shared3.Program, key: String, hash: Int) -> Int? {
     }
 }
 
-priv declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^names_mod.NameTable, type_rows: ^[Int]) {
+priv TypeTiers: struct {
+    tier1: [Int]{[Int]{}},
+    tier2: [Int]{[Int]{}},
+    tier3: [Int]{[Int]{}},
+    tier4: [Int]{[Int]{}},
+}
+
+priv declaration_tiers: fn(types: [foundation.TTypeDef], families: [Int], start: Int, end: Int, workers: Int) -> TypeTiers {
+    ^tiers: TypeTiers{}
+    if workers > 1 {
+        left: workers /% 2
+        mid: start + (end - start) * left /% workers
+        ir_type_tiers: #Task(.Group) {
+            head: #Task declaration_tiers(types, families, start, mid, left)
+            tail: declaration_tiers(types, families, mid, end, workers - left)
+            tiers = threads_mod.compiler_threads_joined(head)
+            tiers.tier1.extend(^^tail.tier1)
+            tiers.tier2.extend(^^tail.tier2)
+            tiers.tier3.extend(^^tail.tier3)
+            tiers.tier4.extend(^^tail.tier4)
+        }
+        return tiers
+    }
     // Every declaration has its key. Only Core, compiler-owned rows and
     // minted units can supply bare heads. Publishing a program's leaf here
     // would give a compiler-built View<T> the fields of a user's View. A
@@ -424,13 +469,8 @@ priv declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^names
     // declaration says so itself, so a carrier that Core declares after this
     // compiler was built is skipped too.
     builtins: "{names_mod.MODULE_CORE_PREFIX}{names_mod.CORE_BUILTINS_MODULE}."
-    families: shared3.unit_family_rows(types)
-    ^tier1: [Int]{}
-    ^tier2: [Int]{}
-    ^tier3: [Int]{}
-    ^tier4: [Int]{}
-    loop (index, definition) in types {
-        names_mod.name_column_set_first(^type_rows_keys, ^type_rows, definition.key, index)
+    loop index in start..<end {
+        definition: types[index]
         if runtime_handles.ir_host_value_name(definition.name) { skip }
         if definition.key.starts_with(builtins) {
             visibility: if {
@@ -441,25 +481,49 @@ priv declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^names
             if builtin_carriers.builtin_carrier_declaration(names_mod.CORE_BUILTINS_MODULE, visibility) { skip }
         }
         if {
-            definition.key.starts_with(builtins) -> tier1.push(index)
+            definition.key.starts_with(builtins) -> tiers.tier1.push(index)
             definition.key == definition.name || definition.compiler_builtin != None || definition.key.starts_with("jet:canonical-prelude/") || (definition.key.starts_with(names_mod.MODULE_CORE_PREFIX) && foundation.builtin_type_is(definition.key, definition.name)) -> {
-                tier3.push(index)
+                tiers.tier3.push(index)
             }
-            definition.key.starts_with(names_mod.MODULE_CORE_PREFIX) -> tier4.push(index)
-            shared3.unit_minted_row(definition, types, families) -> tier2.push(index)
+            definition.key.starts_with(names_mod.MODULE_CORE_PREFIX) -> tiers.tier4.push(index)
+            shared3.unit_minted_row(definition, types, families) -> tiers.tier2.push(index)
             else -> {}
         }
     }
-    loop index in tier1 {
+    tiers
+}
+
+// Install every qualified key first, then bare names by tier and source
+// order. Classification has no dependency on the growing name table.
+priv declared_keys: fn(types: [foundation.TTypeDef], keys: ^names_mod.NameTable, rows: ^[Int]) {
+    loop (index, definition) in types {
+        names_mod.name_column_set_first(^keys, ^rows, definition.key, index)
+    }
+}
+
+priv declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^names_mod.NameTable, type_rows: ^[Int], workers: Int{1}) {
+    ^tiers: TypeTiers{}
+    families: shared3.unit_family_rows(types)
+    if workers > 1 {
+        ir_declaration_keys: #Task(.Group) {
+            classifying: #Task declaration_tiers(types, families, 0, types.len(), workers - 1)
+            declared_keys(types, ^type_rows_keys, ^type_rows)
+            tiers = threads_mod.compiler_threads_joined(classifying)
+        }
+    } else {
+        declared_keys(types, ^type_rows_keys, ^type_rows)
+        tiers = declaration_tiers(types, families, 0, types.len(), 1)
+    }
+    loop index in tiers.tier1 {
         names_mod.name_column_set_first(^type_rows_keys, ^type_rows, types[index].name, index)
     }
-    loop index in tier2 {
+    loop index in tiers.tier2 {
         names_mod.name_column_set_first(^type_rows_keys, ^type_rows, types[index].name, index)
     }
-    loop index in tier3 {
+    loop index in tiers.tier3 {
         names_mod.name_column_set_first(^type_rows_keys, ^type_rows, types[index].name, index)
     }
-    loop index in tier4 {
+    loop index in tiers.tier4 {
         names_mod.name_column_set_first(^type_rows_keys, ^type_rows, types[index].name, index)
     }
 }
@@ -476,29 +540,30 @@ priv program_owner_rows: fn(types: [foundation.TTypeDef]) -> DeclaredOwnerRows {
 // Borrow the completed type rows for both indexes, before any more
 // synthetic definitions can extend the mutable declaration table.
 priv declaration_indexes: fn(types: [foundation.TTypeDef], keys: ^names_mod.NameTable, rows: ^[Int], threads: threads_mod.CompilerThreads) -> DeclaredOwnerRows {
-    if threads_mod.compiler_threads_admit(threads, types.len(), types.len(), 512, 0, 0) <= 1 {
+    workers: threads_mod.compiler_threads_admit(threads, types.len(), types.len(), 256, 0, 0)
+    if workers <= 1 {
         declared_type_rows(types, ^keys, ^rows)
         return program_owner_rows(types)
     }
     ^owners: DeclaredOwnerRows{keys: names_mod.name_column_table(), rows: [U64:Int]{}}
     ir_declaration_group: #Task(.Group) {
         indexing: #Task program_owner_rows(types)
-        declared_type_rows(types, ^keys, ^rows)
+        declared_type_rows(types, ^keys, ^rows, workers - 1)
         owners = threads_mod.compiler_threads_joined(indexing)
     }
     owners
 }
 
-priv ImplKeys: struct { identity: String, first: Int, owner: String }
+priv ImplKeys: struct { identity: String, first: Int, owner: String, dispatch: String }
 
 // Resolve the expensive type spellings independently. The ordered fold
 // below still decides all first-wins bindings and trait collision salts.
-priv impl_keys: fn(table: foundation.Interner, keys: names_mod.NameTable, rows: [Int], types: [foundation.TTypeDef], defs: [foundation.TImplDef], start: Int, end: Int) -> [ImplKeys] {
+priv impl_keys: fn(table: foundation.Interner, keys: names_mod.NameTable, rows: [Int], types: [foundation.TTypeDef], defs: [foundation.TImplDef], symbols: types_mod.SymbolTable, start: Int, end: Int) -> [ImplKeys] {
     ^out: [ImplKeys]{}
     out.try_reserve(end - start) !! ()
     loop at in start..<end {
         if defs[at].trait_ref == None && defs[at].trait_name == None {
-            out.push(ImplKeys{identity: "", first: 0, owner: ""})
+            out.push(ImplKeys{identity: "", first: 0, owner: "", dispatch: ""})
             skip
         }
         identity: shared3.type_identity_in(table, keys, rows, types, defs[at].self_type)
@@ -509,21 +574,21 @@ priv impl_keys: fn(table: foundation.Interner, keys: names_mod.NameTable, rows: 
         if host {
             owner = shared3.render_type_key_in(table, keys, rows, types, defs[at].self_type)
         }
-        out.push(ImplKeys{identity: ^^identity, first: first, owner: ^^owner})
+        out.push(ImplKeys{identity: ^^identity, first: first, owner: ^^owner, dispatch: shared3.impl_dispatch_key(symbols, defs[at])})
     }
     out
 }
 
-priv impl_key_parts: fn(table: foundation.Interner, keys: names_mod.NameTable, rows: [Int], types: [foundation.TTypeDef], defs: [foundation.TImplDef], workers: Int, count: Int, out: ^[ImplKeys]) {
+priv impl_key_parts: fn(table: foundation.Interner, keys: names_mod.NameTable, rows: [Int], types: [foundation.TTypeDef], defs: [foundation.TImplDef], symbols: types_mod.SymbolTable, workers: Int, count: Int, out: ^[ImplKeys]) {
     if count <= 1 {
-        out.extend(impl_keys(table, keys, rows, types, defs, 0, defs.len() /% workers))
+        out.extend(impl_keys(table, keys, rows, types, defs, symbols, 0, defs.len() /% workers))
         return
     }
     start: (count - 1) * defs.len() /% workers
     end: count * defs.len() /% workers
     ir_impl_key_tasks: #Task(.Group) {
-        tail: #Task impl_keys(table, keys, rows, types, defs, start, end)
-        impl_key_parts(table, keys, rows, types, defs, workers, count - 1, ^out)
+        tail: #Task impl_keys(table, keys, rows, types, defs, symbols, start, end)
+        impl_key_parts(table, keys, rows, types, defs, symbols, workers, count - 1, ^out)
         out.extend(threads_mod.compiler_threads_joined(tail))
     }
 }
@@ -736,10 +801,14 @@ priv BindTables: struct {
     close_keys: names_mod.NameTable,
     closes: [Int],
     roles: [Int],
-    templates: BuiltTemplates{BuiltTemplates{}},
 }
 
-priv BindIndex: struct { rows: shared3.FunctionRows, parts: [BindDeclPart] }
+priv BindIndex: struct {
+    rows: shared3.FunctionRows,
+    parts: [BindDeclPart],
+    declared: [Int]{[Int]{}},
+    bound: [Int]{[Int]{}},
+}
 
 // A bucket only depends on the declaration runs, not the owner, trait,
 // intrinsic or body scans. Build its probe table as soon as those runs land.
@@ -749,28 +818,37 @@ priv build_bind_index: fn(owned: [foundation.FnBody], decls: types_mod.DeclTable
     BindIndex{rows: ^^rows, parts: ^^parts}
 }
 
+// Finish fresh columns on the probe task alongside type declarations.
+// Incremental binds retain their existing sparse reset path.
+priv fresh_bind_index: fn(functions: [foundation.FnBody], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, workers: Int) -> BindIndex {
+    ^index: build_bind_index(functions, decls, symbols, workers)
+    index.declared = [loop _ in 0..<decls.rows.len() { -1 }]
+    parts: foundation.compiler_take_rows<BindDeclPart>(^index.parts)
+    join_bind_columns(^^parts, functions.len(), ^index.rows.hashes, ^index.declared, ^index.bound)
+    index
+}
+
 // Keep the program read-only for the whole group. The tasks borrow the
 // original tables; only their results cross the mutable program boundary.
-priv collect_bind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], workers: Int, threads: threads_mod.CompilerThreads, skip_scan: [Bool]{[Bool]{}}, build_templates: Bool{false}) -> BindTables {
+priv collect_bind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], workers: Int, threads: threads_mod.CompilerThreads, skip_scan: [Bool]{[Bool]{}}) -> BindTables {
     ^tables: [BindTables]{}
-    // Body scanning and template indexing are independent of the owner index.
+    // Body scanning is independent of the owner index.
     ir_program_bind_tasks: #Task(.Group) {
-        t_intrinsics: #Task core_intrinsics(p.interner, owned)
         t_scan: #Task body_scan_collect(owned, p.interner, threads, skip_scan)
-        t_templates: #Task program_build_templates_if(owned, build_templates)
         ^render_impls: BindingRows{}
         ^close_methods_keys: names_mod.name_column_table()
         ^close_methods: names_mod.name_column()
         ^core_roles: [Int]{}
         traits: bind_owners(p, owned, workers, ^render_impls, ^close_methods_keys, ^close_methods, ^core_roles)
-        intrinsics: threads_mod.compiler_threads_joined(t_intrinsics)
+        // The method shards already collected role-bearing rows in
+        // source order. Only those rows can declare an inline intrinsic.
+        ^intrinsics: shared3.intrinsics2()
+        loop index in core_roles { core_intrinsic_add(^intrinsics, p.interner, owned[index]) }
         scanned: threads_mod.compiler_threads_joined(t_scan)
-        templates: threads_mod.compiler_threads_joined(t_templates)
         tables.push(BindTables{
             traits: ^^traits, intrinsics: ^^intrinsics,
             scanned: ^^scanned, render: ^^render_impls,
             close_keys: ^^close_methods_keys, closes: ^^close_methods, roles: ^^core_roles,
-            templates: ^^templates,
         })
     }
     threads_mod.compiler_threads_taken(^tables)
@@ -791,40 +869,59 @@ priv collect_rebind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], d
     }
 }
 
-priv program_set_decl_symbols: fn(p: ^shared3.Program, decls: types_mod.DeclTable) {
+priv fill_decl_symbols: fn(symbols: ^[foundation.SymbolID], decls: types_mod.DeclTable) {
     want: decls.rows.len()
-    if p.decl_symbols.len() < want {
-        p.decl_symbols.try_reserve(want - p.decl_symbols.len()) !! ()
-        loop p.decl_symbols.len() < want { p.decl_symbols.push(foundation.symbol_none()) }
+    if symbols.len() < want {
+        symbols.try_reserve(want - symbols.len()) !! ()
+        loop symbols.len() < want { symbols.push(foundation.symbol_none()) }
     }
     loop id in decls.ids {
         idx: id.row.index()
-        if idx >= 0 && idx < want { p.decl_symbols[idx] = decls.rows[id.row].symbol }
+        if idx >= 0 && idx < want { symbols[idx] = decls.rows[id.row].symbol }
     }
     loop id in decls.pending {
         idx: id.row.index()
-        if idx >= 0 && idx < want { p.decl_symbols[idx] = decls.rows[id.row].symbol }
+        if idx >= 0 && idx < want { symbols[idx] = decls.rows[id.row].symbol }
     }
 }
 
-priv apply_bind_tables: fn(p: ^shared3.Program, owned: [foundation.FnBody], decls: types_mod.DeclTable, index: ^^BindIndex, tables: ^^BindTables) -> BodyScanPart {
+priv program_set_decl_symbols: fn(p: ^shared3.Program, decls: types_mod.DeclTable) {
+    fill_decl_symbols(^p.decl_symbols, decls)
+}
+
+priv fresh_decl_symbols: fn(decls: types_mod.DeclTable) -> [foundation.SymbolID] {
+    ^symbols: [foundation.SymbolID]{}
+    fill_decl_symbols(^symbols, decls)
+    symbols
+}
+
+priv join_bind_columns: fn(decl_parts: ^^[BindDeclPart], count: Int, hashes: ^[Int], declared: ^[Int], bound: ^[Int]) {
+    bound.try_reserve(count) !! ()
+    hashes.try_reserve(count) !! ()
+    loop part in ^^decl_parts {
+        hashes.extend(^^part.hashes)
+        loop i in 0..<part.decl_indices.len() {
+            d: part.decl_indices[i]
+            if declared[d] < 0 {
+                declared[d] = part.fn_rows[i]
+                bound.push(d)
+            }
+        }
+    }
+}
+
+priv apply_bind_tables: fn(p: ^shared3.Program, owned: [foundation.FnBody], decls: types_mod.DeclTable, index: ^^BindIndex, tables: ^^BindTables, symbols_ready: Bool{false}) -> BodyScanPart {
     p.rows = ^^index.rows
     p.trait_methods = ^^tables.traits
     p.intrinsics = ^^tables.intrinsics
     ^render_impls: ^^tables.render
-    decl_parts: ^^index.parts
-    program_reset_decl_rows(^p, decls.rows.len())
-    program_set_decl_symbols(^p, decls)
-    p.rows.hashes.try_reserve(owned.len()) !! ()
-    loop part in ^^decl_parts {
-        p.rows.hashes.extend(^^part.hashes)
-        loop i in 0..<part.decl_indices.len() {
-            d: part.decl_indices[i]
-            if p.decl_rows[d] < 0 {
-                p.decl_rows[d] = part.fn_rows[i]
-                p.bound_decl_indices.push(d)
-            }
-        }
+    if symbols_ready {
+        p.decl_rows = ^^index.declared
+        p.bound_decl_indices = ^^index.bound
+    } else {
+        program_reset_decl_rows(^p, decls.rows.len())
+        program_set_decl_symbols(^p, decls)
+        join_bind_columns(^^index.parts, owned.len(), ^p.rows.hashes, ^p.decl_rows, ^p.bound_decl_indices)
     }
     program_reset_decl_foreign(^p)
     bind_operators(p, owned, ^render_impls)
@@ -832,10 +929,6 @@ priv apply_bind_tables: fn(p: ^shared3.Program, owned: [foundation.FnBody], decl
     p.close_methods_keys = ^^tables.close_keys
     p.close_methods = ^^tables.closes
     p.core_roles = ^^tables.roles
-    if tables.templates.built {
-        p.source_templates_keys = ^^tables.templates.keys
-        p.source_templates = ^^tables.templates.files
-    }
     ^^tables.scanned
 }
 
@@ -1030,16 +1123,18 @@ CORE_INTRINSICS: [CoreIntrinsicRow]{
 // function key, each of its operation's shape.
 core_intrinsics: fn(table: foundation.Interner, functions: [foundation.FnBody]) -> shared3.Intrinsics {
     ^intrinsics: shared3.intrinsics2()
-    loop function in functions {
-        if !shared3.core_inline_role(function.role) { skip }
-        loop row in CORE_INTRINSICS {
-            if row.role != function.role { skip }
-            if core_intrinsic_shaped(table, function, row.intrinsic) {
-                shared3.intrinsics_put(^intrinsics, function.key, shared3.RuntimeIntrinsic{kind: row.intrinsic.copy()})
-            }
+    loop function in functions { core_intrinsic_add(^intrinsics, table, function) }
+    intrinsics
+}
+
+priv core_intrinsic_add: fn(intrinsics: ^shared3.Intrinsics, table: foundation.Interner, function: foundation.FnBody) {
+    if !shared3.core_inline_role(function.role) { return }
+    loop row in CORE_INTRINSICS {
+        if row.role != function.role { skip }
+        if core_intrinsic_shaped(table, function, row.intrinsic) {
+            shared3.intrinsics_put(^intrinsics, function.key, shared3.RuntimeIntrinsic{kind: row.intrinsic.copy()})
         }
     }
-    intrinsics
 }
 
 // A bitcast reads its one scalar, and the square root its one Float and fma
@@ -1165,6 +1260,8 @@ bind_decl_range: fn(functions: [foundation.FnBody], decls: types_mod.DeclTable, 
     ^decl_indices: [Int]{}
     ^fn_rows: [Int]{}
     ^buckets: [loop _ in 0..<workers { [Int]{} }]
+    expected: (end - start + workers - 1) /% workers
+    loop bucket in 0..<workers { buckets[bucket].try_reserve(expected) !! () }
     ^hashes: [Int]{}
     hashes.try_reserve(end - start) !! ()
     decl_indices.try_reserve(end - start) !! ()
@@ -1272,12 +1369,12 @@ priv declared_owners_program: fn(p: ^shared3.Program, functions: ^[foundation.Fn
         if functions[index].kind == {
             .Method(convention, owner_type) -> {
                 owner: program_owner(^p, ^resolved, functions[index].module_identity, owner_type)
-                if foundation.type_is_none(owner) { skip }
+                if foundation.type_is_none(owner) || owner == owner_type { skip }
                 functions[index].kind = foundation.TFuncKind.Method{self_convention: convention.copy(), owner_type: owner}
             }
             .TraitMethod(is_unsafe, convention, owner_type, trait_name, codec) -> {
                 owner: program_owner(^p, ^resolved, functions[index].module_identity, owner_type)
-                if foundation.type_is_none(owner) { skip }
+                if foundation.type_is_none(owner) || owner == owner_type { skip }
                 functions[index].kind = foundation.TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: convention.copy(), owner_type: owner, trait_name: trait_name, serde_codec: codec.copy()}
             }
             .TopLevel -> {}
@@ -1326,13 +1423,13 @@ priv owner_row: fn(keys: names_mod.NameTable, rows: [U64:Int], module_identity: 
 }
 
 declared_owner_rows: fn(owners: names_mod.NameTable, types: [foundation.TTypeDef]) -> DeclaredOwnerRows {
-    ^declared_keys: names_mod.name_column_table()
+    ^declared_key_table: names_mod.name_column_table()
     ^declared: [U64:Int]{}
     loop (index, definition) in types {
         if names_mod.name_find(owners, definition.name) == None { skip }
-        declare_owner(^declared_keys, ^declared, definition, index)
+        declare_owner(^declared_key_table, ^declared, definition, index)
     }
-    DeclaredOwnerRows{keys: ^^declared_keys, rows: ^^declared}
+    DeclaredOwnerRows{keys: ^^declared_key_table, rows: ^^declared}
 }
 
 // Rekeys the owner of method `function` to its declared type's key, when
@@ -1365,13 +1462,13 @@ declared_owner_name: fn(table: foundation.Interner, kind: foundation.TFuncKind) 
 
 // `owner` named by the key of its declaration in `module_identity`, or None
 // when that module declares no type of its name.
-declared_owner: fn(table: ^foundation.Interner, declared_keys: names_mod.NameTable, declared: [U64:Int], types: [foundation.TTypeDef], module_identity: names_mod.ModuleID, owner: foundation.TypeID) -> foundation.TypeID {
+declared_owner: fn(table: ^foundation.Interner, declared_key_table: names_mod.NameTable, declared: [U64:Int], types: [foundation.TTypeDef], module_identity: names_mod.ModuleID, owner: foundation.TypeID) -> foundation.TypeID {
     kind: foundation.type_kind(table, owner)
     row: if {
-        kind == foundation.TypeKind.Never -> owner_row(declared_keys, declared, module_identity, "Never")
+        kind == foundation.TypeKind.Never -> owner_row(declared_key_table, declared, module_identity, "Never")
         kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Apply -> {
             head: names_mod.name_index(foundation.type_a_name(table, owner))
-            owner_row(declared_keys, declared, module_identity, table.names.texts[head])
+            owner_row(declared_key_table, declared, module_identity, table.names.texts[head])
         }
         else -> None
     } ?? return foundation.type_none()
@@ -1827,12 +1924,34 @@ program_for_packages: fn(functions: ^^[foundation.FnBody], decls: types_mod.Decl
     p
 }
 
-// Only the replay inputs are borrowed by the queue lane. The tally
-// workers keep the site runs and can start as soon as the edges split.
-priv pool_and_wave: fn(p: shared3.Program, pins: ^^[shared3.PoolMark], scan: shared3.LineageScan, workers: Int, stand_in: [Bool], traits: [[Int]], roots: [Int], runs: [shared3.WaveEdges], reach: ^shared3.WaveReach, trace_sink: trace_mod.CompilerTraceSink?) -> shared3.PoolFacts {
+// Replay ordinary checked edges before retained facts, preserving the
+// original first-demand order. Direct-only roots need no AST replay even
+// in a mixed program. Ordinary callees reached later still use their runs.
+priv program_wave: fn(p: shared3.Program, stand_in: [Bool], roots: [Int], runs: [shared3.WaveEdges]) -> shared3.WaveReach {
+    if p.core_kept.len() == 0 { return shared3.wave_replay(stand_in, p.trait_methods.rows, roots, runs) }
+    loop root in roots {
+        if root >= 0 && root < stand_in.len() && !stand_in[root] && !shared3.is_kept_direct(p, root) {
+            ^replayed: shared3.wave_replay(stand_in, p.trait_methods.rows, roots, runs)
+            shared3.wave_reach_kept_expand(^replayed, p, stand_in, runs)
+            return replayed
+        }
+    }
+    ^reach: shared3.WaveReach{slots: [loop _ in 0..<stand_in.len() { -1 }], count: 0}
+    loop root in roots {
+        if root >= 0 && root < reach.slots.len() && reach.slots[root] < 0 && !stand_in[root] {
+            reach.slots[root] = reach.count
+            reach.count += 1
+        }
+    }
+    shared3.wave_reach_kept_expand(^reach, p, stand_in, runs)
+    reach
+}
+
+// Replay both kinds of edges while the tally workers process sites.
+priv pool_and_wave: fn(p: shared3.Program, pins: ^^[shared3.PoolMark], scan: shared3.LineageScan, workers: Int, stand_in: [Bool], roots: [Int], runs: [shared3.WaveEdges], reach: ^shared3.WaveReach, trace_sink: trace_mod.CompilerTraceSink?) -> shared3.PoolFacts {
     ^facts: shared3.lineage_facts_none()
     ir_entry_tasks: #Task(.Group) {
-        planning: #Task shared3.wave_replay(stand_in, traits, roots, runs)
+        planning: #Task program_wave(p, stand_in, roots, runs)
         if trace_sink == .Val(sink) { sink.begin("ir.build.pool_plan.facts", "", -1, -1) }
         facts = shared3.lineage_facts(p, ^^pins, scan, workers)
         if trace_sink == .Val(sink) { sink.end("ir.build.pool_plan.facts", facts.facts.len()) }
@@ -1846,6 +1965,70 @@ priv pool_and_wave: fn(p: shared3.Program, pins: ^^[shared3.PoolMark], scan: sha
 program_from: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.Checks, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?, trace_open: Bool{false}) -> shared3.Result2 {
     ^no_kept: [shared3_mod.CoreKept]{}
     program_from_kept(program, entry_key, checks, threads, trace_sink, ^no_kept, trace_open: trace_open)
+}
+
+// Probe the immutable export index on contiguous function ranges. Only
+// the caller installs columns, in row order, after all probes have joined.
+priv CoreBindings: struct {
+    symbols: [String]{[String]{}},
+    signatures: [String]{[String]{}},
+}
+
+priv core_binding_range: fn(functions: [foundation.FnBody], idx: shared3.CoreExportsIndex, start: Int, end: Int) -> CoreBindings {
+    ^out: CoreBindings{}
+    out.symbols.try_reserve(end - start) !! ()
+    out.signatures.try_reserve(end - start) !! ()
+    loop row in start..<end {
+        key: functions[row].key
+        hit: shared3.core_exports_index_find(idx, key)
+        if hit >= 0 && !shared3.core_exports_is_data(idx.raw, idx.sig_start[hit], idx.sig_end[hit]) {
+            sym: String.from_bytes(idx.raw[idx.sym_start[hit]..<idx.sym_end[hit]]) !! ""
+            if sym != "" && sym == shared3.core_symbol(key) {
+                sig: String.from_bytes(idx.raw[idx.sig_start[hit]..<idx.sig_end[hit]]) !! ""
+                if sig != "" {
+                    out.symbols.push(^^sym)
+                    out.signatures.push(^^sig)
+                    skip
+                }
+            }
+        }
+        out.symbols.push("")
+        out.signatures.push("")
+    }
+    out
+}
+
+priv core_binding_parts: fn(functions: [foundation.FnBody], idx: shared3.CoreExportsIndex, workers: Int, count: Int, out: ^CoreBindings) {
+    start: (functions.len() * (count - 1)) /% workers
+    end: (functions.len() * count) /% workers
+    ^part: CoreBindings{}
+    if count == 1 {
+        part = core_binding_range(functions, idx, start, end)
+    } else {
+        ir_core_binding_group: #Task(.Group) {
+            last: #Task core_binding_range(functions, idx, start, end)
+            core_binding_parts(functions, idx, workers, count - 1, ^out)
+            part = threads_mod.compiler_threads_joined(last)
+        }
+    }
+    out.symbols.extend(^^part.symbols)
+    out.signatures.extend(^^part.signatures)
+}
+
+priv program_core_index: fn(p: ^shared3.Program, threads: threads_mod.CompilerThreads) {
+    n: p.functions.len()
+    workers: threads_mod.compiler_threads_admit(threads, n, n, 1024, 0, 0)
+    if workers > 1 && p.checks.core == .Val(image) && image.index == .Val(index) {
+        ^out: CoreBindings{}
+        out.symbols.try_reserve(n) !! ()
+        out.signatures.try_reserve(n) !! ()
+        guard: index.guard_read()
+        core_binding_parts(p.functions, guard.value, workers, workers, ^out)
+        p.core_bound_symbol = ^^out.symbols
+        p.core_bound_sig = ^^out.signatures
+        return
+    }
+    shared3.core_image_index(^p)
 }
 
 priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.Checks, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?, core_kept_out: ^[shared3_mod.CoreKept], trace_open: Bool{false}) -> shared3.Result2 {
@@ -1866,7 +2049,7 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
     p.user_values = true
     if !shared3.core_image_fits(p) { p.checks.core = None }
     apply_extra_held_symbols(^p)
-    shared3.core_image_index(^p)
+    program_core_index(^p, threads)
     if trace_sink == .Val(sink) { sink.end("ir.build.core_index", p.core_bound_symbol.len()) }
     // The export rows a native library checks, checked the same way.
     exported: shared3.export_rows2(p, p.checks.hooks)
@@ -1905,15 +2088,7 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
             }
             if ways > 1 {
                 stand_in: [loop row_i in 0..<p.functions.len() { p.functions[row_i].stand_in && !shared3.is_kept_direct(p, row_i) }]
-                ^reach: shared3.WaveReach{slots: [loop _ in 0..<stand_in.len() { -1 }], count: 0}
-                loop root in roots {
-                    if root >= 0 && root < reach.slots.len() && reach.slots[root] < 0 && !stand_in[root] {
-                        reach.slots[root] = reach.count
-                        reach.count += 1
-                    }
-                }
-                shared3.wave_reach_kept_expand(^reach, p, stand_in, [shared3.WaveEdges]{})
-                p.wave = ^^reach
+                p.wave = program_wave(p, stand_in, roots, [shared3.WaveEdges]{})
             }
             p.pools = shared3.lineage_facts_none()
             p.pools.known = true
@@ -1935,18 +2110,13 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
                 runs: shared3.wave_edges_take(^scan)
                 stand_in: [loop row_i in 0..<p.functions.len() { p.functions[row_i].stand_in && !shared3.is_kept_direct(p, row_i) }]
                 if needed {
-                    // Neither task captures the mutable program.
+                    // Both tasks borrow the program read-only.
                     ^reach: shared3.WaveReach{}
                     tally_threads: threads_mod.compiler_threads_capped(threads, threads_mod.compiler_threads_limit(threads) - 1)
-                    p.pools = pool_and_wave(p, ^^pins, scan, threads_mod.compiler_threads_limit(tally_threads), stand_in, p.trait_methods.rows, roots, runs, ^reach, trace_sink)
+                    p.pools = pool_and_wave(p, ^^pins, scan, threads_mod.compiler_threads_limit(tally_threads), stand_in, roots, runs, ^reach, trace_sink)
                     p.wave = ^^reach
                 } else {
-                    p.wave = shared3.wave_replay(stand_in, p.trait_methods.rows, roots, runs)
-                }
-                if p.core_kept.len() > 0 {
-                    ^reach: replace(^p.wave, shared3.WaveReach{slots: [Int]{}, count: 0})
-                    shared3.wave_reach_kept_expand(^reach, p, stand_in, runs)
-                    p.wave = ^^reach
+                    p.wave = program_wave(p, stand_in, roots, runs)
                 }
             } else if needed { p.pools = shared3.lineage_facts(p, ^^pins, scan) }
             if !needed {
@@ -1970,17 +2140,23 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
         }
     }
     if trace_sink == .Val(sink) { sink.end("ir.build.program", p.functions.len()) }
+    // The wave may release the checked program before returning.
+    peak: Shared.new(shared3.FunctionPeak{})
+    if trace_sink == .Val(_) { p.build_peak = Val(peak.copy()) }
     ^waves: checked_waves(^^p, roots, threads, trace_sink)
+    if trace_sink == .Val(sink) { shared3.report_function_peak(peak, sink, "ir.build.parts") }
     if waves.program.core_kept.len() > 0 {
         core_kept_out = foundation.compiler_take_rows<shared3_mod.CoreKept>(^waves.program.core_kept)
     }
     ^built: ^^waves.result
     loop key in kept_keys {
         at: shared3.keyed_function(built.program, key) ?? skip
+        built.program.functions[at].address_taken = true
         built.program.kept.push(at)
     }
     loop hook in ^^waves.program.checks.hooks {
         at: shared3.keyed_function(built.program, hook.key) ?? skip
+        built.program.functions[at].address_taken = true
         built.program.hooks.push(shared3.LibraryExport{function: at, symbol: hook.symbol.copy(), init_priority: -1, fini_priority: -1, guards: [Int]{}})
     }
     if waves.program.checks.debug_views {
@@ -2002,9 +2178,37 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
 program2: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impls: ^^[foundation.TImplDef], sources: ^^shared3.SourceTexts, constants: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], entry_key: String, checks: shared3.Checks, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?) -> shared3.Result2 {
     if trace_sink == .Val(sink) { sink.begin("ir.build.program", "", -1, -1) }
     if trace_sink == .Val(sink) { sink.begin("ir.build.tables", "", -1, -1) }
-    p: program_for_packages(functions, decls, symbols, interner, type_defs, impls, sources, constants, foreign, threads)
+    p: program_for_packages(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, threads)
     if trace_sink == .Val(sink) { sink.end("ir.build.tables", p.functions.len()) }
     program_from(p, entry_key, checks, threads, trace_sink, trace_open: true)
+}
+
+// Each range borrows the checked rows. Duplicate file IDs across a cut
+// are harmless. A template anywhere requires indexing every source.
+priv retained_source_ids: fn(functions: [foundation.FnBody], sources: shared3.SourceTexts, start: Int, end: Int, workers: Int) -> [Int] {
+    ^ids: [Int]{}
+    if workers > 1 && end - start > 4096 {
+        first: workers /% 2
+        mid: start + (end - start) * first /% workers
+        source_id_group: #Task(.Group) {
+            head: #Task retained_source_ids(functions, sources, start, mid, first)
+            tail: retained_source_ids(functions, sources, mid, end, workers - first)
+            ids = threads_mod.compiler_threads_joined(head)
+            ids.extend(^^tail)
+        }
+        return ids
+    }
+    ^last_file: -1
+    loop at in start..<end {
+        if functions[at].stand_in { skip }
+        if functions[at].tree.templates.len() > 0 { return [Int]{-1} }
+        if last_file >= 0 && functions[at].source_file == functions[last_file].source_file { skip }
+        last_file = at
+        if names_mod.name_find(sources.keys, functions[at].source_file) == .Val(sid) {
+            ids.push(names_mod.name_index(sid))
+        }
+    }
+    ids
 }
 
 program2_kept: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impls: ^^[foundation.TImplDef], sources: ^^shared3.SourceTexts, constants: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], entry_key: String, checks: shared3.Checks, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?, core_kept: ^[shared3_mod.CoreKept]) -> shared3.Result2 {
@@ -2013,28 +2217,19 @@ program2_kept: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, 
     ^skip_source: [Bool]{}
     if core_kept.len() > 0 && sources.texts.len() > 1 {
         skip_source = [loop _ in 0..<sources.texts.len() { true }]
-        ^any_template: false
-        ^last_file: ""
-        loop function in functions {
-            if function.stand_in { skip }
-            if function.tree.templates.len() > 0 {
-                any_template = true
+        workers: threads_mod.compiler_threads_admit(threads, functions.len(), functions.len(), 4096, 0, 0)
+        loop idx in retained_source_ids(functions, sources, 0, functions.len(), workers) {
+            if idx < 0 {
+                skip_source.clear()
                 break
             }
-            if function.source_file == last_file { skip }
-            last_file = function.source_file.copy()
-            if names_mod.name_find(sources.keys, function.source_file) == .Val(sid) {
-                idx: names_mod.name_index(sid)
-                if idx > 0 && idx < skip_source.len() { skip_source[idx] = false }
-            }
+            if idx > 0 && idx < skip_source.len() { skip_source[idx] = false }
         }
-        if any_template {
-            skip_source.clear()
-        } else {
-            last_file = ""
-            loop fg in foreign {
-                if fg.source_file == last_file { skip }
-                last_file = fg.source_file.copy()
+        if skip_source.len() > 0 {
+            ^last_file: -1
+            loop (at, fg) in foreign {
+                if last_file >= 0 && fg.source_file == foreign[last_file].source_file { skip }
+                last_file = at
                 if names_mod.name_find(sources.keys, fg.source_file) == .Val(sid) {
                     idx: names_mod.name_index(sid)
                     if idx > 0 && idx < skip_source.len() { skip_source[idx] = false }
@@ -2042,7 +2237,7 @@ program2_kept: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, 
             }
         }
     }
-    ^p: program_for_packages(functions, decls, symbols, interner, type_defs, impls, sources, constants, foreign, threads, skip_source)
+    ^p: program_for_packages(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, threads, skip_source)
     if core_kept.len() > 0 {
         p.core_kept = foundation.compiler_take_rows<shared3_mod.CoreKept>(^core_kept)
     }
@@ -3534,7 +3729,7 @@ entry_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, call
         .Result(_, err_ty) -> {
             // A kept `T Never!` carrier never holds an Err.
             if !shared3.never_type(m, p, err_ty) {
-                verdict: shared3.load_word(p, ^m, ^b, result, 0)
+                verdict: shared3.result_tag(p, ^m, ^b, result)
                 zero: shared3.word_const(^m, ^b, 0)
                 failed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, verdict, zero)
                 shared3.open_if(^b.f, failed, b.line)
@@ -3542,11 +3737,11 @@ entry_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, call
                 if shared3.default_err(m, p, err_ty) {
                     // Hand off only the payload. The runtime drops it before
                     // publishing the exit; no intact Result remains to drop.
-                    error: shared3.box_take(^m, p, ^b, result, 8, err_row)
+                    error: shared3.box_take(^m, p, ^b, result, shared3.result_offset(m, b, result), err_row)
                     _: shared3.runtime3(^m, ^b, "jet_rt_entry_error_exit_err", [Int]{error}, -1)
                 } else {
                     guard: shared3.guard_operand(^m, p, ^b, result, span)
-                    error: shared3.load_at2(m, ^b, result, 8, err_row)
+                    error: shared3.load_at2(m, ^b, result, shared3.result_offset(m, b, result), err_row)
                     text: shared3.render2(^m, p, ^b, err_ty, error, shared3.Render.Debug, span)
                     shared3.unguard_lent_handle_base(^b, guard)
                     shared3.release3(m, ^b, result)
@@ -3703,6 +3898,13 @@ priv builder_reserve_body: fn(f: ^shared3.Function, nodes: Int) {
     f.b.try_reserve(code) !! ()
     f.c.try_reserve(code) !! ()
     f.code_line.try_reserve(code) !! ()
+    builder_reserve_slots(^f, slots)
+}
+
+priv builder_reserve_slots: fn(f: ^shared3.Function, slots: Int) {
+    f.slot_fixed.try_reserve(slots) !! ()
+    f.slot_site.try_reserve(slots) !! ()
+    f.slot_formal.try_reserve(slots) !! ()
     f.slot_type.try_reserve(slots) !! ()
     f.slot_kind.try_reserve(slots) !! ()
     f.slot_name.try_reserve(slots) !! ()
@@ -4010,7 +4212,7 @@ payload_take: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, sl
         return -1
     }
     carrier_row: b.f.slot_type[carrier]
-    if !shared3.box_row2(m, carrier_row) { return -1 }
+    if !m.types[carrier_row].result_inline && !shared3.box_row2(m, carrier_row) { return -1 }
     if shared3.type_view2(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, carrier_row))) == {
         .Option(_) | .Result(_, _) -> {}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return -1
@@ -4018,6 +4220,9 @@ payload_take: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, sl
     shared3.close_disarm(^b, slot)
     shared3.close_disarm(^b, carrier)
     shared3.disown(^b, carrier)
+    if m.types[carrier_row].result_inline {
+        return shared3.box_take(^m, p, ^b, carrier, shared3.result_row_offset(m, carrier_row), b.f.slot_type[slot])
+    }
     carrier_bytes: shared3.box_bytes2(^m, p, carrier_row)
     shared3.box_hand_over(^m, p, ^b, carrier, slot, b.f.slot_type[slot], carrier_bytes)
 }
@@ -5107,6 +5312,21 @@ option_inline_wrap: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     assert(!pkg_cell_owned("shared-site:storage:other.mod.counter", owned))
 }
 
+#Test("Boxed Result construction and projection agree with both target variant offsets") {
+    plan: sum_layout.jet_target_layout_result()
+    assert(plan.storage == .Boxed)
+    assert_eq(plan.payload_offsets[0], shared3.result_payload_offset())
+    assert_eq(plan.payload_offsets[1], shared3.result_payload_offset())
+}
+
+#Test("The compatibility word ABI keeps its single absent sentinel") {
+    assert(sum_layout.jet_target_layout_option(.Boolean).sentinel == Val(shared3.OPTION_INT_NONE))
+    assert(sum_layout.jet_target_layout_option(.Character).sentinel == Val(shared3.OPTION_INT_NONE))
+    assert(sum_layout.jet_target_layout_option(.Index, 3).sentinel == Val(shared3.OPTION_INT_NONE))
+    assert(sum_layout.jet_target_layout_option(.NonNull).sentinel == Val(0))
+    assert(sum_layout.jet_target_layout_option(.Boolean, 0, 2).storage == .Boxed)
+}
+
 shared3: module {
 Failure: struct {
     key: String,
@@ -5223,6 +5443,8 @@ Binding: struct {
     name: String,
     slot: Int,
     indirect: Int{-1},
+    // A write-window payload may be wider than its stored Option.
+    packed_option: Int{-1},
     owned: Bool{false},
     // An immutable inline Int still participates in move analysis, but
     // neither a normal exit nor a stop has a heap word to release.
@@ -5252,6 +5474,8 @@ Binding: struct {
 // ir_map_place_address) moves the cell's value back into the map.
 WriteBack: struct {
     cell: Int,
+    packed_option: Int{-1},
+    packed_address: Int{-1},
     slot: Int,
     ends: Bool{false},
     held: Int{-1},
@@ -5788,6 +6012,7 @@ deep_checks_on: fn(p: Program, function: foundation.FnBody) -> Bool {
 // (queue, instances, substitution) lives in IRModule. A generic function is
 // built once per distinct list of concrete type arguments (monomorphized).
 Program: struct {
+    build_peak: Shared<FunctionPeak>?{None},
     functions: [foundation.FnBody],
     // The body a glue builder reads (ir_builder_body): glue is built from no
     // checked function, so its one body is empty (ir_glue_body).
@@ -5986,6 +6211,7 @@ Program: struct {
     // populated once before wave reachability when `core_kept.len() > 0`.
     kept_part: [Int]{[Int]{}},
     kept_body: [Int]{[Int]{}},
+    kept_checked: [Int]{[Int]{}},
 }
 
 // An associated type a trait implementation chooses (`Item: Int`): its
@@ -6153,7 +6379,7 @@ program_new: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, sy
     }
     limit: threads_mod.compiler_threads_limit(threads)
     if total < SOURCE_INDEX_MIN_BYTES || limit == 1 {
-        index: source_index2(owned_sources, skip_id: skip_source)
+        index: source_index_owned(^^owned_sources, 1, skip_source)
         ^p: program_tables(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, impl_defs, ^^constant_defs, threads)
         program_take_sources(^p, ^^index)
         return p
@@ -6161,7 +6387,7 @@ program_new: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, sy
     ir_program_sources: #Task(.Group) {
         source_threads: threads_mod.compiler_threads_capped(threads, limit /% 3)
         workers: threads_mod.compiler_threads_admit(source_threads, active_files, total, SOURCE_INDEX_MIN_BYTES, 0, 0)
-        indexing: #Task ^^owned_sources { source_index2(owned_sources, workers, skip_source) }
+        indexing: #Task ^^owned_sources { source_index_owned(^^owned_sources, workers, skip_source) }
         ^p: program_tables(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, impl_defs, ^^constant_defs, threads_mod.compiler_threads_capped(threads, limit - workers))
         index: threads_mod.compiler_threads_joined(indexing)
         program_take_sources(^p, ^^index)
@@ -6210,6 +6436,9 @@ function_symbol_row: fn(p: Program, tree: foundation.Tree, id: foundation.Symbol
 }
 
 function_first: fn(p: Program, row: Int) -> Int? {
+    // kept_index_fill records only the first row returned by function_row2.
+    // Reuse that answer during mixed-program lineage analysis.
+    if is_kept_direct(p, row) { return Val(row) }
     if row >= p.rows.hashes.len() { return function_row2(p, p.functions[row].key) }
     function_hashed(p, p.functions[row].key, p.rows.hashes[row])
 }
@@ -6259,15 +6488,16 @@ program_declared_in: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundati
     workers: threads_mod.compiler_threads_admit(threads, impl_defs.len(), impl_defs.len(), 128, 0, 0)
     ^resolved: [ImplKeys]{}
     resolved.try_reserve(impl_defs.len()) !! ()
-    impl_key_parts(table, type_rows_keys, type_rows, types, impl_defs, workers, workers, ^resolved)
+    impl_key_parts(table, type_rows_keys, type_rows, types, impl_defs, symbols, workers, workers, ^resolved)
     // A constant by its key, then by the symbol key a ConstRef names
     // (TConstantDef.symbol_key); the first definition of a key holds it.
     // Each trait constant of an implementation is one more constant, keyed
     // by ir_trait_constant_key alone.
     ^defs: ^^constant_defs
     loop (index, implementation) in impl_defs {
-        trait_name: impl_dispatch_key(symbols, implementation)
-        if trait_name == "" || implementation.constants.len() == 0 { skip }
+        if implementation.constants.len() == 0 { skip }
+        trait_name: resolved[index].dispatch
+        if trait_name == "" { skip }
         if implementation.target_os == .Val(os) {
             if os != .Linux { skip }
         }
@@ -6295,11 +6525,13 @@ program_declared_in: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundati
     ^impl_methods: [ImplMethod]{}
     ^implementers: [{identity: String, first: Int}]{}
     ^empty_impls: [EmptyImpl]{}
+    implementers.try_reserve(impl_defs.len()) !! ()
+    impl_methods.try_reserve(impl_defs.len()) !! ()
     ^impl_associated_keys: names_mod.name_column_table()
     ^impl_associated: names_mod.name_column()
     ^impl_associated_rows: [[ImplAssociated]]{}
     loop (index, implementation) in impl_defs {
-        trait_name: impl_dispatch_key(symbols, implementation)
+        trait_name: replace(^resolved[index].dispatch, "")
         if trait_name == "" { skip }
         identity: replace(^resolved[index].identity, "")
         first: resolved[index].first
@@ -6307,7 +6539,7 @@ program_declared_in: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundati
         if implementation.target_os == .Val(os) {
             if os != .Linux { skip }
         }
-        trait_short: trait_name.copy()
+        trait_short: ^^trait_name
         owner_key: replace(^resolved[index].owner, "")
         if implementation.associated_types.len() > 0 {
             ^associated_row: names_mod.name_column_value(impl_associated_keys, impl_associated, owner_key) ?? -1
@@ -6332,7 +6564,7 @@ program_declared_in: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundati
             }
         }
         if implementation.methods.len() == 0 {
-            empty_impls.push(EmptyImpl{trait_short: trait_name.copy(), owner: implementation.self_type.copy()})
+            empty_impls.push(EmptyImpl{trait_short: trait_short.copy(), owner: implementation.self_type.copy()})
         }
         method: if trait_short == {
             "Display" -> "display"
@@ -6540,7 +6772,12 @@ function_row_id: fn(m: ^Module, p: Program, row: Int, type_args: [foundation.Typ
     // image reach it. A direct-core retained walk body has `stand_in == true`
     // and is lowered as a 0-op signature shell (`is_kept_direct`).
     if p.functions[row].stand_in && !is_kept_direct(p, row) { return None }
-    if type_args.len() == 0 || (p.functions[row].generic_params.len() == 0 && owner_binders(p, p.functions[row]).len() == 0) {
+    // Arity needs no parameter spellings. Resolve the owner at most once,
+    // and skip binder collection entirely for top-level functions.
+    arity: if type_args.len() == 0 { 0 } else if p.functions[row].kind == .TopLevel {
+        p.functions[row].generic_params.len()
+    } else { p.functions[row].generic_params.len() + owner_binders(p, p.functions[row]).len() }
+    if arity == 0 {
         slot: if p.wave.slots.len() > 0 { p.wave.slots[row] } else { row }
         if slot >= 0 {
             if m.ids[slot] >= 0 { return Val(m.ids[slot]) }
@@ -6549,13 +6786,14 @@ function_row_id: fn(m: ^Module, p: Program, row: Int, type_args: [foundation.Typ
         }
         id: m.functions.len()
         ^made: function_new(^m, p.functions[row].name, p.functions[row].key, symbol_name(p.functions[row]), p.functions[row].source_file, p.functions[row].line)
+        if p.functions[row].kind == .TraitMethod(_, _, _, _, _) { made.address_taken = true }
         made.inline_always = p.functions[row].is_inline_always
         made.cold = p.functions[row].is_cold
         made.toolchain_entry = p.functions[row].toolchain_entry
         made.frame_bound = p.functions[row].frame_bound
         made.max_depth = p.functions[row].max_depth
+        function_bind_name(^m, made.key, id)
         m.functions.push(made)
-        function_bind(^m, p.functions[row].key, id)
         if slot >= 0 {
             m.ids[slot] = id
         } else { names_mod.name_column_set(^m.instances_keys, ^m.instances, p.functions[row].key, id) }
@@ -6563,7 +6801,7 @@ function_row_id: fn(m: ^Module, p: Program, row: Int, type_args: [foundation.Typ
         return Val(id)
     }
     // An instance binds every one of its type parameters.
-    if type_args.len() != generic_names(p, p.functions[row]).len() { return None }
+    if type_args.len() != arity { return None }
     // A range argument keeps its range (type_instance_identity): the
     // instance's body can read it, as a decode does.
     spelled: [loop arg in type_args { types_mod.type_instance_identity(tid_syntax(m, p, arg)) }]
@@ -6573,12 +6811,13 @@ function_row_id: fn(m: ^Module, p: Program, row: Int, type_args: [foundation.Typ
     }
     id: m.functions.len()
     ^made: hashed_function(^m, p.functions[row].name, instance, "{symbol_name(p.functions[row])}__", p.functions[row].source_file, p.functions[row].line)
+    if p.functions[row].kind == .TraitMethod(_, _, _, _, _) { made.address_taken = true }
     made.inline_always = p.functions[row].is_inline_always
     made.cold = p.functions[row].is_cold
     made.toolchain_entry = p.functions[row].toolchain_entry
     made.max_depth = p.functions[row].max_depth
+    function_bind_name(^m, made.key, id)
     m.functions.push(made)
-    function_bind(^m, instance, id)
     names_mod.name_column_set(^m.instances_keys, ^m.instances, instance, id)
     m.queue.push(Queued{row: row, id: id, args: type_args.copy()})
     Val(id)
@@ -6878,13 +7117,26 @@ ClosureOrdinal: struct {
     count: Int,
 }
 
+// Wave-only dependencies, in first-use order within each local function.
+// These rows never represent machine slots or participate in the ABI.
+RetainedTypes: struct {
+    start: [Int]{[Int]{}},
+    end: [Int]{[Int]{}},
+    rows: [Int]{[Int]{}},
+}
+
 // One set of temporary columns per serial queue or wave worker. Only empty
 // buffers cross a job boundary, never bindings, cleanup state or finished IR.
 // Keep sparse slot maps local: exchanging them would clear a large
 // predecessor's hash tables even for tiny successors.
 Scratch: struct {
+    compact_types: Bool{false},
+    anchors: RetainedTypes{RetainedTypes{}},
+    peak_ns: Int{0},
+    stops_bound: Bool{false},
     copy_cursor: Int{1},
     type_cursor: Int{0},
+    copy_imports: [String]{[String]{}},
     open: [Int]{[Int]{}},
     bindings: [Binding]{[Binding]{}},
     scopes: [Int]{[Int]{}},
@@ -6912,21 +7164,41 @@ Scratch: struct {
     wide_nodes: [foundation.NodeKind]{[foundation.NodeKind]{}},
     wide_stmts: [foundation.StmtKind]{[foundation.StmtKind]{}},
     expr_types: [foundation.TExprType]{[foundation.TExprType]{}},
+    retained_builder: [Builder]{[Builder]{}},
     kept_part: Int{-1},
-    kept_base_row: [Int]{[Int]{}},
-    kept_part_row: [Int:Int]{[Int:Int]{}},
+    kept_local_types: [Int]{[Int]{}},
+    kept_empty_fields_part: [Int]{[Int]{}},
+    kept_type_rows: [Int]{[Int]{}},
     kept_flags: [U8]{[U8]{}},
-    kept_part_flags: [Int:U8]{[Int:U8]{}},
-    kept_base_stamp: [Int]{[Int]{}},
-    kept_part_stamp: [Int:Int]{[Int:Int]{}},
+    kept_type_stamp: [Int]{[Int]{}},
     kept_stamp: Int{0},
+    kept_anchor_stamp: [Int]{[Int]{}},
+    kept_demand_stamp: [Int]{[Int]{}},
+    kept_snapshot_stamp: [Int]{[Int]{}},
+    kept_demands: [Int]{[Int]{}},
+    kept_calls: [Int]{[Int]{}},
+    kept_call_rows: [Int]{[Int]{}},
+    // Wave shells need reachability, but have no call operands to relocate.
+    // Ordinary queue builds still require concrete local function IDs.
+    wave_shells: Bool{false},
+    wave_targets: [Int]{[Int]{}},
+    kept_calls_bound: [Bool]{[Bool]{}},
+    kept_methods_bound: [Bool]{[Bool]{}},
+    kept_method_rows: [Int]{[Int]{}},
+    kept_owner_counts: [Int]{[Int]{}},
+    kept_nodes: [Int]{[Int]{}},
+    kept_fns: [Int]{[Int]{}},
+    kept_tasks: [Int]{[Int]{}},
     kept_helpers: [Int]{[Int]{}},
-    kept_helper_seen: [Int:Bool]{[Int:Bool]{}},
+    kept_helper_seen: [Bool]{[Bool]{}},
     kept_ch_rows: [String:Int]{[String:Int]{}},
+    kept_map_roles: [Int:Int]{[Int:Int]{}},
 }
 
 scratch_note_helper: fn(scratch: ^Scratch, id: Int) {
-    if id >= 0 && !scratch.kept_helper_seen.has_key(id) {
+    if id < 0 { return }
+    loop scratch.kept_helper_seen.len() <= id { scratch.kept_helper_seen.push(false) }
+    if !scratch.kept_helper_seen[id] {
         scratch.kept_helper_seen[id] = true
         scratch.kept_helpers.push(id)
     }
@@ -6944,9 +7216,99 @@ queue2: fn(m: ^Module, p: Program, failures: ^[Failure], from: Int) -> Int {
     cursor
 }
 
+// Workers publish only local records. Keep the key with its duration since
+// module-local function IDs do not survive the merge.
+FunctionPeak: struct {
+    ns: Int{0},
+    key: String{""},
+}
+
+record_function_peak: fn(peak: Shared<FunctionPeak>, ns: Int, m: Module, row: Int) {
+    ^edit: peak.guard_edit()
+    if ns > edit.value.ns {
+        edit.value.ns = ns
+        edit.value.key = name2(m, m.functions[row].key)
+    }
+}
+
+report_function_peak: fn(peak: Shared<FunctionPeak>, sink: trace_mod.CompilerTraceSink, phase: String) {
+    read: peak.guard_read()
+    ms: read.value.ns /% 1000000
+    sink.progress("counters.{phase}.max_fn_ms", ms, -1)
+    if read.value.ns > 0 { sink.progress("counters.{phase}.max_fn.{read.value.key}", ms, -1) }
+}
+
 // Builds the body of one queued function (a checked function or instance,
 // or a lambda job) into its row.
 queued2: fn(m: ^Module, p: Program, failures: ^[Failure], queued: ^^Queued, scratch: ^Scratch) {
+    if p.build_peak == .Val(peak) {
+        id: queued.id
+        started: ir_build_clock.instant()
+        queued_body(^m, p, ^failures, ^^queued, ^scratch)
+        ns: started.elapsed().ns
+        if ns > scratch.peak_ns {
+            scratch.peak_ns = ns
+            record_function_peak(peak, ns, m, id)
+        }
+        return
+    }
+    queued_body(^m, p, ^failures, ^^queued, ^scratch)
+}
+
+// Keep the recursive reference identical to function_row_id's plain row.
+// The parked worker header never owns slot or instruction columns.
+priv retained_header: fn(dest: ^Function, source: Function) {
+    dest.name = source.name
+    dest.key = source.key
+    dest.symbol = source.symbol
+    dest.source_file = source.source_file
+    dest.line = source.line
+    dest.address_taken = source.address_taken
+    dest.inline_always = source.inline_always
+    dest.cold = source.cold
+    dest.toolchain_entry = source.toolchain_entry
+    dest.frame_bound = source.frame_bound
+    dest.max_depth = source.max_depth
+}
+
+priv queued_body: fn(m: ^Module, p: Program, failures: ^[Failure], queued: ^^Queued, scratch: ^Scratch) {
+    if queued.lambda < 0 && queued.args.len() == 0 && is_kept_direct(p, queued.row) {
+        // Detach the worker's single signature builder so dependency discovery
+        // can borrow scratch. Keep the queued header visible to recursive calls.
+        ^pool: foundation.compiler_take_rows<Builder>(^scratch.retained_builder)
+        if pool.len() == 0 {
+            empty: names_mod.name_empty()
+            pool.push(builder_new(function_named(empty, empty, empty, empty, 0)))
+        }
+        // Mirror only the plain queued header for recursive lookups. The
+        // builder takes the original row, including any attached metadata.
+        retained_header(^pool[0].f, m.functions[queued.id])
+        swap(^pool[0].f, ^m.functions[queued.id])
+        builder_from(^pool[0], Val(queued.row))
+        // Generic sharing compares the complete slot layout. Preserve that
+        // layout for candidates even if later checks decline to fold them.
+        compact: scratch.compact_types
+        if compact && generic_share_candidate(m, pool[0].f) { scratch.compact_types = false }
+        first_type: scratch.anchors.rows.len()
+        build_retained_walk_shell(^m, p, ^pool[0], queued.row, p.functions[queued.row], ^scratch)
+        scratch.compact_types = compact
+        if first_type < scratch.anchors.rows.len() {
+            loop scratch.anchors.start.len() <= queued.id {
+                scratch.anchors.start.push(0)
+                scratch.anchors.end.push(0)
+            }
+            scratch.anchors.start[queued.id] = first_type
+            scratch.anchors.end[queued.id] = scratch.anchors.rows.len()
+        }
+        keep_failures(^failures, pool[0], m, queued.id, p.functions[queued.row].source_file, p.functions[queued.row].source_span)
+        swap(^pool[0].f, ^m.functions[queued.id])
+        // Discard failed state. Successful shells never lower expressions,
+        // bind locals, or open cleanup scopes.
+        if !failed2(pool[0]) && pool[0].failures.len() == 0 {
+            scratch.retained_builder = ^^pool
+        }
+        return
+    }
     ^b: builder_new(m.functions[queued.id].copy())
     builder_exchange(^b, ^scratch)
     if queued.lambda >= 0 {
@@ -6960,14 +7322,6 @@ queued2: fn(m: ^Module, p: Program, failures: ^[Failure], queued: ^^Queued, scra
         build_lambda(^m, p, ^b, job)
         keep_failures(^failures, b, m, queued.id, job.source_file, job.lambda.source_span)
         resolve_deferred(^m, p, ^b)
-        builder_exchange(^b, ^scratch)
-        m.functions[queued.id] = ^^b.f
-        return
-    }
-    if queued.args.len() == 0 && is_kept_direct(p, queued.row) {
-        builder_from(^b, Val(queued.row))
-        build_retained_walk_shell(^m, p, ^b, queued.row, p.functions[queued.row], ^scratch)
-        keep_failures(^failures, b, m, queued.id, p.functions[queued.row].source_file, p.functions[queued.row].source_span)
         builder_exchange(^b, ^scratch)
         m.functions[queued.id] = ^^b.f
         return
@@ -7011,40 +7365,25 @@ priv kept_index_scan_part: fn(p: Program, kept: shared3_mod.CoreKept, part_idx: 
     hits
 }
 
-priv kept_index_scan_parts: fn(p: Program, kept: shared3_mod.CoreKept, from: Int, to: Int, out: ^[[Int]]) {
-    if from >= to { return }
-    if from + 1 == to {
-        out[from] = kept_index_scan_part(p, kept, from)
-        return
+// Split only to the admitted worker count. Each leaf returns consecutive
+// parts, so duplicate rows are still resolved in source order.
+priv kept_index_scan_range: fn(p: Program, kept: shared3_mod.CoreKept, from: Int, to: Int, workers: Int) -> [[Int]] {
+    ^left: [[Int]]{}
+    if workers <= 1 || to - from <= 1 {
+        left.try_reserve(to - from) !! ()
+        loop part in from..<to { left.push(kept_index_scan_part(p, kept, part)) }
+        return left
     }
-    mid: from + (to - from) /% 2
+    first: workers /% 2
+    mid: from + (to - from) * first /% workers
+    ^right: [[Int]]{}
     ir_kept_index_group: #Task(.Group) {
-        right_task: #Task kept_index_scan_range(p, kept, mid, to)
-        kept_index_scan_parts(p, kept, from, mid, ^out)
-        ^right_hits: threads_mod.compiler_threads_joined(right_task)
-        loop k in 0..<right_hits.len() {
-            out[mid + k] = replace(^right_hits[k], [Int]{})
-        }
+        head: #Task kept_index_scan_range(p, kept, from, mid, first)
+        right = kept_index_scan_range(p, kept, mid, to, workers - first)
+        left = threads_mod.compiler_threads_joined(head)
     }
-}
-
-priv kept_index_scan_range: fn(p: Program, kept: shared3_mod.CoreKept, from: Int, to: Int) -> [[Int]] {
-    ^res: [loop _ in from..<to { [Int]{} }]
-    if to - from == 1 {
-        res[0] = kept_index_scan_part(p, kept, from)
-        return res
-    }
-    mid: from + (to - from) /% 2
-    ir_kept_index_sub: #Task(.Group) {
-        right_task: #Task kept_index_scan_range(p, kept, mid, to)
-        ^lh: kept_index_scan_range(p, kept, from, mid)
-        ^rh: threads_mod.compiler_threads_joined(right_task)
-        ^out: [loop _ in 0..<(to - from) { [Int]{} }]
-        loop k in 0..<lh.len() { out[k] = replace(^lh[k], [Int]{}) }
-        loop k in 0..<rh.len() { out[lh.len() + k] = replace(^rh[k], [Int]{}) }
-        res = ^^out
-    }
-    res
+    left.extend(^^right)
+    left
 }
 
 // Populates `p.kept_part` / `p.kept_body` by `p.functions` row for direct-core
@@ -7052,9 +7391,10 @@ priv kept_index_scan_range: fn(p: Program, kept: shared3_mod.CoreKept, from: Int
 // borrowing `p` read-only so `p.core_kept[0]` is never deep-copied.
 priv kept_index_fill: fn(p: Program, kept: shared3_mod.CoreKept, kept_part: ^[Int], kept_body: ^[Int], threads: threads_mod.CompilerThreads) {
     part_count: kept.parts.len()
-    if part_count > 1 && threads_mod.compiler_threads_limit(threads) > 1 {
-        ^part_hits: [loop _ in 0..<part_count { [Int]{} }]
-        kept_index_scan_parts(p, kept, 0, part_count, ^part_hits)
+    limit: threads_mod.compiler_threads_limit(threads)
+    if part_count > 1 && limit > 1 {
+        workers: if limit < part_count { limit } else { part_count }
+        part_hits: kept_index_scan_range(p, kept, 0, part_count, workers)
         loop part_idx in 0..<part_count {
             hits: part_hits[part_idx]
             ^k: 0
@@ -7086,6 +7426,7 @@ priv kept_index_fill: fn(p: Program, kept: shared3_mod.CoreKept, kept_part: ^[In
 kept_index: fn(p: ^Program, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
     p.kept_part = [Int]{}
     p.kept_body = [Int]{}
+    p.kept_checked = [Int]{}
     if p.core_kept.len() == 0 { return }
     n: p.functions.len()
     ^kept_part: [Int]{}
@@ -7097,6 +7438,14 @@ kept_index: fn(p: ^Program, threads: threads_mod.CompilerThreads{threads_mod.com
         kept_body.push(-1)
     }
     kept_index_fill(p, p.core_kept[0], ^kept_part, ^kept_body, threads)
+    // Reuse the indexed body-to-declaration binding across all workers.
+    ^checked: [loop _ in p.core_kept[0].key { -1 }]
+    loop (row, part) in kept_part {
+        if part < 0 { skip }
+        target: p.core_kept[0].parts[part].bodies[kept_body[row]].function
+        checked[target] = row
+    }
+    p.kept_checked = ^^checked
     p.kept_part = ^^kept_part
     p.kept_body = ^^kept_body
 }
@@ -7153,7 +7502,7 @@ priv wave_reach_kept_expand_body: fn(reach: ^WaveReach, p: Program, kept: shared
             if cached != -2 {
                 cached
             } else {
-                resolved: function_row2(p, kept.key[target]) ?? -1
+                resolved: kept_callee_row(p, target, kept.key[target])
                 key_rows[target] = resolved
                 resolved
             }
@@ -7231,7 +7580,11 @@ wave_reach_kept_expand: fn(reach: ^WaveReach, p: Program, stand_in: [Bool], runs
     wave_reach_kept_expand_in(^reach, p, p.core_kept[0], stand_in, runs, ^work)
 }
 
-priv KEPT_MAP_ROLES: [String]{"MapNew", "MapLiteral", "MapIndex", "MapFind", "MapStart", "MapNoStart", "MapSet", "MapEntries"}
+// Direct map relocations in join_map_role_row. An index can also be
+// a nested write place, including the missing-entry start and stop paths.
+priv(package) KEPT_MAP_INDEX: [String]{"MapIndex", "MapFind", "MapStart", "MapNoStart", "MapSet"}
+priv(package) KEPT_MAP_LITERAL: [String]{"MapLiteral"}
+priv(package) KEPT_MAP_ENTRIES: [String]{"MapEntries"}
 
 priv kept_core_head_name: fn(heads: walk_mod.Heads, head: U32) -> String {
     if head == heads.set { return "Set" }
@@ -7432,12 +7785,16 @@ priv kept_type_id: fn(m: ^Module, p: Program, kept: shared3_mod.CoreKept, progra
     foundation.type_none()
 }
 
-priv kept_anchor_slot: fn(b: ^Builder, ty_row: Int) {
+// Several walk types can share one IR row. Preserve first occurrence
+// order without rescanning earlier anchors on every registration.
+priv kept_anchor_slot: fn(b: ^Builder, ty_row: Int, scratch: ^Scratch, stamp: Int) {
     if ty_row < 0 || b.f.result == ty_row { return }
-    loop st in b.f.slot_type {
-        if st == ty_row { return }
-    }
-    ^_: slot2(^b.f, ty_row, SlotKind.Temp, -1, 0)
+    loop scratch.kept_anchor_stamp.len() <= ty_row { scratch.kept_anchor_stamp.push(0) }
+    if scratch.kept_anchor_stamp[ty_row] == stamp { return }
+    scratch.kept_anchor_stamp[ty_row] = stamp
+    if scratch.compact_types {
+        scratch.anchors.rows.push(ty_row)
+    } else { ^_: slot2(^b.f, ty_row, SlotKind.Temp, -1, 0) }
 }
 
 // GLUE_COPY receives the address of a byte copy. A pointer carrier
@@ -7462,9 +7819,9 @@ priv kept_pointer_copy: fn(m: ^Module, p: Program, row: Int) -> Int {
 
 // A disturbed argument gets copied even when its use is a plain borrow.
 // Register concrete aggregate rows reached through nominal fields as well.
-priv kept_snapshot_copy: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_mod.CoreKept, program: walk_mod.Program, ty: Int, scratch: ^Scratch, stamp: Int, seen: ^[Int:Bool]) {
-    if ty < 0 || ty >= program.type_kind.len() || seen.has_key(ty) { return }
-    seen[ty] = true
+priv kept_snapshot_copy: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_mod.CoreKept, program: walk_mod.Program, ty: Int, scratch: ^Scratch, stamp: Int) {
+    if ty < 0 || ty >= program.type_kind.len() || scratch.kept_snapshot_stamp[ty] == stamp { return }
+    scratch.kept_snapshot_stamp[ty] = stamp
     kind: program.type_kind[ty]
     row: Int{program.type_row[ty]}
     if kind == walk_mod.KIND_STRUCT || kind == walk_mod.KIND_APPLY || kind == walk_mod.KIND_ENUM {
@@ -7472,47 +7829,41 @@ priv kept_snapshot_copy: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_m
     }
     if kind == walk_mod.KIND_STRUCT {
         loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
-            kept_snapshot_copy(^m, p, ^b, kept, program, Int{program.field_type[field]}, ^scratch, stamp, ^seen)
+            kept_snapshot_copy(^m, p, ^b, kept, program, Int{program.field_type[field]}, ^scratch, stamp)
         }
     } else if kind == walk_mod.KIND_ENUM {
         loop v in Int{program.enum_start[row]}..<Int{program.enum_start[row + 1]} {
             loop part in Int{program.payload_start[v]}..<Int{program.payload_start[v + 1]} {
-                kept_snapshot_copy(^m, p, ^b, kept, program, Int{program.payload_type[part]}, ^scratch, stamp, ^seen)
+                kept_snapshot_copy(^m, p, ^b, kept, program, Int{program.payload_type[part]}, ^scratch, stamp)
             }
         }
     } else if kind == walk_mod.KIND_OPTION || kind == walk_mod.KIND_LIST || kind == walk_mod.KIND_RESULT {
-        kept_snapshot_copy(^m, p, ^b, kept, program, row, ^scratch, stamp, ^seen)
+        kept_snapshot_copy(^m, p, ^b, kept, program, row, ^scratch, stamp)
         if kind == walk_mod.KIND_RESULT {
-            kept_snapshot_copy(^m, p, ^b, kept, program, Int{program.argument[ty]}, ^scratch, stamp, ^seen)
+            kept_snapshot_copy(^m, p, ^b, kept, program, Int{program.argument[ty]}, ^scratch, stamp)
         }
     }
 }
 
 priv kept_register_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_mod.CoreKept, program: walk_mod.Program, ty: Int, scratch: ^Scratch, stamp: Int, want_unique: Bool, want_settle: Bool{false}, want_copy: Bool{false}, want_box_copy: Bool{false}) {
     if ty < 0 || ty >= program.type_kind.len() { return }
-    base_n: scratch.kept_base_row.len()
-    is_base: ty < base_n
     tkind: program.type_kind[ty]
-    already: if is_base {
-        scratch.kept_base_stamp[ty] == stamp
-    } else {
-        (scratch.kept_part_stamp.get(ty) ?? -1) == stamp
-    }
+    already: scratch.kept_type_stamp[ty] == stamp
     if already {
         if !want_copy && !want_box_copy && !want_unique && !want_settle { return }
-        ^flags: if is_base { scratch.kept_flags[ty] } else { scratch.kept_part_flags.get(ty) ?? U8{0} }
-        ty_row: if is_base { scratch.kept_base_row[ty] } else { scratch.kept_part_row.get(ty) ?? -1 }
+        ^flags: scratch.kept_flags[ty]
+        ty_row: scratch.kept_type_rows[ty]
         if ty_row < 0 { return }
         if want_copy && (flags & U8{1}) == U8{0} {
             flags = flags | U8{1}
-            if is_base { scratch.kept_flags[ty] = flags } else { scratch.kept_part_flags[ty] = flags }
+            scratch.kept_flags[ty] = flags
             if m.types[ty_row].kind == .Aggregate && copy_needs(^m, p, ty_row) {
                 scratch_note_helper(^scratch, build_own.copy_helper(^m, p, ^b, ty_row))
             }
         }
         if want_box_copy && (flags & U8{8}) == U8{0} {
             flags = flags | U8{8}
-            if is_base { scratch.kept_flags[ty] = flags } else { scratch.kept_part_flags[ty] = flags }
+            scratch.kept_flags[ty] = flags
             is_boxed: shared3.box_row2(m, ty_row) && m.types[ty_row].drop.id != U32{0} && (tkind == walk_mod.KIND_OPTION || tkind == walk_mod.KIND_ENUM || tkind == walk_mod.KIND_RESULT || tkind == walk_mod.KIND_CORE || tkind == walk_mod.KIND_FN || tkind == walk_mod.KIND_OPAQUE || tkind == walk_mod.KIND_APPLY || ty == Int{walk_mod.TYPE_DYN})
             if is_boxed {
                 scratch_note_helper(^scratch, build_own.box_copy_helper(^m, p, ^b, ty_row))
@@ -7520,12 +7871,12 @@ priv kept_register_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_m
         }
         if want_unique && tkind == walk_mod.KIND_LIST && (flags & U8{2}) == U8{0} {
             flags = flags | U8{2}
-            if is_base { scratch.kept_flags[ty] = flags } else { scratch.kept_part_flags[ty] = flags }
+            scratch.kept_flags[ty] = flags
             scratch_note_helper(^scratch, build_own.unique_helper(^m, p, ^b, ty_row))
         }
         if want_settle && m.user_values && (flags & U8{4}) == U8{0} {
             flags = flags | U8{4}
-            if is_base { scratch.kept_flags[ty] = flags } else { scratch.kept_part_flags[ty] = flags }
+            scratch.kept_flags[ty] = flags
             is_agg: m.types[ty_row].kind == .Aggregate
             // Direct also settles runtime-owned pointers such as channel endpoints.
             if (m.types[ty_row].kind == .Pointer && m.types[ty_row].drop.id != U32{0}) || (is_agg && (m.types[ty_row].drop.id != U32{0} || move_needs(^m, p, ty_row))) {
@@ -7534,7 +7885,8 @@ priv kept_register_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_m
         }
         return
     }
-    if is_base { scratch.kept_base_stamp[ty] = stamp } else { scratch.kept_part_stamp[ty] = stamp }
+    if ty >= kept.type_id.len() && scratch.kept_type_stamp[ty] == 0 { scratch.kept_local_types.push(ty) }
+    scratch.kept_type_stamp[ty] = stamp
     if tkind == walk_mod.KIND_LIST || tkind == walk_mod.KIND_OPTION {
         kept_register_type(^m, p, ^b, kept, program, Int{program.type_row[ty]}, ^scratch, stamp, false)
     } else if tkind == walk_mod.KIND_RESULT || tkind == walk_mod.KIND_APPLY {
@@ -7545,16 +7897,22 @@ priv kept_register_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_m
             kept_register_type(^m, p, ^b, kept, program, Int{program.argument[ty]}, ^scratch, stamp, false)
         }
         srow: Int{program.type_row[ty]}
-        if srow >= 0 && srow + 1 < program.struct_start.len() {
+        // A nominal struct without enum defaults contributes no field
+        // anchors. Cache only that negative result for this source part.
+        loop scratch.kept_empty_fields_part.len() <= ty { scratch.kept_empty_fields_part.push(-2) }
+        if scratch.kept_empty_fields_part[ty] != scratch.kept_part && srow >= 0 && srow + 1 < program.struct_start.len() {
             record: program.record_type.contains(U32{ty})
+            ^has_fields: false
             loop fidx in Int{program.struct_start[srow]}..<Int{program.struct_start[srow + 1]} {
                 // Omitted nominal fields can copy a static enum without a field expression.
                 ft: Int{program.field_type[fidx]}
                 enum_default: fidx < program.field_default.len() && program.field_default[fidx] != U8{0} && ft < program.type_kind.len() && program.type_kind[ft] == walk_mod.KIND_ENUM
                 if record || enum_default {
+                    has_fields = true
                     kept_register_type(^m, p, ^b, kept, program, ft, ^scratch, stamp, false, false, enum_default, enum_default)
                 }
             }
+            if !has_fields { scratch.kept_empty_fields_part[ty] = scratch.kept_part }
         }
     } else if tkind == walk_mod.KIND_ENUM {
         erow: Int{program.type_row[ty]}
@@ -7577,38 +7935,49 @@ priv kept_register_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_m
             kept_register_type(^m, p, ^b, kept, program, Int{program.fn_result[frow]}, ^scratch, stamp, false)
         }
     }
-    cached_row: if is_base { scratch.kept_base_row[ty] } else { scratch.kept_part_row.get(ty) ?? -2 }
+    cached_row: scratch.kept_type_rows[ty]
     ty_row: if cached_row != -2 {
         cached_row
     } else {
         tid: kept_type_id(^m, p, kept, program, ty)
         resolved: if foundation.type_is_none(tid) || unit_type(m, p, tid) || never_type(m, p, tid) { -1 } else { value_type2(^m, p, tid) ?? -1 }
-        if is_base { scratch.kept_base_row[ty] = resolved } else { scratch.kept_part_row[ty] = resolved }
+        scratch.kept_type_rows[ty] = resolved
         resolved
     }
     if ty_row < 0 { return }
-    kept_anchor_slot(^b, ty_row)
+    kept_anchor_slot(^b, ty_row, ^scratch, stamp)
+    // A scalar has neither aggregate fixups nor a box to clone. Record
+    // both negative answers once, before speculative demand collection.
+    if m.types[ty_row].kind != .Aggregate && m.types[ty_row].clone.id == U32{0} {
+        scratch.kept_flags[ty] = scratch.kept_flags[ty] | U8{9}
+    }
     // Match bindings and defaults can copy a handle or payload enum
     // without an explicit copy node.
-    if m.types[ty_row].kind == .Pointer && m.types[ty_row].drop.id != U32{0} && m.types[ty_row].clone.id != U32{0} && (tkind == walk_mod.KIND_ENUM || !clone_shares_name(m, m.types[ty_row].clone)) {
-        scratch_note_helper(^scratch, kept_pointer_copy(^m, p, ty_row))
+    if m.types[ty_row].kind == .Pointer && (scratch.kept_flags[ty] & U8{32}) == U8{0} && m.types[ty_row].drop.id != U32{0} && m.types[ty_row].clone.id != U32{0} && (tkind == walk_mod.KIND_ENUM || !clone_shares_name(m, m.types[ty_row].clone)) {
+        helper: kept_pointer_copy(^m, p, ty_row)
+        scratch_note_helper(^scratch, helper)
+        if helper >= 0 { scratch.kept_flags[ty] = scratch.kept_flags[ty] | U8{32} }
     }
     // Borrowed trait payloads can be extracted without an explicit copy node.
-    if m.types[ty_row].kind == .Pointer && trait_row(m, ty_row) {
-        scratch_note_helper(^scratch, build_own.trait_copy_helper(^m, p, ^b, ty_row))
+    if m.types[ty_row].kind == .Pointer && (scratch.kept_flags[ty] & U8{64}) == U8{0} {
+        if trait_row(m, ty_row) {
+            helper: build_own.trait_copy_helper(^m, p, ^b, ty_row)
+            scratch_note_helper(^scratch, helper)
+            if helper >= 0 { scratch.kept_flags[ty] = scratch.kept_flags[ty] | U8{64} }
+        } else { scratch.kept_flags[ty] = scratch.kept_flags[ty] | U8{64} }
     }
     enum_copy: tkind == walk_mod.KIND_ENUM && m.types[ty_row].kind == .Aggregate && m.types[ty_row].drop.id != U32{0}
-    ^flags: if is_base { scratch.kept_flags[ty] } else { scratch.kept_part_flags.get(ty) ?? U8{0} }
+    ^flags: scratch.kept_flags[ty]
     if (want_copy || enum_copy) && (flags & U8{1}) == U8{0} {
         flags = flags | U8{1}
-        if is_base { scratch.kept_flags[ty] = flags } else { scratch.kept_part_flags[ty] = flags }
+        scratch.kept_flags[ty] = flags
         if enum_copy || (m.types[ty_row].kind == .Aggregate && copy_needs(^m, p, ty_row)) {
             scratch_note_helper(^scratch, build_own.copy_helper(^m, p, ^b, ty_row))
         }
     }
     if want_box_copy && (flags & U8{8}) == U8{0} {
         flags = flags | U8{8}
-        if is_base { scratch.kept_flags[ty] = flags } else { scratch.kept_part_flags[ty] = flags }
+        scratch.kept_flags[ty] = flags
         is_boxed: shared3.box_row2(m, ty_row) && m.types[ty_row].drop.id != U32{0} && (tkind == walk_mod.KIND_OPTION || tkind == walk_mod.KIND_ENUM || tkind == walk_mod.KIND_RESULT || tkind == walk_mod.KIND_CORE || tkind == walk_mod.KIND_FN || tkind == walk_mod.KIND_OPAQUE || tkind == walk_mod.KIND_APPLY || ty == Int{walk_mod.TYPE_DYN})
         if is_boxed {
             scratch_note_helper(^scratch, build_own.box_copy_helper(^m, p, ^b, ty_row))
@@ -7616,7 +7985,7 @@ priv kept_register_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_m
     }
     if want_settle && m.user_values && (flags & U8{4}) == U8{0} {
         flags = flags | U8{4}
-        if is_base { scratch.kept_flags[ty] = flags } else { scratch.kept_part_flags[ty] = flags }
+        scratch.kept_flags[ty] = flags
         is_agg: m.types[ty_row].kind == .Aggregate
         // Direct also settles runtime-owned pointers such as channel endpoints.
         if (m.types[ty_row].kind == .Pointer && m.types[ty_row].drop.id != U32{0}) || (is_agg && (m.types[ty_row].drop.id != U32{0} || move_needs(^m, p, ty_row))) {
@@ -7625,7 +7994,7 @@ priv kept_register_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_m
     }
     if want_unique && tkind == walk_mod.KIND_LIST && (flags & U8{2}) == U8{0} {
         flags = flags | U8{2}
-        if is_base { scratch.kept_flags[ty] = flags } else { scratch.kept_part_flags[ty] = flags }
+        scratch.kept_flags[ty] = flags
         scratch_note_helper(^scratch, build_own.unique_helper(^m, p, ^b, ty_row))
     }
 }
@@ -7660,17 +8029,23 @@ priv kept_is_rooted: fn(body: walk_mod.Body, node: Int) -> Bool {
     at >= 0 && at < body.node_kind.len() && body.node_kind[at] == walk_mod.NODE_CONST
 }
 
-priv kept_wire_map_roles: fn(m: ^Module, p: Program, kept: shared3_mod.CoreKept, program: walk_mod.Program, map_ty: Int) {
+priv kept_wire_map_roles: fn(m: ^Module, p: Program, kept: shared3_mod.CoreKept, program: walk_mod.Program, map_ty: Int, scratch: ^Scratch, demand: Int, roles: [String]) {
     if map_ty < 0 || map_ty >= program.type_kind.len() || program.type_kind[map_ty] != walk_mod.KIND_CORE { return }
     crow: Int{program.type_row[map_ty]}
     if program.core_head[crow] != program.heads.map { return }
+    // Type numbers can be local to the source part. Once this worker
+    // queued a specialization, later sites need no new instance keys.
+    cache_key: (scratch.kept_part << 32) | map_ty
+    wired: scratch.kept_map_roles.get(cache_key) ?? 0
+    if (wired & (core_reach.ROLE_BIT_MAP | demand)) != 0 { return }
     cstart: Int{program.core_start[crow]}
     if cstart + 1 >= Int{program.core_start[crow + 1]} { return }
     ktid: kept_type_id(^m, p, kept, program, Int{program.core_part[cstart]})
     vtid: kept_type_id(^m, p, kept, program, Int{program.core_part[cstart + 1]})
     if foundation.type_is_none(ktid) || foundation.type_is_none(vtid) { return }
     map_args: [foundation.TypeID]{ktid, vtid}
-    loop role in KEPT_MAP_ROLES {
+    scratch.kept_map_roles[cache_key] = wired | demand
+    loop role in roles {
         if core_role_row(p, role) == .Val(role_row) {
             ^_: function_row_id(^m, p, role_row, map_args)
         }
@@ -7692,6 +8067,7 @@ priv kept_wire_unary_core_role: fn(m: ^Module, p: Program, kept: shared3_mod.Cor
 priv kept_finish_helper: fn(m: ^Module, p: Program, a_in: ^^Builder, id: Int, key: String) {
     ^a: ^^a_in
     resolve_deferred(^m, p, ^a)
+    a.f.address_taken = true
     ^bad: failed2(a)
     if !bad {
         loop at in 0..<a.f.op.len() {
@@ -7735,6 +8111,7 @@ priv kept_closure_release: fn(m: ^Module, p: Program, bytes: Int, captures: [Cap
     free2(p, ^m, ^a, boxed, sz_w)
     emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
     resolve_deferred(^m, p, ^a)
+    a.f.address_taken = true
     m.functions[id] = ^^a.f
     id
 }
@@ -8846,7 +9223,7 @@ priv kept_root_local: fn(body: walk_mod.Body, node: Int) -> Int {
     if at >= 0 && at < body.node_kind.len() && body.node_kind[at] == walk_mod.NODE_LOCAL { Int{body.node_a[at]} } else { -1 }
 }
 
-priv kept_fn_mutated_locals: fn(body: walk_mod.Body, program: walk_mod.Program, first_node: Int, fn_n: Int, s_fn: Int, s_end: Int, mark: Int) -> [Int] {
+priv kept_fn_mutated_locals: fn(body: walk_mod.Body, program: walk_mod.Program, first_node: Int, fn_n: Int, s_fn: Int, s_end: Int, mark: Int, calls: [Int]) -> [Int] {
     ^muts: [Int]{}
     loop s in s_fn + 1..<s_end {
         if body.stmt_kind[s] == walk_mod.STMT_SET {
@@ -8855,18 +9232,11 @@ priv kept_fn_mutated_locals: fn(body: walk_mod.Body, program: walk_mod.Program, 
         }
     }
     ^fi: 0
-    loop cn in 0..<first_node {
-        if body.node_kind[cn] == walk_mod.NODE_CALL {
-            loop fi < body.fact_kind.len() && body.fact_kind[fi] != walk_mod.FACT_CALLS { fi += 1 }
-            if fi < body.fact_kind.len() && body.fact_a[fi] == body.node_b[cn] && body.fact_b[fi] == body.node_expr[cn] { fi += 1 }
-        }
-    }
+    loop fi < calls.len() && calls[fi] < first_node { fi += 1 }
     loop cn in first_node..<fn_n {
         cnk: body.node_kind[cn]
         if cnk == walk_mod.NODE_CALL {
-            loop fi < body.fact_kind.len() && body.fact_kind[fi] != walk_mod.FACT_CALLS { fi += 1 }
-            is_fc: fi < body.fact_kind.len() && body.fact_a[fi] == body.node_b[cn] && body.fact_b[fi] == body.node_expr[cn]
-            if is_fc {
+            if fi < calls.len() && calls[fi] == cn {
                 fi += 1
                 callee: Int{body.node_b[cn]}
                 if callee >= 0 && callee + 1 < program.func_start.len() {
@@ -8944,8 +9314,8 @@ priv kept_fn_mutated_locals: fn(body: walk_mod.Body, program: walk_mod.Program, 
 
 priv kept_wire_direct_fns: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody, kept: shared3_mod.CoreKept, given_function: Int, body: walk_mod.Body, program: walk_mod.Program, scratch: ^Scratch, stamp: Int) {
     scount: body.stmt_kind.len()
-    loop n in 0..<body.node_kind.len() {
-        if body.node_kind[n] != walk_mod.NODE_FN { skip }
+    loop item in 0..<scratch.kept_fns.len() {
+        n: scratch.kept_fns[item]
         if kept_fn_is_inline(body, program, kept.names, n) { skip }
         fty: Int{body.node_type[n]}
         if fty < 0 || fty >= program.type_kind.len() || program.type_kind[fty] != walk_mod.KIND_FN { skip }
@@ -8969,7 +9339,7 @@ priv kept_wire_direct_fns: fn(m: ^Module, p: Program, b: ^Builder, function: fou
             s_end += 1
         }
         if !ok || depth != 0 { skip }
-        mut_locs: kept_fn_mutated_locals(body, program, first_node, n, s_fn, s_end, mark)
+        mut_locs: kept_fn_mutated_locals(body, program, first_node, n, s_fn, s_end, mark, scratch.kept_calls)
         // Collect captures (< mark): placed mutated captures are passed `by_ref: true`; read-only captures copy into the box.
         ^caps: [Int]{}
         ^cap_slots: [CaptureSlot]{}
@@ -9068,6 +9438,7 @@ priv kept_wire_direct_fns: fn(m: ^Module, p: Program, b: ^Builder, function: fou
         id: reserve_slot(^m, fn_key)
         ^lf: hashed_function(^m, "direct.fn", fn_key, "jet_direct_fn_", function.source_file.copy(), function.line)
         lf.retained_walk = true
+        lf.address_taken = true
         lf.result = ret_row
         loop (pi, pr) in prows {
             ^_: slot2(^lf, pr, SlotKind.Param, intern_name(^m, if pi == 0 { "env" } else { "p{pi}" }), function.line)
@@ -9078,8 +9449,8 @@ priv kept_wire_direct_fns: fn(m: ^Module, p: Program, b: ^Builder, function: fou
 
 priv kept_wire_direct_tasks: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody, kept: shared3_mod.CoreKept, given_function: Int, body: walk_mod.Body, program: walk_mod.Program, scratch: ^Scratch, stamp: Int) {
     zero_span: foundation.Span{start: 0, end: 0}
-    loop n in 0..<body.node_kind.len() {
-        if body.node_kind[n] != walk_mod.NODE_TASK { skip }
+    loop item in 0..<scratch.kept_tasks.len() {
+        n: scratch.kept_tasks[item]
         task_ty: Int{body.node_type[n]}
         if task_ty < 0 || task_ty >= program.type_kind.len() || program.type_kind[task_ty] != walk_mod.KIND_CORE { skip }
         if program.core_head[Int{program.type_row[task_ty]}] != program.heads.task { skip }
@@ -9181,6 +9552,7 @@ priv kept_wire_direct_tasks: fn(m: ^Module, p: Program, b: ^Builder, function: f
         tid_fn: reserve_slot(^m, t_key)
         ^tf: hashed_function(^m, "direct.task", t_key, "jet_direct_task_", function.source_file.copy(), function.line)
         tf.retained_walk = true
+        tf.address_taken = true
         tf.result = res_row
         ^_: slot2(^tf, pointer_row, SlotKind.Param, intern_name(^m, "env"), function.line)
         m.functions[tid_fn] = ^^tf
@@ -9388,82 +9760,34 @@ priv kept_wire_trait: fn(m: ^Module, p: Program, kept: shared3_mod.CoreKept, pro
     kept_finish_helper(^m, p, ^^a, id, key)
 }
 
-priv build_retained_walk_body: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody, kept: shared3_mod.CoreKept, given: shared3_mod.CoreKeptBody, program_walk: walk_mod.Program, part_idx: Int, scratch: ^Scratch) {
-    loop at in 0..<given.body.fact_kind.len() {
-        target: Int{given.body.fact_a[at]}
-        called: given.body.fact_kind[at] == walk_mod.FACT_CALLS && target < kept.key.len()
-        if !called && (given.body.fact_kind[at] != walk_mod.FACT_ROW || target >= kept.method.len()) { skip }
-        if called && target == given.function && m.stop_points {
-            b.f.stack_check = true
-        }
-        if called {
-            if kept.key[target] == "" {
-                slot: kept_trait_slot(p, kept, given, program_walk, target, given.body.fact_b[at])
-                if slot >= 0 { kept_wire_trait(^m, p, kept, program_walk, target, slot, function) }
-            } else {
-                r: function_row2(p, kept.key[target]) ?? -1
-                if r >= 0 && (p.functions[r].generic_params.len() > 0 || owner_binders(p, p.functions[r]).len() > 0) {
-                    // Concrete generic instantiations are queued at each NODE_CALL below.
-                    skip
-                }
-                got: function_id(^m, p, kept.key[target], [foundation.TypeID]{})
-                if got == None {
-                    if foreign_of(p, kept.key[target]) == .Val(foreign) {
-                        kept_wire_foreign(^m, p, kept.key[target], foreign)
-                        skip
-                    }
-                    st: if r >= 0 { p.functions[r].stand_in } else { false }
-                    kd: if r >= 0 { is_kept_direct(p, r) } else { false }
-                    panic("build_retained_walk_shell({function.name}): function_id({kept.key[target]}) == None (row={r} stand_in={st} kept_direct={kd})")
-                }
-            }
-        } else if kept.method[target] != "" {
-            if function_row2(p, kept.method[target]) == .Val(mrow) {
-                if p.functions[mrow].generic_params.len() == 0 && owner_binders(p, p.functions[mrow]).len() == 0 {
-                    ^_: function_row_id(^m, p, mrow, [foundation.TypeID]{})
-                }
-            }
-        }
-    }
-    base_n: kept.type_id.len()
-    if scratch.kept_base_row.len() < base_n {
-        scratch.kept_base_row.try_reserve(base_n) !! ()
-        scratch.kept_flags.try_reserve(base_n) !! ()
-        scratch.kept_base_stamp.try_reserve(base_n) !! ()
-        loop scratch.kept_base_row.len() < base_n {
-            scratch.kept_base_row.push(-2)
-            scratch.kept_flags.push(U8{0})
-            scratch.kept_base_stamp.push(0)
-        }
-    }
-    if scratch.kept_part != part_idx {
-        scratch.kept_part = part_idx
-        scratch.kept_part_row.clear()
-        scratch.kept_part_flags.clear()
-        scratch.kept_part_stamp.clear()
-    }
-    scratch.kept_stamp += 1
-    stamp: scratch.kept_stamp
-    if given.body.returns != walk_mod.TYPE_UNIT && given.body.returns != walk_mod.TYPE_NONE {
-        kept_register_type(^m, p, ^b, kept, program_walk, Int{given.body.returns}, ^scratch, stamp, false)
-    }
-    if given.body.fails != walk_mod.TYPE_NONE {
-        kept_register_type(^m, p, ^b, kept, program_walk, Int{given.body.fails}, ^scratch, stamp, false)
-        if given.function >= 0 && given.function < program_walk.func_result.len() {
-            kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.func_result[given.function]}, ^scratch, stamp, false)
-        }
-    }
-    if given.function >= 0 && given.function + 1 < program_walk.func_start.len() {
-        loop at in Int{program_walk.func_start[given.function]}..<Int{program_walk.func_start[given.function + 1]} {
-            kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.param_type[at] & walk_mod.PARAM_TYPE}, ^scratch, stamp, false)
-        }
-    }
-    loop ty in given.body.local_type {
-        kept_register_type(^m, p, ^b, kept, program_walk, Int{ty}, ^scratch, stamp, false)
-    }
-    loop ty in given.body.node_type {
-        kept_register_type(^m, p, ^b, kept, program_walk, Int{ty}, ^scratch, stamp, false)
-    }
+
+// The retained key and method spaces are program-wide. Both the fact scan
+// and node lowering use the same first matching checked row, including misses.
+kept_callee_row: fn(p: Program, target: Int, key: String) -> Int {
+    if target >= 0 && target < p.kept_checked.len() && p.kept_checked[target] >= 0 { return p.kept_checked[target] }
+    function_row2(p, key) ?? -1
+}
+
+priv kept_cached_call: fn(p: Program, rows: ^[Int], target: Int, key: String) -> Int {
+    if target >= 0 && target < p.kept_checked.len() && p.kept_checked[target] >= 0 { return p.kept_checked[target] }
+    kept_checked_row(p, ^rows, target, key)
+}
+
+priv kept_checked_row: fn(p: Program, rows: ^[Int], target: Int, key: String) -> Int {
+    loop rows.len() <= target { rows.push(-2) }
+    if rows[target] == -2 { rows[target] = function_row2(p, key) ?? -1 }
+    rows[target]
+}
+
+// Owner binders depend only on the checked declaration and its owner type.
+priv kept_owner_count: fn(p: Program, counts: ^[Int], row: Int) -> Int {
+    if p.functions[row].kind == .TopLevel { return 0 }
+    loop counts.len() <= row { counts.push(-1) }
+    if counts[row] < 0 { counts[row] = owner_binders(p, p.functions[row]).len() }
+    counts[row]
+}
+
+priv build_retained_statements: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_mod.CoreKept, given: shared3_mod.CoreKeptBody, program_walk: walk_mod.Program, scratch: ^Scratch, stamp: Int) {
     loop s in 0..<given.body.stmt_kind.len() {
         sk: given.body.stmt_kind[s]
         if sk == walk_mod.STMT_CONTEXT {
@@ -9506,7 +9830,7 @@ priv build_retained_walk_body: fn(m: ^Module, p: Program, b: ^Builder, function:
                         kept_register_type(^m, p, ^b, kept, program_walk, sty, ^scratch, stamp, true, false, true, false)
                         kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.type_row[sty]}, ^scratch, stamp, false, false, true, true)
                     } else if program_walk.type_kind[sty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[sty]}] == program_walk.heads.map {
-                        kept_wire_map_roles(^m, p, kept, program_walk, sty)
+                        kept_wire_map_roles(^m, p, kept, program_walk, sty, ^scratch, core_reach.ROLE_BIT_MAP_ENTRIES, KEPT_MAP_ENTRIES)
                         kept_register_type(^m, p, ^b, kept, program_walk, sty, ^scratch, stamp, false, false, true, false)
                         crow_m: Int{program_walk.type_row[sty]}
                         if Int{program_walk.core_start[crow_m]} + 1 < Int{program_walk.core_start[crow_m + 1]} {
@@ -9523,7 +9847,7 @@ priv build_retained_walk_body: fn(m: ^Module, p: Program, b: ^Builder, function:
                             etid_s: kept_type_id(^m, p, kept, program_walk, ety_s)
                             if !foundation.type_is_none(etid_s) {
                                 ltid_s: type_make2(^m, p, foundation.TypeView.List{element: etid_s})
-                                if value_type2(^m, p, ltid_s) == .Val(lrow_s) { kept_anchor_slot(^b, lrow_s) }
+                                if value_type2(^m, p, ltid_s) == .Val(lrow_s) { kept_anchor_slot(^b, lrow_s, ^scratch, stamp) }
                             }
                         }
                     } else if program_walk.type_kind[sty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[sty]}] == program_walk.heads.iter {
@@ -9534,9 +9858,519 @@ priv build_retained_walk_body: fn(m: ^Module, p: Program, b: ^Builder, function:
             }
         }
     }
-    ^snapshot_types: [Int:Bool]{}
+}
+
+priv build_retained_call: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_mod.CoreKept, given: shared3_mod.CoreKeptBody, program_walk: walk_mod.Program, scratch: ^Scratch, stamp: Int, n: Int, nty: Int, na: Int, nb: Int, fact_i: ^Int) {
+    is_fn_call: fact_i < scratch.kept_calls.len() && scratch.kept_calls[fact_i] == n
+    if is_fn_call {
+        fact_i += 1
+        if nb >= 0 && nb + 1 < program_walk.func_start.len() {
+            cfirst: Int{program_walk.func_start[nb]}
+            cend: Int{program_walk.func_start[nb + 1]}
+            loop cat in cfirst..<cend {
+                if (program_walk.param_type[cat] & (walk_mod.PARAM_WRITE | walk_mod.PARAM_TAKE)) == U32{0} {
+                    arg_at: na + cat - cfirst
+                    if arg_at < given.body.list.len() && given.body.list[arg_at] != walk_mod.FIELD_OPEN {
+                        arg: Int{given.body.list[arg_at]}
+                        if arg < n && join.feed.disturbed(given.body, program_walk, arg, n - 1) {
+                            kept_snapshot_copy(^m, p, ^b, kept, program_walk, Int{given.body.node_type[arg]}, ^scratch, stamp)
+                        }
+                    }
+                }
+                if (program_walk.param_type[cat] & walk_mod.PARAM_WRITE) != U32{0} {
+                    lidx: na + cat - cfirst
+                    if lidx >= 0 && lidx < given.body.list.len() && given.body.list[lidx] != walk_mod.FIELD_OPEN {
+                        kept_mark_write_place_unique(^m, p, ^b, kept, given, program_walk, Int{given.body.list[lidx]}, ^scratch, stamp)
+                    }
+                }
+            }
+            if nb < kept.key.len() && kept.key[nb] != "" {
+                crow: kept_cached_call(p, ^scratch.kept_call_rows, nb, kept.key[nb])
+                if crow >= 0 {
+                    if p.functions[crow].generic_params.len() > 0 && kept_owner_count(p, ^scratch.kept_owner_counts, crow) == 0 {
+                        gnames: generic_names(p, p.functions[crow])
+                        ^bound: [loop _ in 0..<gnames.len() { foundation.type_none() }]
+                        loop pi in 0..<p.functions[crow].params.len() {
+                            lidx: na + pi
+                            if lidx >= 0 && lidx < given.body.list.len() && given.body.list[lidx] != walk_mod.FIELD_OPEN {
+                                anode: Int{given.body.list[lidx]}
+                                if anode >= 0 && anode < given.body.node_type.len() {
+                                    atid: kept_type_id(^m, p, kept, program_walk, Int{given.body.node_type[anode]})
+                                    kept_infer_type_param(m, p, p.functions[crow].params[pi].ty, atid, gnames, ^bound)
+                                }
+                            }
+                        }
+                        if !foundation.type_is_none(p.functions[crow].ret) && U32{nty} != walk_mod.TYPE_UNIT {
+                            rtid: kept_type_id(^m, p, kept, program_walk, nty)
+                            kept_infer_type_param(m, p, p.functions[crow].ret, rtid, gnames, ^bound)
+                        }
+                        ^all_bound: true
+                        loop bt in bound { if foundation.type_is_none(bt) { all_bound = false } }
+                        if all_bound {
+                            ^_: function_row_id(^m, p, crow, bound)
+                        }
+                    }
+                }
+            }
+        }
+    } else if na >= 0 && na < given.body.node_type.len() {
+        aty: Int{given.body.node_type[na]}
+        if aty < program_walk.type_kind.len() && program_walk.type_kind[aty] == walk_mod.KIND_LIST {
+            kept_register_type(^m, p, ^b, kept, program_walk, aty, ^scratch, stamp, true)
+            if m.user_values && nb > 0 {
+                kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.type_row[aty]}, ^scratch, stamp, false, true)
+            }
+        }
+    }
+}
+
+priv build_retained_method: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_mod.CoreKept, given: shared3_mod.CoreKeptBody, program_walk: walk_mod.Program, scratch: ^Scratch, stamp: Int, nty: Int, na: Int, nb: Int) {
+    if na >= 0 && na < program_walk.methods.row_owner.len() && nb >= 0 && nb < given.body.list.len() {
+        recv_raw: given.body.list[nb]
+        if recv_raw != walk_mod.FIELD_OPEN && Int{recv_raw} < given.body.node_type.len() {
+            rty: Int{given.body.node_type[Int{recv_raw}]}
+            if program_walk.methods.row_owner[na] == walk_mod.OWNER_LIST && rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_LIST {
+                kept_register_type(^m, p, ^b, kept, program_walk, rty, ^scratch, stamp, true)
+                kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.type_row[rty]}, ^scratch, stamp, false, true, true, true)
+                kept_wire_eq_rec(^m, p, kept, program_walk, Int{program_walk.type_row[rty]}, 8)
+                mnid_l: Int{program_walk.methods.row_name[na]}
+                if mnid_l >= 0 && mnid_l < kept.names.len() && kept.names[mnid_l] == "lazy" {
+                    ltid_l: kept_type_id(^m, p, kept, program_walk, rty)
+                    itid_l: kept_type_id(^m, p, kept, program_walk, nty)
+                    if !foundation.type_is_none(ltid_l) && !foundation.type_is_none(itid_l) {
+                        if value_type2(^m, p, ltid_l) == .Val(lrow_l) {
+                            kept_wire_builtin_op(^m, p, "#direct.rt.list_lazy<{row_key2(m, lrow_l)}>", [foundation.TypeID]{ltid_l}, itid_l, ltid_l, foundation.TBuiltinOp.ListLazy)
+                        }
+                    }
+                }
+            } else if rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.view {
+                vr_c: Int{program_walk.type_row[rty]}
+                if Int{program_walk.core_start[vr_c]} < Int{program_walk.core_start[vr_c + 1]} {
+                    kept_wire_eq_rec(^m, p, kept, program_walk, Int{program_walk.core_part[Int{program_walk.core_start[vr_c]}]}, 8)
+                }
+            } else if rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.iter {
+                kept_wire_unary_core_role(^m, p, kept, program_walk, rty, "IterToList")
+                kept_wire_unary_core_role(^m, p, kept, program_walk, rty, "IterPull")
+            } else if rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.atomic {
+                ar_c: Int{program_walk.type_row[rty]}
+                if Int{program_walk.core_start[ar_c]} < Int{program_walk.core_start[ar_c + 1]} {
+                    mnid_a: Int{program_walk.methods.row_name[na]}
+                    if mnid_a >= 0 && mnid_a < kept.names.len() {
+                        amn: kept.names[mnid_a]
+                        aop: if amn == "load" || amn == "observe" { "load" } else if amn == "store" || amn == "publish" { "store" } else if amn == "add" { "add" } else if amn == "try_add" { "try_add" } else if amn == "compare_exchange" { "cas" } else { "" }
+                        if aop != "" {
+                            atid_a: kept_type_id(^m, p, kept, program_walk, rty)
+                            stid_a: kept_type_id(^m, p, kept, program_walk, Int{program_walk.core_part[Int{program_walk.core_start[ar_c]}]})
+                            rtid_a: if aop == "try_add" { kept_type_id(^m, p, kept, program_walk, nty) } else { foundation.type_none() }
+                            kept_wire_atomic_op(^m, p, atid_a, stid_a, aop, rtid_a)
+                        }
+                    }
+                }
+            } else if rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && (program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.sender || program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.receiver) {
+                mnid_ch: Int{program_walk.methods.row_name[na]}
+                if mnid_ch >= 0 && mnid_ch < kept.names.len() {
+                    cmn: kept.names[mnid_ch]
+                    is_snd: program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.sender
+                    if (is_snd && (cmn == "send" || cmn == "try_send" || cmn == "close")) || (!is_snd && (cmn == "receive" || cmn == "try_receive" || cmn == "close" || cmn == "is_ready" || cmn == "is_canceled")) {
+                        mkey_ch: if na < kept.method.len() { kept.method[na].copy() } else { "" }
+                        kept_wire_channel_method(^m, p, kept, program_walk, rty, is_snd, cmn, mkey_ch, ^scratch)
+                    }
+                }
+            } else if rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.task {
+                mnid_tk: Int{program_walk.methods.row_name[na]}
+                if mnid_tk >= 0 && mnid_tk < kept.names.len() {
+                    tmn: kept.names[mnid_tk]
+                    if tmn == "detach" || tmn == "join" || tmn == "cancel" {
+                        ttid_tk: kept_type_id(^m, p, kept, program_walk, rty)
+                        rtid_tk: if tmn == "join" { kept_type_id(^m, p, kept, program_walk, nty) } else { foundation.type_none() }
+                        kept_wire_task_method(^m, p, ttid_tk, rtid_tk, tmn)
+                    }
+                }
+            } else if U32{rty} == walk_mod.TYPE_RANGE || (rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.range) {
+                mnid_rg: Int{program_walk.methods.row_name[na]}
+                if mnid_rg >= 0 && mnid_rg < kept.names.len() && kept.names[mnid_rg] == "rev" {
+                    rtid_rg: kept_type_id(^m, p, kept, program_walk, rty)
+                    itid_rg: kept_type_id(^m, p, kept, program_walk, nty)
+                    kept_wire_builtin_op(^m, p, "#direct.rt.range_rev", [foundation.TypeID]{rtid_rg}, itid_rg, rtid_rg, foundation.TBuiltinOp.RangeRev)
+                }
+            } else if walk_mod.type_sized(U32{rty}) {
+                mnid_fx: Int{program_walk.methods.row_name[na]}
+                if mnid_fx >= 0 && mnid_fx < kept.names.len() {
+                    fmn: kept.names[mnid_fx]
+                    if fmn == "rotate_left" || fmn == "rotate_right" {
+                        kept_wire_rotate(^m, p, if fmn == "rotate_right" { 1 } else { 0 }, Int{U32{rty} - walk_mod.TYPE_SIZED})
+                    }
+                }
+            } else if U32{rty} == walk_mod.TYPE_STRING {
+                mnid_s: Int{program_walk.methods.row_name[na]}
+                if mnid_s >= 0 && mnid_s < kept.names.len() {
+                    smn: kept.names[mnid_s]
+                    if smn == "split" {
+                        kept_wire_core_role(^m, p, "StringSplit")
+                    } else if smn == "rsplit" {
+                        kept_wire_core_role(^m, p, "StringRsplit")
+                    } else if smn == "trim_newlines" {
+                        kept_wire_core_role(^m, p, "StringTrimNewlines")
+                    } else if smn == "compare_version" {
+                        kept_wire_core_role(^m, p, "StringCompareVersion")
+                    } else if smn == "first_lines" {
+                        kept_wire_core_role(^m, p, "StringFirstLines")
+                    } else if smn == "last_lines" {
+                        kept_wire_core_role(^m, p, "StringLastLines")
+                    } else if smn == "has_line_prefix" {
+                        kept_wire_core_role(^m, p, "StringHasLinePrefix")
+                    } else if smn == "istitle" {
+                        kept_wire_core_role(^m, p, "StringIsTitle")
+                    } else if smn == "tsv_records" {
+                        kept_wire_core_role(^m, p, "StringTSVRecords")
+                    } else if smn == "matches" {
+                        kept_wire_core_role(^m, p, "StringMatches")
+                    } else if smn == "match" {
+                        kept_wire_core_role(^m, p, "StringMatch")
+                    } else if smn == "has_line" {
+                        kept_wire_core_role(^m, p, "StringHasLine")
+                    } else if smn == "parse" || smn == "to_int" {
+                        parse_err_s: type_make2(^m, p, foundation.TypeView.Named{name: "ParseError"})
+                        rtid_p: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_INT, err: parse_err_s}))
+                        kept_wire_builtin_op(^m, p, "#direct.rt.int_parse", [foundation.TypeID]{foundation.TYPE_ID_STRING}, rtid_p, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.ParseInt)
+                    } else if smn == "to_float" {
+                        parse_err_f: type_make2(^m, p, foundation.TypeView.Named{name: "ParseError"})
+                        rtid_p: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_FLOAT, err: parse_err_f}))
+                        kept_wire_builtin_op(^m, p, "#direct.rt.float_parse", [foundation.TypeID]{foundation.TYPE_ID_STRING}, rtid_p, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.ParseFloat)
+                    } else if smn == "try_push" {
+                        rtid_p: kept_type_id(^m, p, kept, program_walk, nty)
+                        kept_wire_str_try_push(^m, p, rtid_p)
+                    } else if smn == "partition" {
+                        rtid_p: kept_type_id(^m, p, kept, program_walk, nty)
+                        kept_wire_builtin_op(^m, p, "#direct.rt.str_partition", [foundation.TypeID]{foundation.TYPE_ID_STRING, foundation.TYPE_ID_STRING}, rtid_p, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.StringMethod{symbol: "jet_text_parse_partition"})
+                    } else if smn == "rpartition" {
+                        rtid_p: kept_type_id(^m, p, kept, program_walk, nty)
+                        kept_wire_builtin_op(^m, p, "#direct.rt.str_rpartition", [foundation.TypeID]{foundation.TYPE_ID_STRING, foundation.TYPE_ID_STRING}, rtid_p, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.StringMethod{symbol: "jet_text_parse_rpartition"})
+                    }
+                }
+            } else if U32{rty} == walk_mod.TYPE_INT {
+                mnid_i: Int{program_walk.methods.row_name[na]}
+                if mnid_i >= 0 && mnid_i < kept.names.len() && kept.names[mnid_i] == "to_radix" {
+                    kept_wire_builtin_op(^m, p, "#direct.rt.int_to_radix", [foundation.TypeID]{foundation.TYPE_ID_INT, foundation.TYPE_ID_INT}, foundation.TYPE_ID_STRING, foundation.TYPE_ID_INT, foundation.TBuiltinOp.IntToRadix)
+                }
+            } else if U32{rty} == walk_mod.TYPE_UNIT {
+                mnid_u: Int{program_walk.methods.row_name[na]}
+                if mnid_u >= 0 && mnid_u < kept.names.len() {
+                    umn: kept.names[mnid_u]
+                    if umn == "parse" && nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_RESULT {
+                        ok_u: program_walk.type_row[nty]
+                        parse_err_u: type_make2(^m, p, foundation.TypeView.Named{name: "ParseError"})
+                        if ok_u == walk_mod.TYPE_INT {
+                            rtid_u: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_INT, err: parse_err_u}))
+                            kept_wire_builtin_op(^m, p, "#direct.rt.int_parse", [foundation.TypeID]{foundation.TYPE_ID_STRING}, rtid_u, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.ParseInt)
+                        } else if ok_u == walk_mod.TYPE_FLOAT {
+                            rtid_u: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_FLOAT, err: parse_err_u}))
+                            kept_wire_builtin_op(^m, p, "#direct.rt.float_parse", [foundation.TypeID]{foundation.TYPE_ID_STRING}, rtid_u, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.ParseFloat)
+                        }
+                    } else if umn == "from_radix" && nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_RESULT {
+                        parse_err_r: type_make2(^m, p, foundation.TypeView.Named{name: "ParseError"})
+                        rtid_u: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_INT, err: parse_err_r}))
+                        kept_wire_builtin_op(^m, p, "#direct.rt.int_from_radix", [foundation.TypeID]{foundation.TYPE_ID_STRING, foundation.TYPE_ID_INT}, rtid_u, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.IntFromRadix)
+                    } else if umn == "from_bytes" && nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_RESULT && program_walk.type_row[nty] == walk_mod.TYPE_STRING {
+                        utf8_err_u: type_make2(^m, p, foundation.TypeView.Named{name: "UTF8Error"})
+                        rtid_u: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_STRING, err: utf8_err_u}))
+                        u8_list_tid: type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_U8})
+                        kept_wire_builtin_op(^m, p, "#direct.rt.str_from_bytes", [foundation.TypeID]{u8_list_tid}, rtid_u, u8_list_tid, foundation.TBuiltinOp.StringFromBytes)
+                    } else if umn == "from_byte" && U32{nty} == walk_mod.TYPE_STRING {
+                        kept_wire_core_role(^m, p, "StringFromByte")
+                    } else if umn == "from_csize" && U32{nty} == walk_mod.TYPE_INT {
+                        kept_wire_core_role(^m, p, "IntFromCSize")
+                    } else if (umn == "try_new" || umn == "try_with_capacity") && nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_RESULT && program_walk.type_kind[Int{program_walk.type_row[nty]}] == walk_mod.KIND_LIST {
+                        rtid_u: kept_type_id(^m, p, kept, program_walk, nty)
+                        kept_wire_list_try(^m, p, rtid_u, umn == "try_with_capacity")
+                    } else if umn == "new" && nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[nty]}] == program_walk.heads.atomic {
+                        cr_a: Int{program_walk.type_row[nty]}
+                        if Int{program_walk.core_start[cr_a]} < Int{program_walk.core_start[cr_a + 1]} {
+                            atid_u: kept_type_id(^m, p, kept, program_walk, nty)
+                            stid_u: kept_type_id(^m, p, kept, program_walk, Int{program_walk.core_part[Int{program_walk.core_start[cr_a]}]})
+                            kept_wire_atomic_op(^m, p, atid_u, stid_u, "new")
+                        }
+                    }
+                }
+            }
+            if nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_LIST {
+                kept_register_type(^m, p, ^b, kept, program_walk, nty, ^scratch, stamp, true)
+                kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.type_row[nty]}, ^scratch, stamp, false, m.user_values, true, true)
+            } else if nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_OPTION {
+                kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.type_row[nty]}, ^scratch, stamp, false, false, true, true)
+            }
+            if program_walk.methods.row_access[na] == walk_mod.ACCESS_CHANGE {
+                kept_mark_write_place_unique(^m, p, ^b, kept, given, program_walk, Int{recv_raw}, ^scratch, stamp)
+            }
+            kept_wire_map_roles(^m, p, kept, program_walk, rty, ^scratch, core_reach.ROLE_BIT_MAP, core_reach.CORE_MAP_ROLES)
+            rmax_m: Int{program_walk.methods.row_max[na]}
+            rmin_m: Int{program_walk.methods.row_min[na]}
+            ^passed_m: rmax_m
+            if rmin_m != rmax_m {
+                passed_m = 0
+                loop passed_m < rmax_m && nb + 1 + passed_m < given.body.list.len() && given.body.list[nb + 1 + passed_m] != walk_mod.FIELD_OPEN {
+                    passed_m += 1
+                }
+            }
+            if na < kept.method.len() && kept.method[na] != "" {
+                mrow: kept_checked_row(p, ^scratch.kept_method_rows, na, kept.method[na])
+                if mrow >= 0 {
+                    ob_len: kept_owner_count(p, ^scratch.kept_owner_counts, mrow)
+                    gp_len: p.functions[mrow].generic_params.len()
+                    if ob_len == 0 && gp_len == 0 {
+                        if passed_m < rmax_m {
+                            tid_m: function_row_id(^m, p, mrow, [foundation.TypeID]{}) ?? -1
+                            kept_wire_method_defaults(^m, p, mrow, [foundation.TypeID]{}, tid_m, passed_m)
+                        }
+                    } else {
+                        owner_ty_i: if U32{rty} != walk_mod.TYPE_UNIT { rty } else { nty }
+                        ^oargs: [foundation.TypeID]{}
+                        if ob_len > 0 && U32{owner_ty_i} != walk_mod.TYPE_UNIT && U32{owner_ty_i} != walk_mod.TYPE_NEVER {
+                            owner_tid: kept_type_id(^m, p, kept, program_walk, owner_ty_i)
+                            if !foundation.type_is_none(owner_tid) {
+                                if owner_args2(^m, p, p.functions[mrow], owner_tid) == .Val(found_o) { oargs = found_o }
+                            }
+                        }
+                        if gp_len == 0 {
+                            if oargs.len() == ob_len && oargs.len() > 0 {
+                                tid_m: function_row_id(^m, p, mrow, oargs) ?? -1
+                                if passed_m < rmax_m {
+                                    kept_wire_method_defaults(^m, p, mrow, oargs, tid_m, passed_m)
+                                }
+                            }
+                        } else {
+                            mgnames: generic_names(p, p.functions[mrow])
+                            if mgnames.len() > 0 {
+                                ^mbound: [loop _ in 0..<mgnames.len() { foundation.type_none() }]
+                                loop oi in 0..<oargs.len() {
+                                    if oi < mbound.len() { mbound[oi] = oargs[oi] }
+                                }
+                                loop pi in 0..<p.functions[mrow].params.len() {
+                                    lidx: nb + 1 + pi
+                                    if lidx >= 0 && lidx < given.body.list.len() && given.body.list[lidx] != walk_mod.FIELD_OPEN {
+                                        anode: Int{given.body.list[lidx]}
+                                        if anode >= 0 && anode < given.body.node_type.len() {
+                                            atid: kept_type_id(^m, p, kept, program_walk, Int{given.body.node_type[anode]})
+                                            kept_infer_type_param(m, p, p.functions[mrow].params[pi].ty, atid, mgnames, ^mbound)
+                                        }
+                                    }
+                                }
+                                if !foundation.type_is_none(p.functions[mrow].ret) && U32{nty} != walk_mod.TYPE_UNIT {
+                                    rtid: kept_type_id(^m, p, kept, program_walk, nty)
+                                    kept_infer_type_param(m, p, p.functions[mrow].ret, rtid, mgnames, ^mbound)
+                                }
+                                ^mall_bound: true
+                                loop bt in mbound { if foundation.type_is_none(bt) { mall_bound = false } }
+                                if mall_bound {
+                                    tid_m: function_row_id(^m, p, mrow, mbound) ?? -1
+                                    if passed_m < rmax_m {
+                                        kept_wire_method_defaults(^m, p, mrow, mbound, tid_m, passed_m)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        margc: Int{program_walk.methods.row_max[na]}
+        mfirst: Int{program_walk.methods.row_start[na]}
+        loop ai in 0..<margc {
+            if mfirst + ai < program_walk.methods.arg_access.len() && program_walk.methods.arg_access[mfirst + ai] == walk_mod.ACCESS_CHANGE {
+                if nb + 1 + ai < given.body.list.len() && given.body.list[nb + 1 + ai] != walk_mod.FIELD_OPEN {
+                    kept_mark_write_place_unique(^m, p, ^b, kept, given, program_walk, Int{given.body.list[nb + 1 + ai]}, ^scratch, stamp)
+                }
+            }
+        }
+    }
+}
+
+// Signatures and nested types may already have registered this row.
+// A completed clone decision and list uniqueness need no replay.
+priv kept_demand_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_mod.CoreKept, program: walk_mod.Program, ty: Int, scratch: ^Scratch, stamp: Int) {
+    if scratch.kept_type_stamp[ty] != stamp {
+        kept_register_type(^m, p, ^b, kept, program, ty, ^scratch, stamp, false)
+    }
+    flags: scratch.kept_flags[ty]
+    if (flags & U8{9}) != U8{9} && (flags & U8{16}) == U8{0} {
+        scratch.kept_demands.push(ty)
+    } else if program.type_kind[ty] == walk_mod.KIND_LIST && (flags & U8{2}) == U8{0} {
+        scratch.kept_demands.push(ty)
+    }
+}
+
+// Only plain Direct edges may bypass local stub creation. Any later
+// operand-bearing reference still obtains its own ID via function_row_id.
+priv kept_reach_plain: fn(m: ^Module, p: Program, scratch: ^Scratch, row: Int) -> Bool {
+    if scratch.wave_shells && is_kept_direct(p, row) {
+        scratch.wave_targets.push(row)
+        return true
+    }
+    function_row_id(^m, p, row, [foundation.TypeID]{}) != None
+}
+
+priv build_retained_walk_body: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody, kept: shared3_mod.CoreKept, given: shared3_mod.CoreKeptBody, program_walk: walk_mod.Program, part_idx: Int, scratch: ^Scratch) {
+    scratch.kept_calls.clear()
+    scratch.kept_nodes.clear()
+    scratch.kept_fns.clear()
+    scratch.kept_tasks.clear()
+    scratch.kept_demands.clear()
+    if scratch.kept_demand_stamp.len() == 0 {
+        types: program_walk.type_kind.len()
+        scratch.kept_demand_stamp.try_reserve(types) !! ()
+        scratch.kept_snapshot_stamp.try_reserve(types) !! ()
+        scratch.kept_type_rows.try_reserve(types) !! ()
+        scratch.kept_empty_fields_part.try_reserve(types) !! ()
+        scratch.kept_flags.try_reserve(types) !! ()
+        scratch.kept_type_stamp.try_reserve(types) !! ()
+    }
+    loop scratch.kept_demand_stamp.len() < program_walk.type_kind.len() {
+        scratch.kept_demand_stamp.push(0)
+        scratch.kept_snapshot_stamp.push(0)
+    }
+    loop at in 0..<given.body.fact_kind.len() {
+        kind: given.body.fact_kind[at]
+        if kind != walk_mod.FACT_CALLS && kind != walk_mod.FACT_ROW { skip }
+        called: kind == walk_mod.FACT_CALLS
+        if called { scratch.kept_calls.push(at) }
+        target: Int{given.body.fact_a[at]}
+        if (called && target >= kept.key.len()) || (!called && target >= kept.method.len()) { skip }
+        if called && target == given.function && m.stop_points {
+            b.f.stack_check = true
+        }
+        // A worker owns one module. A plain target only needs to be
+        // enqueued once there. Recursion and call-site matching above
+        // still see every fact, and trait dispatch stays site-specific.
+        if called {
+            if target < scratch.kept_calls_bound.len() && scratch.kept_calls_bound[target] { skip }
+            if kept.key[target] == "" {
+                slot: kept_trait_slot(p, kept, given, program_walk, target, given.body.fact_b[at])
+                if slot >= 0 { kept_wire_trait(^m, p, kept, program_walk, target, slot, function) }
+            } else {
+                r: kept_cached_call(p, ^scratch.kept_call_rows, target, kept.key[target])
+                if r >= 0 && (p.functions[r].generic_params.len() > 0 || kept_owner_count(p, ^scratch.kept_owner_counts, r) > 0) {
+                    // Only the declaration test is final. Each NODE_CALL still
+                    // infers and queues its own concrete instantiation below.
+                    loop scratch.kept_calls_bound.len() <= target { scratch.kept_calls_bound.push(false) }
+                    scratch.kept_calls_bound[target] = true
+                    skip
+                }
+                if r < 0 || !kept_reach_plain(^m, p, ^scratch, r) {
+                    if foreign_of(p, kept.key[target]) == .Val(foreign) {
+                        kept_wire_foreign(^m, p, kept.key[target], foreign)
+                        skip
+                    }
+                    st: if r >= 0 { p.functions[r].stand_in } else { false }
+                    kd: if r >= 0 { is_kept_direct(p, r) } else { false }
+                    panic("build_retained_walk_shell({function.name}): function_id({kept.key[target]}) == None (row={r} stand_in={st} kept_direct={kd})")
+                }
+                loop scratch.kept_calls_bound.len() <= target { scratch.kept_calls_bound.push(false) }
+                scratch.kept_calls_bound[target] = true
+            }
+        } else if kept.method[target] != "" {
+            if target < scratch.kept_methods_bound.len() && scratch.kept_methods_bound[target] { skip }
+            mrow: kept_checked_row(p, ^scratch.kept_method_rows, target, kept.method[target])
+            if mrow >= 0 {
+                if p.functions[mrow].generic_params.len() == 0 && kept_owner_count(p, ^scratch.kept_owner_counts, mrow) == 0 {
+                    if kept_reach_plain(^m, p, ^scratch, mrow) {
+                        loop scratch.kept_methods_bound.len() <= target { scratch.kept_methods_bound.push(false) }
+                        scratch.kept_methods_bound[target] = true
+                    }
+                }
+            }
+        }
+    }
+    // Base IDs persist across parts. Local IDs share the same dense columns,
+    // but only entries touched in the previous part need invalidation.
+    if scratch.kept_part != part_idx {
+        scratch.kept_part = part_idx
+        loop ty in scratch.kept_local_types {
+            scratch.kept_type_rows[ty] = -2
+            scratch.kept_flags[ty] = U8{0}
+            scratch.kept_type_stamp[ty] = 0
+        }
+        scratch.kept_local_types.clear()
+    }
+    loop scratch.kept_type_rows.len() < program_walk.type_kind.len() {
+        scratch.kept_type_rows.push(-2)
+        scratch.kept_flags.push(U8{0})
+        scratch.kept_type_stamp.push(0)
+    }
+    scratch.kept_stamp += 1
+    stamp: scratch.kept_stamp
+    loop slot in 0..<b.f.param_count {
+        row: b.f.slot_type[slot]
+        loop scratch.kept_anchor_stamp.len() <= row { scratch.kept_anchor_stamp.push(0) }
+        scratch.kept_anchor_stamp[row] = stamp
+    }
+    if given.body.returns != walk_mod.TYPE_UNIT && given.body.returns != walk_mod.TYPE_NONE {
+        kept_register_type(^m, p, ^b, kept, program_walk, Int{given.body.returns}, ^scratch, stamp, false)
+    }
+    if given.body.fails != walk_mod.TYPE_NONE {
+        kept_register_type(^m, p, ^b, kept, program_walk, Int{given.body.fails}, ^scratch, stamp, false)
+        if given.function >= 0 && given.function < program_walk.func_result.len() {
+            kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.func_result[given.function]}, ^scratch, stamp, false)
+        }
+    }
+    if given.function >= 0 && given.function + 1 < program_walk.func_start.len() {
+        loop at in Int{program_walk.func_start[given.function]}..<Int{program_walk.func_start[given.function + 1]} {
+            kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.param_type[at] & walk_mod.PARAM_TYPE}, ^scratch, stamp, false)
+        }
+    }
+    // Keep first-use anchor order, then replay only the explicit demands
+    // after statement helpers. Speculative clones must come last.
+    loop local_ty in given.body.local_type {
+        ty: Int{local_ty}
+        if ty >= program_walk.type_kind.len() || scratch.kept_demand_stamp[ty] == stamp { skip }
+        scratch.kept_demand_stamp[ty] = stamp
+        kept_demand_type(^m, p, ^b, kept, program_walk, ty, ^scratch, stamp)
+    }
+    ^matched: 0
+    loop (n, nk) in given.body.node_kind {
+        ty: Int{given.body.node_type[n]}
+        if ty < program_walk.type_kind.len() && scratch.kept_demand_stamp[ty] != stamp {
+            scratch.kept_demand_stamp[ty] = stamp
+            kept_demand_type(^m, p, ^b, kept, program_walk, ty, ^scratch, stamp)
+        }
+        if nk == walk_mod.NODE_FN {
+            scratch.kept_fns.push(n)
+        } else if nk == walk_mod.NODE_TASK {
+            scratch.kept_tasks.push(n)
+        } else if nk == walk_mod.NODE_CALL {
+            // Replace consumed fact indices with their matching node indices.
+            if matched < scratch.kept_calls.len() {
+                fact: scratch.kept_calls[matched]
+                if given.body.fact_a[fact] == given.body.node_b[n] && given.body.fact_b[fact] == given.body.node_expr[n] {
+                    scratch.kept_calls[matched] = n
+                    matched += 1
+                }
+            }
+            scratch.kept_nodes.push(n)
+        } else if nk == walk_mod.NODE_LOCAL && given.body.node_taken[n] < U8{2} {
+            skip
+        } else if (nk == walk_mod.NODE_LOCAL || nk == walk_mod.NODE_CONST || nk == walk_mod.NODE_FIELD || nk == walk_mod.NODE_DEFAULT) && ty < program_walk.type_kind.len() && (scratch.kept_flags[ty] & U8{9}) == U8{9} {
+            // These nodes can only request copy and boxed copy. Both
+            // decisions are final, and this body's anchor was recorded above.
+            skip
+        } else if walk_mod.binary_kind(nk) {
+            bop: Int{nk - walk_mod.NODE_BINARY}
+            if bop == 13 || bop == 14 { scratch.kept_nodes.push(n) }
+        } else if nk == walk_mod.NODE_VALUE && ty < program_walk.type_kind.len() {
+            // Only constructors with owned payloads and list equality
+            // have follow-up work in the helper pass below.
+            kind: program_walk.type_kind[ty]
+            if U32{ty} == walk_mod.TYPE_BOOL || kind == walk_mod.KIND_CORE || kind == walk_mod.KIND_OPTION || kind == walk_mod.KIND_RESULT {
+                scratch.kept_nodes.push(n)
+            }
+        } else if nk != walk_mod.NODE_LITERAL && nk != walk_mod.NODE_CONVERT && nk != walk_mod.NODE_CHAR && nk != walk_mod.NODE_RANGE && nk != walk_mod.NODE_CHOICE && nk != walk_mod.NODE_PATTERN && nk != walk_mod.NODE_MOVE && nk != walk_mod.NODE_FOUND && nk != walk_mod.NODE_CALLED && nk != walk_mod.NODE_STOP {
+            scratch.kept_nodes.push(n)
+        }
+    }
+    loop scratch.kept_calls.len() > matched { _: scratch.kept_calls.pop() }
+    build_retained_statements(^m, p, ^b, kept, given, program_walk, ^scratch, stamp)
     ^fact_i: 0
-    loop n in 0..<given.body.node_kind.len() {
+    loop demand in 0..<scratch.kept_nodes.len() {
+        n: scratch.kept_nodes[demand]
         nk: given.body.node_kind[n]
         nty: Int{given.body.node_type[n]}
         na: Int{given.body.node_a[n]}
@@ -9617,7 +10451,7 @@ priv build_retained_walk_body: fn(m: ^Module, p: Program, b: ^Builder, function:
                     kept_mark_write_place_unique(^m, p, ^b, kept, given, program_walk, n, ^scratch, stamp)
                 }
                 if na >= 0 && na < given.body.node_type.len() {
-                    kept_wire_map_roles(^m, p, kept, program_walk, Int{given.body.node_type[na]})
+                    kept_wire_map_roles(^m, p, kept, program_walk, Int{given.body.node_type[na]}, ^scratch, core_reach.ROLE_BIT_MAP_INDEX, KEPT_MAP_INDEX)
                 }
             }
         } else if nk == walk_mod.NODE_TEXT {
@@ -9646,327 +10480,11 @@ priv build_retained_walk_body: fn(m: ^Module, p: Program, b: ^Builder, function:
                 kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.type_row[nty]}, ^scratch, stamp, false, false, true, true)
             }
         } else if nk == walk_mod.NODE_MAP {
-            kept_wire_map_roles(^m, p, kept, program_walk, nty)
+            kept_wire_map_roles(^m, p, kept, program_walk, nty, ^scratch, core_reach.ROLE_BIT_MAP_LITERAL, KEPT_MAP_LITERAL)
         } else if nk == walk_mod.NODE_CALL {
-            loop fact_i < given.body.fact_kind.len() && given.body.fact_kind[fact_i] != walk_mod.FACT_CALLS { fact_i += 1 }
-            is_fn_call: fact_i < given.body.fact_kind.len() && given.body.fact_a[fact_i] == given.body.node_b[n] && given.body.fact_b[fact_i] == given.body.node_expr[n]
-            if is_fn_call {
-                fact_i += 1
-                if nb >= 0 && nb + 1 < program_walk.func_start.len() {
-                    cfirst: Int{program_walk.func_start[nb]}
-                    cend: Int{program_walk.func_start[nb + 1]}
-                    loop cat in cfirst..<cend {
-                        if (program_walk.param_type[cat] & (walk_mod.PARAM_WRITE | walk_mod.PARAM_TAKE)) == U32{0} {
-                            arg_at: na + cat - cfirst
-                            if arg_at < given.body.list.len() && given.body.list[arg_at] != walk_mod.FIELD_OPEN {
-                                arg: Int{given.body.list[arg_at]}
-                                if arg < n && join.feed.disturbed(given.body, program_walk, arg, n - 1) {
-                                    kept_snapshot_copy(^m, p, ^b, kept, program_walk, Int{given.body.node_type[arg]}, ^scratch, stamp, ^snapshot_types)
-                                }
-                            }
-                        }
-                        if (program_walk.param_type[cat] & walk_mod.PARAM_WRITE) != U32{0} {
-                            lidx: na + cat - cfirst
-                            if lidx >= 0 && lidx < given.body.list.len() && given.body.list[lidx] != walk_mod.FIELD_OPEN {
-                                kept_mark_write_place_unique(^m, p, ^b, kept, given, program_walk, Int{given.body.list[lidx]}, ^scratch, stamp)
-                            }
-                        }
-                    }
-                    if nb < kept.key.len() && kept.key[nb] != "" {
-                        if function_row2(p, kept.key[nb]) == .Val(crow) {
-                            gnames: generic_names(p, p.functions[crow])
-                            if gnames.len() > 0 && owner_binders(p, p.functions[crow]).len() == 0 {
-                                ^bound: [loop _ in 0..<gnames.len() { foundation.type_none() }]
-                                loop pi in 0..<p.functions[crow].params.len() {
-                                    lidx: na + pi
-                                    if lidx >= 0 && lidx < given.body.list.len() && given.body.list[lidx] != walk_mod.FIELD_OPEN {
-                                        anode: Int{given.body.list[lidx]}
-                                        if anode >= 0 && anode < given.body.node_type.len() {
-                                            atid: kept_type_id(^m, p, kept, program_walk, Int{given.body.node_type[anode]})
-                                            kept_infer_type_param(m, p, p.functions[crow].params[pi].ty, atid, gnames, ^bound)
-                                        }
-                                    }
-                                }
-                                if !foundation.type_is_none(p.functions[crow].ret) && U32{nty} != walk_mod.TYPE_UNIT {
-                                    rtid: kept_type_id(^m, p, kept, program_walk, nty)
-                                    kept_infer_type_param(m, p, p.functions[crow].ret, rtid, gnames, ^bound)
-                                }
-                                ^all_bound: true
-                                loop bt in bound { if foundation.type_is_none(bt) { all_bound = false } }
-                                if all_bound {
-                                    ^_: function_row_id(^m, p, crow, bound)
-                                }
-                            }
-                        }
-                    }
-                }
-            } else if na >= 0 && na < given.body.node_type.len() {
-                aty: Int{given.body.node_type[na]}
-                if aty < program_walk.type_kind.len() && program_walk.type_kind[aty] == walk_mod.KIND_LIST {
-                    kept_register_type(^m, p, ^b, kept, program_walk, aty, ^scratch, stamp, true)
-                    if m.user_values && nb > 0 {
-                        kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.type_row[aty]}, ^scratch, stamp, false, true)
-                    }
-                }
-            }
+            build_retained_call(^m, p, ^b, kept, given, program_walk, ^scratch, stamp, n, nty, na, nb, ^fact_i)
         } else if nk == walk_mod.NODE_METHOD {
-            if na >= 0 && na < program_walk.methods.row_owner.len() && nb >= 0 && nb < given.body.list.len() {
-                recv_raw: given.body.list[nb]
-                if recv_raw != walk_mod.FIELD_OPEN && Int{recv_raw} < given.body.node_type.len() {
-                    rty: Int{given.body.node_type[Int{recv_raw}]}
-                    if program_walk.methods.row_owner[na] == walk_mod.OWNER_LIST && rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_LIST {
-                        kept_register_type(^m, p, ^b, kept, program_walk, rty, ^scratch, stamp, true)
-                        kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.type_row[rty]}, ^scratch, stamp, false, true, true, true)
-                        kept_wire_eq_rec(^m, p, kept, program_walk, Int{program_walk.type_row[rty]}, 8)
-                        mnid_l: Int{program_walk.methods.row_name[na]}
-                        if mnid_l >= 0 && mnid_l < kept.names.len() && kept.names[mnid_l] == "lazy" {
-                            ltid_l: kept_type_id(^m, p, kept, program_walk, rty)
-                            itid_l: kept_type_id(^m, p, kept, program_walk, nty)
-                            if !foundation.type_is_none(ltid_l) && !foundation.type_is_none(itid_l) {
-                                if value_type2(^m, p, ltid_l) == .Val(lrow_l) {
-                                    kept_wire_builtin_op(^m, p, "#direct.rt.list_lazy<{row_key2(m, lrow_l)}>", [foundation.TypeID]{ltid_l}, itid_l, ltid_l, foundation.TBuiltinOp.ListLazy)
-                                }
-                            }
-                        }
-                    } else if rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.view {
-                        vr_c: Int{program_walk.type_row[rty]}
-                        if Int{program_walk.core_start[vr_c]} < Int{program_walk.core_start[vr_c + 1]} {
-                            kept_wire_eq_rec(^m, p, kept, program_walk, Int{program_walk.core_part[Int{program_walk.core_start[vr_c]}]}, 8)
-                        }
-                    } else if rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.iter {
-                        kept_wire_unary_core_role(^m, p, kept, program_walk, rty, "IterToList")
-                        kept_wire_unary_core_role(^m, p, kept, program_walk, rty, "IterPull")
-                    } else if rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.atomic {
-                        ar_c: Int{program_walk.type_row[rty]}
-                        if Int{program_walk.core_start[ar_c]} < Int{program_walk.core_start[ar_c + 1]} {
-                            mnid_a: Int{program_walk.methods.row_name[na]}
-                            if mnid_a >= 0 && mnid_a < kept.names.len() {
-                                amn: kept.names[mnid_a]
-                                aop: if amn == "load" || amn == "observe" { "load" } else if amn == "store" || amn == "publish" { "store" } else if amn == "add" { "add" } else if amn == "try_add" { "try_add" } else if amn == "compare_exchange" { "cas" } else { "" }
-                                if aop != "" {
-                                    atid_a: kept_type_id(^m, p, kept, program_walk, rty)
-                                    stid_a: kept_type_id(^m, p, kept, program_walk, Int{program_walk.core_part[Int{program_walk.core_start[ar_c]}]})
-                                    rtid_a: if aop == "try_add" { kept_type_id(^m, p, kept, program_walk, nty) } else { foundation.type_none() }
-                                    kept_wire_atomic_op(^m, p, atid_a, stid_a, aop, rtid_a)
-                                }
-                            }
-                        }
-                    } else if rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && (program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.sender || program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.receiver) {
-                        mnid_ch: Int{program_walk.methods.row_name[na]}
-                        if mnid_ch >= 0 && mnid_ch < kept.names.len() {
-                            cmn: kept.names[mnid_ch]
-                            is_snd: program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.sender
-                            if (is_snd && (cmn == "send" || cmn == "try_send" || cmn == "close")) || (!is_snd && (cmn == "receive" || cmn == "try_receive" || cmn == "close" || cmn == "is_ready" || cmn == "is_canceled")) {
-                                mkey_ch: if na < kept.method.len() { kept.method[na].copy() } else { "" }
-                                kept_wire_channel_method(^m, p, kept, program_walk, rty, is_snd, cmn, mkey_ch, ^scratch)
-                            }
-                        }
-                    } else if rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.task {
-                        mnid_tk: Int{program_walk.methods.row_name[na]}
-                        if mnid_tk >= 0 && mnid_tk < kept.names.len() {
-                            tmn: kept.names[mnid_tk]
-                            if tmn == "detach" || tmn == "join" || tmn == "cancel" {
-                                ttid_tk: kept_type_id(^m, p, kept, program_walk, rty)
-                                rtid_tk: if tmn == "join" { kept_type_id(^m, p, kept, program_walk, nty) } else { foundation.type_none() }
-                                kept_wire_task_method(^m, p, ttid_tk, rtid_tk, tmn)
-                            }
-                        }
-                    } else if U32{rty} == walk_mod.TYPE_RANGE || (rty < program_walk.type_kind.len() && program_walk.type_kind[rty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[rty]}] == program_walk.heads.range) {
-                        mnid_rg: Int{program_walk.methods.row_name[na]}
-                        if mnid_rg >= 0 && mnid_rg < kept.names.len() && kept.names[mnid_rg] == "rev" {
-                            rtid_rg: kept_type_id(^m, p, kept, program_walk, rty)
-                            itid_rg: kept_type_id(^m, p, kept, program_walk, nty)
-                            kept_wire_builtin_op(^m, p, "#direct.rt.range_rev", [foundation.TypeID]{rtid_rg}, itid_rg, rtid_rg, foundation.TBuiltinOp.RangeRev)
-                        }
-                    } else if walk_mod.type_sized(U32{rty}) {
-                        mnid_fx: Int{program_walk.methods.row_name[na]}
-                        if mnid_fx >= 0 && mnid_fx < kept.names.len() {
-                            fmn: kept.names[mnid_fx]
-                            if fmn == "rotate_left" || fmn == "rotate_right" {
-                                kept_wire_rotate(^m, p, if fmn == "rotate_right" { 1 } else { 0 }, Int{U32{rty} - walk_mod.TYPE_SIZED})
-                            }
-                        }
-                    } else if U32{rty} == walk_mod.TYPE_STRING {
-                        mnid_s: Int{program_walk.methods.row_name[na]}
-                        if mnid_s >= 0 && mnid_s < kept.names.len() {
-                            smn: kept.names[mnid_s]
-                            if smn == "split" {
-                                kept_wire_core_role(^m, p, "StringSplit")
-                            } else if smn == "rsplit" {
-                                kept_wire_core_role(^m, p, "StringRsplit")
-                            } else if smn == "trim_newlines" {
-                                kept_wire_core_role(^m, p, "StringTrimNewlines")
-                            } else if smn == "compare_version" {
-                                kept_wire_core_role(^m, p, "StringCompareVersion")
-                            } else if smn == "first_lines" {
-                                kept_wire_core_role(^m, p, "StringFirstLines")
-                            } else if smn == "last_lines" {
-                                kept_wire_core_role(^m, p, "StringLastLines")
-                            } else if smn == "has_line_prefix" {
-                                kept_wire_core_role(^m, p, "StringHasLinePrefix")
-                            } else if smn == "istitle" {
-                                kept_wire_core_role(^m, p, "StringIsTitle")
-                            } else if smn == "tsv_records" {
-                                kept_wire_core_role(^m, p, "StringTSVRecords")
-                            } else if smn == "matches" {
-                                kept_wire_core_role(^m, p, "StringMatches")
-                            } else if smn == "match" {
-                                kept_wire_core_role(^m, p, "StringMatch")
-                            } else if smn == "has_line" {
-                                kept_wire_core_role(^m, p, "StringHasLine")
-                            } else if smn == "parse" || smn == "to_int" {
-                                parse_err_s: type_make2(^m, p, foundation.TypeView.Named{name: "ParseError"})
-                                rtid_p: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_INT, err: parse_err_s}))
-                                kept_wire_builtin_op(^m, p, "#direct.rt.int_parse", [foundation.TypeID]{foundation.TYPE_ID_STRING}, rtid_p, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.ParseInt)
-                            } else if smn == "to_float" {
-                                parse_err_f: type_make2(^m, p, foundation.TypeView.Named{name: "ParseError"})
-                                rtid_p: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_FLOAT, err: parse_err_f}))
-                                kept_wire_builtin_op(^m, p, "#direct.rt.float_parse", [foundation.TypeID]{foundation.TYPE_ID_STRING}, rtid_p, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.ParseFloat)
-                            } else if smn == "try_push" {
-                                rtid_p: kept_type_id(^m, p, kept, program_walk, nty)
-                                kept_wire_str_try_push(^m, p, rtid_p)
-                            } else if smn == "partition" {
-                                rtid_p: kept_type_id(^m, p, kept, program_walk, nty)
-                                kept_wire_builtin_op(^m, p, "#direct.rt.str_partition", [foundation.TypeID]{foundation.TYPE_ID_STRING, foundation.TYPE_ID_STRING}, rtid_p, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.StringMethod{symbol: "jet_text_parse_partition"})
-                            } else if smn == "rpartition" {
-                                rtid_p: kept_type_id(^m, p, kept, program_walk, nty)
-                                kept_wire_builtin_op(^m, p, "#direct.rt.str_rpartition", [foundation.TypeID]{foundation.TYPE_ID_STRING, foundation.TYPE_ID_STRING}, rtid_p, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.StringMethod{symbol: "jet_text_parse_rpartition"})
-                            }
-                        }
-                    } else if U32{rty} == walk_mod.TYPE_INT {
-                        mnid_i: Int{program_walk.methods.row_name[na]}
-                        if mnid_i >= 0 && mnid_i < kept.names.len() && kept.names[mnid_i] == "to_radix" {
-                            kept_wire_builtin_op(^m, p, "#direct.rt.int_to_radix", [foundation.TypeID]{foundation.TYPE_ID_INT, foundation.TYPE_ID_INT}, foundation.TYPE_ID_STRING, foundation.TYPE_ID_INT, foundation.TBuiltinOp.IntToRadix)
-                        }
-                    } else if U32{rty} == walk_mod.TYPE_UNIT {
-                        mnid_u: Int{program_walk.methods.row_name[na]}
-                        if mnid_u >= 0 && mnid_u < kept.names.len() {
-                            umn: kept.names[mnid_u]
-                            if umn == "parse" && nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_RESULT {
-                                ok_u: program_walk.type_row[nty]
-                                parse_err_u: type_make2(^m, p, foundation.TypeView.Named{name: "ParseError"})
-                                if ok_u == walk_mod.TYPE_INT {
-                                    rtid_u: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_INT, err: parse_err_u}))
-                                    kept_wire_builtin_op(^m, p, "#direct.rt.int_parse", [foundation.TypeID]{foundation.TYPE_ID_STRING}, rtid_u, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.ParseInt)
-                                } else if ok_u == walk_mod.TYPE_FLOAT {
-                                    rtid_u: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_FLOAT, err: parse_err_u}))
-                                    kept_wire_builtin_op(^m, p, "#direct.rt.float_parse", [foundation.TypeID]{foundation.TYPE_ID_STRING}, rtid_u, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.ParseFloat)
-                                }
-                            } else if umn == "from_radix" && nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_RESULT {
-                                parse_err_r: type_make2(^m, p, foundation.TypeView.Named{name: "ParseError"})
-                                rtid_u: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_INT, err: parse_err_r}))
-                                kept_wire_builtin_op(^m, p, "#direct.rt.int_from_radix", [foundation.TypeID]{foundation.TYPE_ID_STRING, foundation.TYPE_ID_INT}, rtid_u, foundation.TYPE_ID_STRING, foundation.TBuiltinOp.IntFromRadix)
-                            } else if umn == "from_bytes" && nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_RESULT && program_walk.type_row[nty] == walk_mod.TYPE_STRING {
-                                utf8_err_u: type_make2(^m, p, foundation.TypeView.Named{name: "UTF8Error"})
-                                rtid_u: foundation.type_or(kept_type_id(^m, p, kept, program_walk, nty), type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_STRING, err: utf8_err_u}))
-                                u8_list_tid: type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_U8})
-                                kept_wire_builtin_op(^m, p, "#direct.rt.str_from_bytes", [foundation.TypeID]{u8_list_tid}, rtid_u, u8_list_tid, foundation.TBuiltinOp.StringFromBytes)
-                            } else if umn == "from_byte" && U32{nty} == walk_mod.TYPE_STRING {
-                                kept_wire_core_role(^m, p, "StringFromByte")
-                            } else if umn == "from_csize" && U32{nty} == walk_mod.TYPE_INT {
-                                kept_wire_core_role(^m, p, "IntFromCSize")
-                            } else if (umn == "try_new" || umn == "try_with_capacity") && nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_RESULT && program_walk.type_kind[Int{program_walk.type_row[nty]}] == walk_mod.KIND_LIST {
-                                rtid_u: kept_type_id(^m, p, kept, program_walk, nty)
-                                kept_wire_list_try(^m, p, rtid_u, umn == "try_with_capacity")
-                            } else if umn == "new" && nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_CORE && program_walk.core_head[Int{program_walk.type_row[nty]}] == program_walk.heads.atomic {
-                                cr_a: Int{program_walk.type_row[nty]}
-                                if Int{program_walk.core_start[cr_a]} < Int{program_walk.core_start[cr_a + 1]} {
-                                    atid_u: kept_type_id(^m, p, kept, program_walk, nty)
-                                    stid_u: kept_type_id(^m, p, kept, program_walk, Int{program_walk.core_part[Int{program_walk.core_start[cr_a]}]})
-                                    kept_wire_atomic_op(^m, p, atid_u, stid_u, "new")
-                                }
-                            }
-                        }
-                    }
-                    if nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_LIST {
-                        kept_register_type(^m, p, ^b, kept, program_walk, nty, ^scratch, stamp, true)
-                        kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.type_row[nty]}, ^scratch, stamp, false, m.user_values, true, true)
-                    } else if nty < program_walk.type_kind.len() && program_walk.type_kind[nty] == walk_mod.KIND_OPTION {
-                        kept_register_type(^m, p, ^b, kept, program_walk, Int{program_walk.type_row[nty]}, ^scratch, stamp, false, false, true, true)
-                    }
-                    if program_walk.methods.row_access[na] == walk_mod.ACCESS_CHANGE {
-                        kept_mark_write_place_unique(^m, p, ^b, kept, given, program_walk, Int{recv_raw}, ^scratch, stamp)
-                    }
-                    kept_wire_map_roles(^m, p, kept, program_walk, rty)
-                    rmax_m: Int{program_walk.methods.row_max[na]}
-                    rmin_m: Int{program_walk.methods.row_min[na]}
-                    ^passed_m: rmax_m
-                    if rmin_m != rmax_m {
-                        passed_m = 0
-                        loop passed_m < rmax_m && nb + 1 + passed_m < given.body.list.len() && given.body.list[nb + 1 + passed_m] != walk_mod.FIELD_OPEN {
-                            passed_m += 1
-                        }
-                    }
-                    if na < kept.method.len() && kept.method[na] != "" {
-                        if function_row2(p, kept.method[na]) == .Val(mrow) {
-                            ob_len: owner_binders(p, p.functions[mrow]).len()
-                            gp_len: p.functions[mrow].generic_params.len()
-                            if ob_len == 0 && gp_len == 0 {
-                                if passed_m < rmax_m {
-                                    tid_m: function_row_id(^m, p, mrow, [foundation.TypeID]{}) ?? -1
-                                    kept_wire_method_defaults(^m, p, mrow, [foundation.TypeID]{}, tid_m, passed_m)
-                                }
-                            } else {
-                                owner_ty_i: if U32{rty} != walk_mod.TYPE_UNIT { rty } else { nty }
-                                ^oargs: [foundation.TypeID]{}
-                                if ob_len > 0 && U32{owner_ty_i} != walk_mod.TYPE_UNIT && U32{owner_ty_i} != walk_mod.TYPE_NEVER {
-                                    owner_tid: kept_type_id(^m, p, kept, program_walk, owner_ty_i)
-                                    if !foundation.type_is_none(owner_tid) {
-                                        if owner_args2(^m, p, p.functions[mrow], owner_tid) == .Val(found_o) { oargs = found_o }
-                                    }
-                                }
-                                if gp_len == 0 {
-                                    if oargs.len() == ob_len && oargs.len() > 0 {
-                                        tid_m: function_row_id(^m, p, mrow, oargs) ?? -1
-                                        if passed_m < rmax_m {
-                                            kept_wire_method_defaults(^m, p, mrow, oargs, tid_m, passed_m)
-                                        }
-                                    }
-                                } else {
-                                    mgnames: generic_names(p, p.functions[mrow])
-                                    if mgnames.len() > 0 {
-                                        ^mbound: [loop _ in 0..<mgnames.len() { foundation.type_none() }]
-                                        loop oi in 0..<oargs.len() {
-                                            if oi < mbound.len() { mbound[oi] = oargs[oi] }
-                                        }
-                                        loop pi in 0..<p.functions[mrow].params.len() {
-                                            lidx: nb + 1 + pi
-                                            if lidx >= 0 && lidx < given.body.list.len() && given.body.list[lidx] != walk_mod.FIELD_OPEN {
-                                                anode: Int{given.body.list[lidx]}
-                                                if anode >= 0 && anode < given.body.node_type.len() {
-                                                    atid: kept_type_id(^m, p, kept, program_walk, Int{given.body.node_type[anode]})
-                                                    kept_infer_type_param(m, p, p.functions[mrow].params[pi].ty, atid, mgnames, ^mbound)
-                                                }
-                                            }
-                                        }
-                                        if !foundation.type_is_none(p.functions[mrow].ret) && U32{nty} != walk_mod.TYPE_UNIT {
-                                            rtid: kept_type_id(^m, p, kept, program_walk, nty)
-                                            kept_infer_type_param(m, p, p.functions[mrow].ret, rtid, mgnames, ^mbound)
-                                        }
-                                        ^mall_bound: true
-                                        loop bt in mbound { if foundation.type_is_none(bt) { mall_bound = false } }
-                                        if mall_bound {
-                                            tid_m: function_row_id(^m, p, mrow, mbound) ?? -1
-                                            if passed_m < rmax_m {
-                                                kept_wire_method_defaults(^m, p, mrow, mbound, tid_m, passed_m)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                margc: Int{program_walk.methods.row_max[na]}
-                mfirst: Int{program_walk.methods.row_start[na]}
-                loop ai in 0..<margc {
-                    if mfirst + ai < program_walk.methods.arg_access.len() && program_walk.methods.arg_access[mfirst + ai] == walk_mod.ACCESS_CHANGE {
-                        if nb + 1 + ai < given.body.list.len() && given.body.list[nb + 1 + ai] != walk_mod.FIELD_OPEN {
-                            kept_mark_write_place_unique(^m, p, ^b, kept, given, program_walk, Int{given.body.list[nb + 1 + ai]}, ^scratch, stamp)
-                        }
-                    }
-                }
-            }
+            build_retained_method(^m, p, ^b, kept, given, program_walk, ^scratch, stamp, nty, na, nb)
         } else if nk == walk_mod.NODE_OVERFLOW {
             if na >= 0 && na < given.body.node_kind.len() && given.body.node_kind[na] == walk_mod.NODE_CONVERT && given.body.node_b[na] == U32{0} && nb >= 0 && nb <= 2 {
                 src_n_ov: Int{given.body.node_a[na]}
@@ -10008,10 +10526,10 @@ priv build_retained_walk_body: fn(m: ^Module, p: Program, b: ^Builder, function:
             }
         }
     }
-    loop li_m in 0..<given.body.local_type.len() {
-        ty_m: Int{given.body.local_type[li_m]}
+    loop demand in 0..<scratch.kept_demands.len() {
+        ty_m: scratch.kept_demands[demand]
         if ty_m >= 0 && ty_m < program_walk.type_kind.len() {
-            flags_m: if ty_m < base_n { scratch.kept_flags[ty_m] } else { scratch.kept_part_flags.get(ty_m) ?? U8{0} }
+            flags_m: scratch.kept_flags[ty_m]
             is_list_m: program_walk.type_kind[ty_m] == walk_mod.KIND_LIST
             // A rejected speculative clone is not an emitted helper. A later
             // explicit copy demand must still reach kept_register_type.
@@ -10020,54 +10538,29 @@ priv build_retained_walk_body: fn(m: ^Module, p: Program, b: ^Builder, function:
                 kept_register_type(^m, p, ^b, kept, program_walk, ty_m, ^scratch, stamp, true, false, false, false)
             }
             if (flags_m & U8{9}) != U8{9} && (flags_m & U8{16}) == U8{0} {
-                tid_m: kept_type_id(^m, p, kept, program_walk, ty_m)
+                // Demand collection already resolved this row for this part.
+                trow_m: scratch.kept_type_rows[ty_m]
                 ^did_clone: false
-                if !foundation.type_is_none(tid_m) {
-                    if value_type2(^m, p, tid_m) == .Val(trow_m) {
-                        if lazy_type_can_clone(^m, p, tid_m) && !holds_atomic(^m, p, trow_m) && close_method(m, p, trow_m) < 0 && !close_parts_reach(^m, p, trow_m) {
-                            kept_register_type(^m, p, ^b, kept, program_walk, ty_m, ^scratch, stamp, is_list_m, false, true, true)
-                            did_clone = true
-                        }
+                if trow_m >= 0 {
+                    tid_m: kept_type_id(^m, p, kept, program_walk, ty_m)
+                    if !foundation.type_is_none(tid_m) && lazy_type_can_clone(^m, p, tid_m) && !holds_atomic(^m, p, trow_m) && close_method(m, p, trow_m) < 0 && !close_parts_reach(^m, p, trow_m) {
+                        kept_register_type(^m, p, ^b, kept, program_walk, ty_m, ^scratch, stamp, is_list_m, false, true, true)
+                        did_clone = true
                     }
                 }
                 if !did_clone {
-                    nf: (if ty_m < base_n { scratch.kept_flags[ty_m] } else { scratch.kept_part_flags.get(ty_m) ?? U8{0} }) | U8{16}
-                    if ty_m < base_n { scratch.kept_flags[ty_m] = nf } else { scratch.kept_part_flags[ty_m] = nf }
+                    if ty_m >= kept.type_id.len() && scratch.kept_type_stamp[ty_m] == 0 { scratch.kept_local_types.push(ty_m) }
+                    scratch.kept_flags[ty_m] = scratch.kept_flags[ty_m] | U8{16}
                 }
             }
         }
     }
-    loop ni_m in 0..<given.body.node_type.len() {
-        ty_m: Int{given.body.node_type[ni_m]}
-        if ty_m >= 0 && ty_m < program_walk.type_kind.len() {
-            flags_m: if ty_m < base_n { scratch.kept_flags[ty_m] } else { scratch.kept_part_flags.get(ty_m) ?? U8{0} }
-            is_list_m: program_walk.type_kind[ty_m] == walk_mod.KIND_LIST
-            // A rejected speculative clone is not an emitted helper. A later
-            // explicit copy demand must still reach kept_register_type.
-            if ((flags_m & U8{9}) == U8{9} || (flags_m & U8{16}) != U8{0}) && (!is_list_m || (flags_m & U8{2}) != U8{0}) { skip }
-            if is_list_m && (flags_m & U8{2}) == U8{0} {
-                kept_register_type(^m, p, ^b, kept, program_walk, ty_m, ^scratch, stamp, true, false, false, false)
-            }
-            if (flags_m & U8{9}) != U8{9} && (flags_m & U8{16}) == U8{0} {
-                tid_m: kept_type_id(^m, p, kept, program_walk, ty_m)
-                ^did_clone: false
-                if !foundation.type_is_none(tid_m) {
-                    if value_type2(^m, p, tid_m) == .Val(trow_m) {
-                        if lazy_type_can_clone(^m, p, tid_m) && !holds_atomic(^m, p, trow_m) && close_method(m, p, trow_m) < 0 && !close_parts_reach(^m, p, trow_m) {
-                            kept_register_type(^m, p, ^b, kept, program_walk, ty_m, ^scratch, stamp, is_list_m, false, true, true)
-                            did_clone = true
-                        }
-                    }
-                }
-                if !did_clone {
-                    nf: (if ty_m < base_n { scratch.kept_flags[ty_m] } else { scratch.kept_part_flags.get(ty_m) ?? U8{0} }) | U8{16}
-                    if ty_m < base_n { scratch.kept_flags[ty_m] = nf } else { scratch.kept_part_flags[ty_m] = nf }
-                }
-            }
-        }
+    if scratch.kept_fns.len() > 0 {
+        kept_wire_direct_fns(^m, p, ^b, function, kept, given.function, given.body, program_walk, ^scratch, stamp)
     }
-    kept_wire_direct_fns(^m, p, ^b, function, kept, given.function, given.body, program_walk, ^scratch, stamp)
-    kept_wire_direct_tasks(^m, p, ^b, function, kept, given.function, given.body, program_walk, ^scratch, stamp)
+    if scratch.kept_tasks.len() > 0 {
+        kept_wire_direct_tasks(^m, p, ^b, function, kept, given.function, given.body, program_walk, ^scratch, stamp)
+    }
 }
 
 priv build_retained_walk_kept: fn(m: ^Module, p: Program, b: ^Builder, row: Int, function: foundation.FnBody, kept: shared3_mod.CoreKept, scratch: ^Scratch) {
@@ -10076,12 +10569,28 @@ priv build_retained_walk_kept: fn(m: ^Module, p: Program, b: ^Builder, row: Int,
     build_retained_walk_body(^m, p, ^b, function, kept, kept.parts[part_idx].bodies[body_idx], kept.parts[part_idx].program[0], part_idx, ^scratch)
 }
 
+// Direct reads parameter types and move conventions from the signature.
+// Write scalars cross the ABI indirectly, just as in param_slot.
+priv retained_param: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, write: Bool, owned: Bool, name: String) -> Int? {
+    row: value_type2(^m, p, ty) ?? return None
+    indirect: write && m.types[row].kind != .Aggregate
+    abi: if indirect { pointer_row2(^m) } else { row }
+    label: if m.debug_level > 0 { intern_name(^m, name) } else { -1 }
+    slot: slot2(^b.f, abi, SlotKind.Param, label, b.line)
+    b.f.param_moved.push(owned && !indirect)
+    Val(slot)
+}
+
 // Builds a 0-op signature shell (`retained_walk: true`) for a direct-core
 // retained walk body, bypassing statement/expression lowering while queuing
 // every callee and interning every type and helper `Join.jet` requires.
 priv build_retained_walk_shell: fn(m: ^Module, p: Program, b: ^Builder, row: Int, function: foundation.FnBody, scratch: ^Scratch) {
     b.line = function.line
     b.f.retained_walk = true
+    if function.params.len() > 4 {
+        builder_reserve_slots(^b.f, function.params.len() + 1)
+        b.f.param_moved.try_reserve(function.params.len() + 1) !! ()
+    }
     b.failure = fact_failure(^m, p, ^b, function.failure_carrier, function.source_span)
     if failed2(b) { return }
     if function.kind == {
@@ -10091,17 +10600,16 @@ priv build_retained_walk_shell: fn(m: ^Module, p: Program, b: ^Builder, row: Int
             if receiver != "static" {
                 receiver_ty: fact2(^m, p, ^b, owner_type, function.source_span)
                 if failed2(b) { return }
-                if param_slot(^m, p, ^b, receiver_ty, receiver == "write", receiver == "move", "self") == None {
+                if retained_param(^m, p, ^b, receiver_ty, receiver == "write", receiver == "move", "self") == None {
                     return fail(^b, function.source_span, "method receiver type {type_name2(m, p, receiver_ty)}")
                 }
             }
         }
     }
-    fixed_types(m, p, ^b, function)
     loop param in function.params {
         param_ty: fact2(^m, p, ^b, param.ty, param.span)
         if failed2(b) { return }
-        slot: param_slot(^m, p, ^b, param_ty, param.convention == .Write, param.convention == .Move, param.local.name) ?? return fail(^b, param.span, "parameter type {type_name2(m, p, param_ty)}")
+        slot: retained_param(^m, p, ^b, param_ty, param.convention == .Write, param.convention == .Move, param.local.name) ?? return fail(^b, param.span, "parameter type {type_name2(m, p, param_ty)}")
         if function.fixed_tags.len() > 0 && fixed_type(m, p, function.fixed_tags, param_ty) {
             fix_slot(m, ^b, slot)
         }
@@ -10125,9 +10633,13 @@ priv build_retained_walk_shell: fn(m: ^Module, p: Program, b: ^Builder, row: Int
         }
     }
     b.ret = executable
-    ^_: stop_poll2(^m, STOP_POLL_KEY)
-    ^_: stop_poll2(^m, STOP_TRAP_KEY)
-    ^_: stop_poll2(^m, STOP_TURN_KEY)
+    // Scratch stays paired with this part throughout queue draining.
+    if !scratch.stops_bound {
+        ^_: stop_poll2(^m, STOP_POLL_KEY)
+        ^_: stop_poll2(^m, STOP_TRAP_KEY)
+        ^_: stop_poll2(^m, STOP_TURN_KEY)
+        scratch.stops_bound = true
+    }
     build_retained_walk_kept(^m, p, ^b, row, function, p.core_kept[0], ^scratch)
 }
 
@@ -10464,7 +10976,8 @@ bind_pending: fn(m: ^Module, p: Program, b: ^Builder) {
                 fail(^b, foundation.Span{start: 0, end: 0}, "a write window into an inline {type_name2(m, p, row_ty2(m, p, subject_row))} without its place")
                 skip
             }
-            b.bindings.push(Binding{name: row.name.copy(), slot: address, indirect: row_type})
+            packed: if m.types[subject_row].size < m.types[row_type].size { subject_row } else { -1 }
+            b.bindings.push(Binding{name: row.name.copy(), slot: address, indirect: row_type, packed_option: packed})
             skip
         }
         // A recursive edge's counted wrapper may be shared by copies of
@@ -11663,6 +12176,9 @@ write_backs_guarded: fn(m: ^Module, p: Program, b: ^Builder, backs: [WriteBack],
     loop back in backs {
         if back.map < 0 {
             emit2(^b.f, Op2.Load, back.slot, back.cell, 0, -1, b.line)
+            if back.packed_option >= 0 {
+                store_packed_option(m, ^b, back.packed_address, back.packed_option, back.slot)
+            }
             if back.ends {
                 close_temporary(^m, p, ^b, back.slot, span)
                 release3(m, ^b, back.slot)
@@ -11746,6 +12262,10 @@ lookup_local: fn(b: Builder, local: foundation.TLocal) -> Binding? {
 // The value of a visible variable: a write parameter's is read through its address.
 read_binding: fn(m: Module, b: ^Builder, binding: Binding) -> Int {
     if binding.indirect < 0 { return binding.slot }
+    if binding.packed_option >= 0 {
+        packed: load_at2(m, ^b, binding.slot, 0, binding.packed_option)
+        return option_payload(m, ^b, packed, binding.indirect)
+    }
     value: temp2(m, ^b, binding.indirect)
     emit2(^b.f, Op2.Load, value, binding.slot, 0, -1, b.line)
     // Moving the value on, or a part of it, moves it out of the variable.
@@ -12387,17 +12907,52 @@ truncate_bindings: fn(b: ^Builder, mark: Int) {
     loop b.bindings.len() > mark { _: b.bindings.pop() }
 }
 
-// A Bool slot: whether the Result box `value` holds Ok (selector word 1).
+// The native Result ABI shares one payload offset for both variants.
+// Keep hot lowering allocation-free and check against the descriptor in the layout test.
+result_payload_offset: fn() -> Int { sum_layout.JET_TARGET_LAYOUT_WORD_BYTES }
+
+// The shared payload starts one aligned tag past the base. A boxed
+// carrier always reserves a word, independent of the payload alignment.
+result_row_offset: fn(m: Module, row: Int) -> Int {
+    if m.types[row].result_inline { return m.types[row].align }
+    result_payload_offset()
+}
+
+result_offset: fn(m: Module, b: Builder, value: Int) -> Int {
+    result_row_offset(m, b.f.slot_type[value])
+}
+
+result_tag: fn(p: Program, m: ^Module, b: ^Builder, value: Int) -> Int {
+    if m.types[b.f.slot_type[value]].result_inline {
+        byte: type_row2(^m, foundation.TYPE_ID_U8) ?? 0
+        tag: load_at2(m, ^b, value, 0, byte)
+        word: word_row2(^m)
+        return copy_word(m, ^b, tag, word)
+    }
+    load_word(p, ^m, ^b, value, 0)
+}
+
 result_is_ok: fn(p: Program, m: ^Module, b: ^Builder, value: Int) -> Int {
-    word: word_row2(^m)
-    selector: temp2(m, ^b, word)
-    emit2(^b.f, Op2.Load, selector, value, 0, -1, b.line)
-    one: temp2(m, ^b, word)
-    emit2(^b.f, Op2.Const, one, 1, -1, -1, b.line)
-    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
-    test: temp2(m, ^b, bool_row)
-    emit2(^b.f, Op2.Eq, test, selector, one, -1, b.line)
-    test
+    selector: result_tag(p, ^m, ^b, value)
+    one: const_like(m, ^b, selector, sum_layout.JET_RESULT_OK)
+    bool_op(p, ^m, ^b, Op2.Eq, selector, one)
+}
+
+// Normalize route verdicts before storing into a byte-sized tag.
+result_store_tag: fn(m: ^Module, p: Program, b: ^Builder, value: Int, selector: Int) {
+    if m.types[b.f.slot_type[value]].result_inline {
+        zero: const_like(m, ^b, selector, 0)
+        flag: bool_op(p, ^m, ^b, Op2.Ne, selector, zero)
+        emit2(^b.f, Op2.Store, -1, value, 0, flag, b.line)
+    } else {
+        emit2(^b.f, Op2.Store, -1, value, 0, selector, b.line)
+    }
+}
+
+result_storage: fn(m: Module, b: ^Builder, row: Int) -> Int {
+    value: fresh_temp(m, ^b, row)
+    emit2(^b.f, Op2.StackAddress, value, m.types[row].size, m.types[row].align, -1, b.line)
+    value
 }
 
 // The discriminant of an enum value: a payload-free enum is its variant
@@ -12620,18 +13175,22 @@ priv(package) ir_take_value_at: fn(m: Module, b: ^Builder, base: Int, offset: In
     value
 }
 
-// A new Result box of type `ty` holding `payload` (-1: Unit) as Ok or Err
-// (an Ok() payload word is 0). A view Result's Ok is an allocator view,
+// A new Result of type `ty` holding `payload` (-1 for Unit) as Ok or Err.
+// A view Result's Ok is an allocator view,
 // held without an owner (ir_view_result_store); its Err box keeps a 0
 // storage address.
 result_box2: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, success: Bool, payload: Int) -> Int {
     row: value_type2(^m, p, ty) ?? pointer_row2(^m)
-    size: result_box_bytes(^m, p, ty)
     // Finish any fallible clone before allocating: a partial box is not
     // safe to drop. A view's Ok lends its storage instead.
     view: success && view_result(m, p, ty)
     owned: if view { payload } else { ir_own_pending(^m, p, ^b, payload) }
     if failed2(b) { return -1 }
+    if m.types[row].result_inline {
+        value: result_storage(m, ^b, row)
+        return result_fill(^m, p, ^b, ty, value, success, owned)
+    }
+    size: result_box_bytes(^m, p, ty)
     guard: if view { -1 } else { ir_guard_pending(^m, p, ^b, owned, foundation.Span{start: 0, end: 0}) }
     boxed: box_alloc(p, ^m, ^b, size, row)
     unguard_lent_handle_base(^b, guard)
@@ -12649,23 +13208,22 @@ result_box_bytes: fn(m: ^Module, p: Program, ty: foundation.TypeID) -> Int {
         err_size: type_size2(^m, p, err_ty)
         widest = align8(if ok_size > err_size { ok_size } else { err_size })
     }
-    8 + widest
+    result_payload_offset() + widest
 }
 
-// Writes the new Result box `boxed` of type `ty` (ir_result_box_bytes
-// long) as ir_result_box does; answers `boxed`.
+// Initializes a Result in its chosen storage and returns the carrier.
 result_fill: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, boxed: Int, success: Bool, payload: Int) -> Int {
     line: b.line
     tail: if view_result(m, p, ty) { view_result_tail(^m, p, ty) } else { -1 }
-    selector: word_const(^m, ^b, if success { 1 } else { 0 })
-    emit2(^b.f, Op2.Store, -1, boxed, 0, selector, line)
+    selector: word_const(^m, ^b, if success { sum_layout.JET_RESULT_OK } else { sum_layout.JET_RESULT_ERR })
+    result_store_tag(^m, p, ^b, boxed, selector)
     if payload >= 0 && success && tail >= 0 {
         view_result_store(m, ^b, boxed, payload, tail)
         return boxed
     }
-    if payload >= 0 { store_at(^m, p, ^b, boxed, 8, payload) } else {
+    if payload >= 0 { store_at(^m, p, ^b, boxed, result_offset(m, b, boxed), payload) } else if !m.types[b.f.slot_type[boxed]].result_inline {
         zero: word_const(^m, ^b, 0)
-        emit2(^b.f, Op2.Store, -1, boxed, 8, zero, line)
+        emit2(^b.f, Op2.Store, -1, boxed, result_payload_offset(), zero, line)
     }
     if tail >= 0 {
         none: word_const(^m, ^b, 0)
@@ -12718,12 +13276,12 @@ adapt: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, row: Int, span: founda
             return view_result_payload(^m, p, ^b, slot, row)
         }
         // A fresh Result box hands its payload over (ir_box_take).
-        if b.fresh[slot] { return box_take(^m, p, ^b, slot, 8, row) }
-        return load_at2(m, ^b, slot, 8, row)
+        if b.fresh[slot] { return box_take(^m, p, ^b, slot, result_offset(m, b, slot), row) }
+        return load_at2(m, ^b, slot, result_offset(m, b, slot), row)
     }
-    // A Result box of another size (an Ok or Err payload narrower or wider)
-    // is reboxed: a box is freed with its own type's size (ir_box_bytes).
-    if have_box && want_box && box_bytes2(^m, p, have) != box_bytes2(^m, p, row) {
+    // Distinct inline carriers can have equal byte counts yet different
+    // tag widths, payload offsets or ownership requirements.
+    if have_box && want_box && (m.types[have].result_inline || m.types[row].result_inline || box_bytes2(^m, p, have) != box_bytes2(^m, p, row)) {
         return result_rebox(^m, p, ^b, slot, row, span)
     }
     // A member value where its structural union is wanted (a `[A | B]`
@@ -12802,7 +13360,7 @@ result_rebox: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, row: Int, span:
         side_id2: intern_tid(^m, p, to[side])
         side_id4: intern_tid(^m, p, to[side])
         to_row: value_type2(^m, p, side_id2) ?? return type_fail(m, p, ^b, span, side_id4)
-        payload: load_at2(m, ^b, slot, 8, from_row)
+        payload: load_at2(m, ^b, slot, result_offset(m, b, slot), from_row)
         if payload < 0 && m.types[to_row].kind != .Unit {
             return fail_slot(^b, span, "a Unit payload where {type_name2(m, p, side_id4)} is expected")
         }
@@ -12824,7 +13382,8 @@ result_rebox: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, row: Int, span:
 // drop whose words stay below 2^62 (a Bool, a Char, an unsigned word of up to
 // 62 bits, a payload-free enum), is one word, not a box (BuildTypes.jet
 // ir_value_type_laid): the payload's own word when present,
-// IR_OPTION_INT_NONE when absent. That word is never a payload: an inline Int
+// its row's sentinel when absent. For Int the sentinel is
+// IR_OPTION_INT_NONE. That word is never a payload: an inline Int
 // lies in [-2^62, 2^62 - 1], a big Int is 2^62 | the address of its node
 // (JetRuntime Int.jet int_tag), a heap or data address and never null, and a
 // scalar's word is zero-extended below 2^62. An Int payload's drop and clone
@@ -12837,7 +13396,7 @@ option_inline: fn(m: Module, row: Int) -> Bool { m.types[row].option_word }
 // raw pointer.
 option_none_word: fn(m: Module, row: Int) -> Int {
     if m.types[row].option_null { return 0 }
-    if option_inline(m, row) { return OPTION_INT_NONE }
+    if option_inline(m, row) { return m.types[row].option_sentinel }
     0
 }
 
@@ -12854,7 +13413,27 @@ option_none_temp: fn(m: Module, b: ^Builder, row: Int) -> Int {
     slot
 }
 
+// Unpublished branch results have no active arm. Both copy and drop
+// dispatch only on 0 or 1. A boxed branch uses its null pointer instead.
+result_pending: fn(m: ^Module, b: ^Builder, value: Int) {
+    row: b.f.slot_type[value]
+    if !m.types[row].result_inline {
+        emit2(^b.f, Op2.Const, value, 0, -1, -1, b.line)
+        return
+    }
+    emit2(^b.f, Op2.StackAddress, value, m.types[row].size, m.types[row].align, -1, b.line)
+    byte: type_row2(^m, foundation.TYPE_ID_U8) ?? 0
+    empty: temp2(m, ^b, byte)
+    emit2(^b.f, Op2.Const, empty, 2, -1, -1, b.line)
+    _: emit2(^b.f, Op2.Store, -1, value, 0, empty, b.line)
+}
+
 option_is_some: fn(p: Program, m: ^Module, b: ^Builder, value: Int) -> Int {
+    if m.types[b.f.slot_type[value]].result_inline {
+        tag: result_tag(p, ^m, ^b, value)
+        empty: const_like(m, ^b, tag, 2)
+        return bool_op(p, ^m, ^b, Op2.Ne, tag, empty)
+    }
     null: temp_like(m, ^b, value)
     option_none(m, ^b, null)
     bool_op(p, ^m, ^b, Op2.Ne, value, null)
@@ -12868,6 +13447,14 @@ option_payload: fn(m: Module, b: ^Builder, value: Int, row: Int) -> Int {
     move_at: emit2(^b.f, Op2.Move, slot, value, -1, -1, b.line)
     b.f.borrow_moves.push(move_at)
     slot
+}
+
+// A compact payload has no drop. Narrow through the carrier slot before
+// storing so a standalone Char or enum cannot overwrite the next field.
+store_packed_option: fn(m: Module, b: ^Builder, address: Int, row: Int, value: Int) {
+    packed: temp2(m, ^b, row)
+    _: emit2(^b.f, Op2.Move, packed, value, -1, -1, b.line)
+    _: emit2(^b.f, Op2.Store, -1, address, 0, packed, b.line)
 }
 
 // Makes the inline Option `result` present with `value`, which it owns
@@ -13005,7 +13592,7 @@ walk_leave: fn(p: Program, m: ^Module, b: ^Builder, walk: Walk) {
 
 // A List of the element slots `elements` in fresh frame storage (an inline
 // `[T#N]` holds them in that storage itself).
-list_from: fn(m: ^Module, p: Program, b: ^Builder, row: Int, element_row: Int, elements: [Int]) -> Int {
+list_from: fn(m: ^Module, p: Program, b: ^Builder, row: Int, element_row: Int, elements: [Int], held: [Int]{[Int]{}}) -> Int {
     stride: list_stride(m, element_row)
     // Cloning a borrowed item and allocating the buffer can both stop. Finish
     // those calls before publishing any storage: a drop of a half-built List
@@ -13013,9 +13600,16 @@ list_from: fn(m: ^Module, p: Program, b: ^Builder, row: Int, element_row: Int, e
     // evaluated when the first clone polls. Synthesized lists may not
     // have the guards a literal caller supplies.
     ^items: [Int]{}
+    items.try_reserve(elements.len()) !! ()
     ^guards: [Int]{}
     if m.stop_points && !b.stopping {
-        loop slot in elements {
+        loop (index, slot) in elements {
+            // Literal callers know each guard's index. Recheck its slot
+            // and scope before avoiding the general pending-owner scan.
+            if index < held.len() {
+                at: held[index]
+                if at >= b.ended_guards && at >= 0 && at < b.statement_guards.len() && b.statement_guards[at].slot == slot && statement_guard_held(b, b.statement_guards[at]) { skip }
+            }
             guard: ir_guard_pending(^m, p, ^b, slot, foundation.Span{start: 0, end: 0})
             if guard >= 0 { guards.push(guard) }
         }

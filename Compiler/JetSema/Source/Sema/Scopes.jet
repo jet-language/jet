@@ -675,6 +675,10 @@ scope_drop_position: fn(index: ^ScopeNameIndex) {
     symbol: types.Symbol{id: foundation.symbol_none(), kind: types.SymbolKind.Constant, name: "value", module_identity: names_mod.module_none(), owner: None, span: foundation.Span{start: 30, end: 31}, ty: foundation.type_none(), visibility: 0}
     assert_eq(shared3.scope_add_module_symbol(^root, symbol, ""), true)
     ^delta: [foundation.InternerDelta]{}
+    shared3.scope_prepare_comptime_root(foundation.interner(), ^root)
+    assert_eq(root.base_binding_count, 1)
+    assert_eq(root.name_index.offset, 1)
+    assert_eq(root.light_types.len(), 1)
     ^table: shared3.scope_light_copy(foundation.interner(), ^delta, root)
     buckets: shared3.scope_root_buckets(table)
     table.root_buckets = buckets
@@ -691,6 +695,79 @@ scope_drop_position: fn(index: ^ScopeNameIndex) {
     assert_eq(shared3.scope_resolve_index(table, "value"), Val(2))
     shared3.scope_rollback(^table, mark)
     assert_eq(shared3.scope_resolve_index(table, "value"), Val(0))
+}
+
+#Test("exclusive light scope restores module columns after local rollback") {
+    ^root: shared3.scope_init(names_mod.module_none())
+    symbol: types.Symbol{id: foundation.symbol_none(), kind: types.SymbolKind.Constant, name: "value", module_identity: names_mod.module_none(), owner: None, span: foundation.Span{start: 1, end: 2}, ty: foundation.type_none(), visibility: 0}
+    assert_eq(shared3.scope_add_module_symbol(^root, symbol, ""), true)
+    interner: foundation.interner()
+    assert_eq(shared3.scope_freeze_body_root(interner, [foundation.InternerDelta]{}, ^root), true)
+    ^loan: shared3.ScopeLoan{}
+    ^worker: shared3.scope_lend_light(interner, ^root, ^loan)
+    assert_eq(root.bindings.len(), 0)
+    assert_eq(root.light_types.len(), 0)
+    assert_eq(root.root_buckets.len(), 0)
+    mark: shared3.scope_mark2(^worker)
+    shadow: worker.bindings[0].copy()
+    shared3.scope_push_binding(^worker, ^^shadow)
+    assert_eq(shared3.scope_resolve_index(worker, "value"), Val(1))
+    shared3.scope_rollback(^worker, mark)
+    shared3.scope_return_light(^root, ^worker, loan)
+    assert_eq(root.bindings.len(), 1)
+    assert_eq(root.light_types.len(), 1)
+    assert_eq(shared3.scope_resolve_index(root, "value"), Val(0))
+    shared3.scope_thaw_body_root(^root)
+    assert_eq(root.base_binding_count, 0)
+    assert_eq(shared3.scope_resolve_index(root, "value"), Val(0))
+}
+
+#Test("unfrozen scope loans restore the index after repeated local shadows") {
+    ^root: shared3.scope_init(names_mod.module_none())
+    symbol: types.Symbol{id: foundation.symbol_none(), kind: types.SymbolKind.Constant, name: "value", module_identity: names_mod.module_none(), owner: None, span: foundation.Span{start: 1, end: 2}, ty: foundation.type_none(), visibility: 0}
+    assert_eq(shared3.scope_add_module_symbol(^root, symbol, ""), true)
+    interner: foundation.interner()
+    ^loan: shared3.ScopeLoan{}
+    ^worker: shared3.scope_lend_light(interner, ^root, ^loan)
+    assert_eq(root.name_index.names.len(), 0)
+    loop _ in 0..<2 {
+        mark: shared3.scope_mark2(^worker)
+        shadow: worker.bindings[0].copy()
+        shared3.scope_push_binding(^worker, ^^shadow)
+        inner: shared3.scope_mark2(^worker)
+        nested: worker.bindings[0].copy()
+        shared3.scope_push_binding(^worker, ^^nested)
+        assert_eq(shared3.scope_resolve_index(worker, "value"), Val(2))
+        shared3.scope_rollback(^worker, inner)
+        assert_eq(shared3.scope_resolve_index(worker, "value"), Val(1))
+        shared3.scope_rollback(^worker, mark)
+        assert_eq(shared3.scope_resolve_index(worker, "value"), Val(0))
+    }
+    shared3.scope_return_light(^root, ^worker, loan)
+    assert_eq(shared3.scope_resolve_index(root, "value"), Val(0))
+}
+
+#Test("exclusive seeded scope restores caller type ids and light flags") {
+    interner: foundation.interner()
+    ^caller: [foundation.InternerDelta]{}
+    ^_: foundation.types_make(interner, ^caller, foundation.TypeView.Named{name: "Unused"})
+    original: foundation.types_make(interner, ^caller, foundation.TypeView.Named{name: "Owner"})
+    ^root: shared3.scope_init(names_mod.module_none())
+    symbol: types.Symbol{id: foundation.symbol_none(), kind: types.SymbolKind.Constant, name: "value", module_identity: names_mod.module_none(), owner: None, span: foundation.Span{start: 1, end: 2}, ty: original, visibility: 0}
+    assert_eq(shared3.scope_add_module_symbol(^root, symbol, ""), true)
+    shared3.scope_share_types(interner, caller, ^root)
+    assert_eq(shared3.scope_freeze_body_root(interner, caller, ^root), true)
+    ^loan: shared3.ScopeLoan{}
+    ^worker: shared3.scope_lend_light(interner, ^root, ^loan)
+    assert_eq(root.root_buckets.len(), 0)
+    assert_eq(root.light_types.len(), 0)
+    assert_eq(worker.bindings[0].symbol.ty == original, false)
+    worker.light_types[0] = true
+    shared3.scope_return_light(^root, ^worker, loan)
+    assert_eq(root.bindings[0].symbol.ty, original)
+    assert_eq(root.light_types[0], false)
+    assert_eq(shared3.scope_resolve_index(root, "value"), Val(0))
+    shared3.scope_thaw_body_root(^root)
 }
 
 // Counts one resolution that examined `compares` binding rows when the table
@@ -719,16 +796,42 @@ scope_resolve_in_positions: fn(table: shared3.ScopeTable, positions: ScopeNameIn
         }
         return None
     }
+    scope_visible_chain(table, positions, last, use_start, 0)
+}
+
+// A name may have many declarations in sibling scopes. Search the current
+// frame without allocating. For a long chain, index the newest visible row
+// per frame once instead of walking the whole chain at every ancestor.
+priv scope_visible_chain: fn(table: shared3.ScopeTable, positions: ScopeNameIndex, last: Int, use_start: Int?, minimum: Int) -> Int? {
     ^frame: table.current
-    loop frame >= 0 {
+    ^scanned: 0
+    loop frame >= minimum {
         visible: table.frames[frame].parent < 0 || table.position_free || use_start == None
         ^index: last
         loop index >= 0 {
             if table.bindings[index].frame == frame && (visible || table.bindings[index].symbol.span.start <= (use_start ?? 0)) {
                 return Val(index)
             }
+            scanned += 1
             index = positions.previous[index - positions.offset]
         }
+        frame = table.frames[frame].parent
+        if scanned >= 16 && frame >= minimum && table.frames[frame].parent >= minimum { break }
+    }
+    if frame < minimum { return None }
+    ^newest: [Int:Int]{}
+    ^index: last
+    loop index >= 0 {
+        owner: table.bindings[index].frame
+        if owner >= minimum && owner <= frame && !newest.has_key(owner) {
+            if table.frames[owner].parent < 0 || table.position_free || use_start == None || table.bindings[index].symbol.span.start <= (use_start ?? 0) {
+                newest[owner] = index
+            }
+        }
+        index = positions.previous[index - positions.offset]
+    }
+    loop frame >= minimum {
+        if newest.get(frame) == .Val(row) { return Val(row) }
         frame = table.frames[frame].parent
     }
     None
@@ -751,15 +854,7 @@ priv scope_resolve_lowering_hashed: fn(table: shared3.ScopeTable, name: String, 
     local_slot: shared3.scope_name_slot_hashed(table, name, hash)
     if local_slot == .Val(ls) {
         last: table.name_index.names[ls].last
-        ^frame: table.current
-        loop frame > 0 {
-            ^index: last
-            loop index >= 0 {
-                if table.bindings[index].frame == frame { return Val(index) }
-                index = table.name_index.previous[index - table.name_index.offset]
-            }
-            frame = table.frames[frame].parent
-        }
+        if scope_visible_chain(table, table.name_index, last, None, 1) == .Val(row) { return Val(row) }
         ^index: last
         loop index >= 0 {
             if index < min_idx { break }
@@ -4180,9 +4275,22 @@ scope_rollback: fn(table: ^ScopeTable, mark: ScopeMark) {
         undo: table.binding_undo.pop() ?? break
         if undo.index < mark.bindings { table.bindings[undo.index] = ^^undo.binding }
     }
+    // A function returning to its frozen root discards the entire local
+    // index. Clear only occupied buckets, including colliding names, and
+    // keep the columns warm. Nested marks still unlink individual shadows.
+    reset_index: mark.bindings == table.base_binding_count && table.name_index.offset == mark.bindings && table.bindings.len() > mark.bindings
+    if reset_index {
+        mask: table.name_index.buckets.len() - 1
+        loop row in table.name_index.names {
+            table.name_index.buckets[row.hash & mask] = -1
+        }
+        table.name_index.names.clear()
+        table.name_index.name_ids.clear()
+        table.name_index.previous.clear()
+        table.name_index.next.clear()
+    }
     loop table.bindings.len() > mark.bindings {
-        last: table.bindings.len() - 1
-        if last >= table.base_binding_count {
+        if !reset_index && table.bindings.len() > table.base_binding_count {
             scope_drop_position(^table.name_index)
         }
         dropped: table.bindings.pop() ?? break
@@ -4433,6 +4541,22 @@ scope_require_knowledge_gate: fn(check: ^BodyCheck, plane: KnowledgePlane, gate:
 }
 
 scope_seed_unit_policy: fn(table: ^ScopeTable, graph: RegistrationGraph, module_identity: names_mod.ModuleID) {
+    // Registration installs declarations and imports immediately after this
+    // seed. Size the empty root once, preserving the half-full bucket rule
+    // and insertion order even for aliases and duplicate declarations.
+    if table.bindings.len() == 0 && table.name_index.buckets.len() == 0 && registration_module_index2(graph, module_identity) == .Val(m) {
+        rows: check_module_scope_rows(graph, m) + 1
+        if rows >= 16 {
+            table.bindings.try_reserve(rows) !! ()
+            table.name_index.names.try_reserve(rows) !! ()
+            table.name_index.next.try_reserve(rows) !! ()
+            table.name_index.previous.try_reserve(rows) !! ()
+            table.name_index.name_ids.try_reserve(rows) !! ()
+            ^capacity: 16
+            loop capacity < rows * 2 { capacity *= 2 }
+            table.name_index.buckets = [loop _ in 0..<capacity { -1 }]
+        }
+    }
     // Module installation is the graph-lifetime boundary, not a function check.
     table.policy_modules = [U32:Int]{}
     table.policy_rows = [ScopeModulePolicy]{}
@@ -4733,9 +4857,10 @@ scope_rebind_type: fn(shared: foundation.Interner, source: [foundation.InternerD
 // it through `target`: the rows past the frozen prefix are renumbered.
 scope_rebind_types: fn(shared: foundation.Interner, source: [foundation.InternerDelta], target: ^[foundation.InternerDelta], table: ^ScopeTable) {
     if source.len() == 0 || source[0].types.kind.len() == 0 { return }
+    shared_count: foundation.type_count(shared)
     loop index in 0..<table.bindings.len() {
         id: table.bindings[index].symbol.ty
-        if foundation.type_is_none(id) || foundation.type_row(id) < foundation.type_count(shared) { skip }
+        if foundation.type_is_none(id) || foundation.type_row(id) < shared_count { skip }
         table.bindings[index].symbol.ty = scope_rebind_type(shared, source, ^target, id)
     }
 }
@@ -4745,9 +4870,10 @@ scope_rebind_types: fn(shared: foundation.Interner, source: [foundation.Interner
 scope_share_types: fn(shared: foundation.Interner, delta: [foundation.InternerDelta], table: ^ScopeTable) {
     if delta.len() == 0 || delta[0].types.kind.len() == 0 { return }
     ^seed: ScopeTypeSeed{rows: [Int]{}, ids: [foundation.TypeID]{}, delta: [foundation.InternerDelta]{}}
+    shared_count: foundation.type_count(shared)
     loop index in 0..<table.bindings.len() {
         id: table.bindings[index].symbol.ty
-        if foundation.type_is_none(id) || foundation.type_row(id) < foundation.type_count(shared) { skip }
+        if foundation.type_is_none(id) || foundation.type_row(id) < shared_count { skip }
         seed.rows.push(index)
         seed.ids.push(scope_rebind_type(shared, delta, ^seed.delta, id))
     }
@@ -4772,37 +4898,150 @@ scope_adopt_types: fn(program: ProgramTables, delta: ^[foundation.InternerDelta]
     }
 }
 
+// Registration has finished building this root. Transfer its name index
+// into the shared prefix once, retaining the existing symbol storage.
+scope_prepare_comptime_root: fn(interner: foundation.Interner, table: ^ScopeTable) {
+    scope_prepare_root(interner, [foundation.InternerDelta]{}, ^table)
+}
+
+// While a body group borrows the module, the module itself can serve as
+// its light template. Preserve the caller's original interner ids.
+priv(package) scope_freeze_body_root: fn(interner: foundation.Interner, delta: [foundation.InternerDelta], table: ^ScopeTable) -> Bool {
+    // Workers supply their own scratch. Drop the summary check's warm
+    // columns before sharing the root, retaining any live Walk worker.
+    if table.scratch.node_hint == 0 {
+        workers: foundation.compiler_take_rows<CoreWorker>(^table.scratch.core)
+        table.scratch = FunctionScratch{core: workers}
+    }
+    if table.bindings.len() == 0 || table.base_binding_count != 0 || table.base_table != None || table.light_types.len() != 0 || table.root_buckets.len() != 0 { return false }
+    scope_prepare_root(interner, delta, ^table)
+    true
+}
+
+priv(package) scope_thaw_body_root: fn(table: ^ScopeTable) {
+    base: replace(^table.base_table, None) ?? panic("missing frozen body index")
+    ^guard: base.guard_edit()
+    table.name_index = replace(^guard.value, ScopeNameIndex{})
+    table.base_binding_count = 0
+    table.root_buckets = [Int]{}
+    table.light_types = [Bool]{}
+}
+
+priv scope_prepare_root: fn(interner: foundation.Interner, delta: [foundation.InternerDelta], table: ^ScopeTable) {
+    count: table.bindings.len()
+    if count == 0 || table.base_binding_count > 0 { return }
+    buckets: scope_project_root(table, table.name_index)
+    index: replace(^table.name_index, ScopeNameIndex{offset: count})
+    table.base_table = Val(Shared{^^index})
+    table.base_binding_count = count
+    table.root_buckets = ^^buckets
+    table.light_types.try_reserve(count) !! ()
+    loop i in table.light_types.len()..<count {
+        id: table.bindings[i].symbol.ty
+        table.light_types.push(!foundation.type_is_none(id) && foundation.types_kind(interner, delta, id) == foundation.TypeKind.Fn)
+    }
+}
+
 // A worker copies the scalar bindings and shares the module name index.
 scope_light_copy: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], source: ScopeTable) -> ScopeTable {
-    count: source.bindings.len()
-    ^bindings: source.bindings.copy()
-    ^light: source.light_types.copy()
-    if light.len() < count {
-        light.try_reserve(count - light.len()) !! ()
-        loop i in light.len()..<count {
-            id: bindings[i].symbol.ty
-            // A remote delta is not readable here. Fill its rows below.
-            local: source.type_seed != None && foundation.type_row(id) >= foundation.type_count(type_table)
-            light.push(!foundation.type_is_none(id) && !local && foundation.types_kind(type_table, type_delta, id) == foundation.TypeKind.Fn)
+    ^worker: scope_light_shell(source)
+    worker.bindings = source.bindings.copy()
+    scope_light_fill(type_table, type_delta, ^worker)
+    ^^worker
+}
+
+priv(package) ScopeLoan: struct {
+    columns: Bool{false},
+    original_types: [foundation.TypeID]{[foundation.TypeID]{}},
+    original_light: [Bool]{[Bool]{}},
+}
+
+// An exclusive check can borrow the binding buffer through normal scope
+// rollback. Save just the remapped seed ids and their callable flags.
+priv(package) scope_lend_light: fn(interner: foundation.Interner, source: ^ScopeTable, loan: ^ScopeLoan) -> ScopeTable {
+    loan.columns = source.base_binding_count > 0 && source.root_buckets.len() > 0 && source.light_types.len() == source.bindings.len()
+    // Unfrozen singleton modules have no other reader. Transfer the dense
+    // name index into the worker's shared base instead of cloning all five
+    // columns just to discard them after the check.
+    ^worker: scope_light_shell(source, loan.columns, borrow_index: true)
+    if source.base_binding_count == 0 {
+        index: replace(^source.name_index, ScopeNameIndex{})
+        worker.base_table = Val(Shared{^^index})
+    }
+    if loan.columns {
+        swap(^worker.root_buckets, ^source.root_buckets)
+        swap(^worker.light_types, ^source.light_types)
+    }
+    worker.bindings = foundation.compiler_take_rows<ScopeBinding>(^source.bindings)
+    if worker.type_seed == .Val(seed) {
+        guard: seed.guard_read()
+        count: guard.value.rows.len()
+        if count > 0 {
+            loan.original_types.try_reserve(count) !! ()
+            if loan.columns { loan.original_light.try_reserve(count) !! () }
+        }
+        loop row in guard.value.rows {
+            loan.original_types.push(worker.bindings[row].symbol.ty)
+            if loan.columns { loan.original_light.push(worker.light_types[row]) }
         }
     }
+    scope_light_fill(interner, [foundation.InternerDelta]{}, ^worker)
+    ^^worker
+}
+
+priv(package) scope_return_light: fn(source: ^ScopeTable, worker: ^ScopeTable, loan: ScopeLoan) {
+    if source.base_binding_count == 0 {
+        base: replace(^worker.base_table, None) ?? panic("missing borrowed scope index")
+        ^guard: base.guard_edit()
+        source.name_index = replace(^guard.value, ScopeNameIndex{})
+    }
+    source.bindings = foundation.compiler_take_rows<ScopeBinding>(^worker.bindings)
+    if loan.columns {
+        swap(^source.root_buckets, ^worker.root_buckets)
+        swap(^source.light_types, ^worker.light_types)
+    }
     if source.type_seed == .Val(seed) {
+        guard: seed.guard_read()
+        loop (i, row) in guard.value.rows {
+            source.bindings[row].symbol.ty = loan.original_types[i]
+            if loan.columns { source.light_types[row] = loan.original_light[i] }
+        }
+    }
+}
+
+priv scope_light_fill: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], worker: ^ScopeTable) {
+    count: worker.bindings.len()
+    if worker.light_types.len() < count {
+        shared_count: if worker.type_seed != None { foundation.type_count(type_table) } else { 0 }
+        worker.light_types.try_reserve(count - worker.light_types.len()) !! ()
+        loop i in worker.light_types.len()..<count {
+            id: worker.bindings[i].symbol.ty
+            // A remote delta is not readable here. Fill its rows below.
+            local: worker.type_seed != None && foundation.type_row(id) >= shared_count
+            worker.light_types.push(!foundation.type_is_none(id) && !local && foundation.types_kind(type_table, type_delta, id) == foundation.TypeKind.Fn)
+        }
+    }
+    if worker.type_seed == .Val(seed) {
         guard: seed.guard_read()
         loop i in 0..<guard.value.rows.len() {
             row: guard.value.rows[i]
             id: guard.value.ids[i]
-            bindings[row].symbol.ty = id
-            light[row] = foundation.types_kind(type_table, guard.value.delta, id) == foundation.TypeKind.Fn
+            worker.bindings[row].symbol.ty = id
+            worker.light_types[row] = foundation.types_kind(type_table, guard.value.delta, id) == foundation.TypeKind.Fn
         }
     }
+}
+
+priv scope_light_shell: fn(source: ScopeTable, lend: Bool{false}, borrow_index: Bool{false}) -> ScopeTable {
+    count: source.bindings.len()
     ScopeTable{
         module_identity: source.module_identity,
         frames: source.frames.copy(),
-        bindings: ^^bindings,
+        bindings: [ScopeBinding]{},
         name_index: if source.base_binding_count > 0 { source.name_index.copy() } else { ScopeNameIndex{offset: count} },
-        base_table: if source.base_binding_count > 0 { source.base_table.copy() } else { Val(Shared{source.name_index.copy()}) },
+        base_table: if source.base_binding_count > 0 { source.base_table.copy() } else if borrow_index { None } else { Val(Shared{source.name_index.copy()}) },
         base_binding_count: if source.base_binding_count > 0 { source.base_binding_count } else { count },
-        root_buckets: if source.base_binding_count > 0 { scope_root_buckets(source) } else { scope_project_root(source, source.name_index) },
+        root_buckets: if lend { [Int]{} } else if source.base_binding_count > 0 { scope_root_buckets(source) } else { scope_project_root(source, source.name_index) },
         loop_labels: source.loop_labels.copy(),
         current: source.current,
         knowledge_gate: source.knowledge_gate.copy(),
@@ -4823,7 +5062,7 @@ scope_light_copy: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
         open_marks: source.open_marks,
         marked_bindings: source.marked_bindings,
         location_function: source.location_function.copy(),
-        light_types: ^^light,
+        light_types: if lend { [Bool]{} } else { source.light_types.copy() },
         type_seed: source.type_seed.copy(),
         lookup_counters: source.lookup_counters.copy(),
         method_return_views: source.method_return_views.copy(),

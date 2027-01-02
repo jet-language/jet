@@ -826,6 +826,19 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
             ir_transport_fail(m, p, ^s, checked)
         }
         .Aggregate -> {
+            if m.types[row].result_inline {
+                carrier: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+                if shared3.type_view2(m, p, carrier) == .Result(ok_ty, err_ty) {
+                    tag: ir_read(^s, word, 1) ?? return None
+                    if tag != 0 && tag != 1 { return ir_transport_fail(m, p, ^s, carrier) }
+                    arm: shared3.value_type2(^m, p, if tag == 1 { ok_ty } else { err_ty }) ?? return ir_transport_fail(m, p, ^s, carrier)
+                    payload: ir_member_word(m, ^s, word, shared3.result_row_offset(m, row), arm) ?? return None
+                    value: ir_data(^m, p, ^s, payload, arm) ?? return None
+                    if tag == 1 { return Val(foundation.TComptimeValue.Present{value: value}) }
+                    return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Told{value: value}})
+                }
+                return ir_transport_fail(m, p, ^s, carrier)
+            }
             // A String value (JetIR ir_text_row): `word` is its address.
             if shared3.text_row2(m, row) {
                 text: ir_text(^s, word) ?? return None

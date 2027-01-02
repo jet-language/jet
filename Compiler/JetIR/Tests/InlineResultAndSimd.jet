@@ -1,0 +1,391 @@
+use {
+    build_lazy: jet_ir.build_lazy
+    build_routes: jet_ir.build_routes
+    foundation: jet_foundation.common
+    opt_reduce: jet_ir.opt_reduce
+    shared3: jet_ir.shared3
+    x64_select: jet_ir.x64_select
+    layout: jet_foundation.layout
+    maths: core.math
+    iter: core.collections.iter
+}
+
+#Test("Result candidate layout shares aligned storage and caps the entire value") {
+    byte: layout.jet_target_layout_scalar(1)
+    word: layout.jet_target_layout_scalar(8)
+    text: layout.ByteLayout{size: 24, alignment: 8, stride: 24, needs_drop: true}
+    pair: layout.jet_target_layout_inline_result(word, word)
+    assert(pair.storage == .InlineTagged && pair.bytes.size == 16)
+    assert(pair.payload_offsets == [Int]{8, 8} && pair.discriminant_width == 1)
+    assert(layout.jet_target_layout_inline_result(byte, byte).bytes.size == 2)
+    owned: layout.jet_target_layout_inline_result(text, text)
+    assert(owned.bytes.size == 32 && owned.bytes.needs_drop)
+    assert(layout.jet_target_layout_inline_result(word, text).bytes.needs_drop)
+    assert(layout.jet_target_layout_inline_result(owned.bytes, byte).storage == .Boxed)
+    assert(layout.jet_target_layout_inline_result(word, word, recursive: true).storage == .Boxed)
+    assert(layout.jet_target_layout_inline_result(word, word, c_abi: true).storage == .Boxed)
+    bad: layout.ByteLayout{size: -1, alignment: 1, stride: 1}
+    assert(layout.jet_target_layout_inline_result(bad, word).storage == .Boxed)
+}
+
+#Error
+priv TextErr: struct { msg: String }
+
+#Error
+priv TinyErr: struct { code: U8 }
+
+#Error
+priv WordErr: struct { value: I64 }
+
+priv result_text: fn(ok: Bool, n: Int) -> String TextErr! {
+    if ok { return Ok("owned success payload number {n}") }
+    Err(TextErr{msg: "owned failure payload number {n}"})
+}
+
+priv result_forward: fn(ok: Bool, n: Int) -> String TextErr! {
+    value: result_text(ok, n)!
+    Ok(value)
+}
+
+priv result_optional: fn(n: Int) -> I64? TinyErr! {
+    if n < 0 { return Err(TinyErr{code: U8{1}}) }
+    if n == 0 { return Ok(None) }
+    Ok(Val(I64{n}))
+}
+
+#Test("Result copies survive propagation and destruction of either active payload") {
+    loop n in 0..<64 {
+        original: (String TextErr!){result_forward(n % 2 == 0, n)}
+        duplicate: (String TextErr!){original.copy()}
+        if original == .Ok(text) {
+            assert_eq(text, "owned success payload number {n}")
+            assert_eq(duplicate !! panic("lost success"), text)
+        } else {
+            assert(duplicate == .Err(_))
+            if duplicate == .Err(message) { assert_eq(message.msg, "owned failure payload number {n}") }
+            assert_eq(original !! "recovered", "recovered")
+        }
+    }
+    assert(result_optional(-1) == .Err(_))
+    assert((result_optional(0) !! panic("lost absence")) == None)
+    if (result_optional(9) !! panic("unexpected error")) == .Val(value) { assert_eq(value, I64{9}) } else { panic("lost value") }
+}
+
+#Test("an erased Never carrier leaves a Result item and its ownership intact") {
+    ^m: shared3.module_new()
+    p: shared3.program_standalone()
+    span: foundation.Span{start: 0, end: 0}
+    loop ok in [foundation.TypeID]{foundation.TYPE_ID_INT, foundation.TYPE_ID_STRING} {
+        item: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: ok, err: foundation.TYPE_ID_INT})
+        outer: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: item, err: foundation.TYPE_ID_NEVER})
+        ^b: shared3.builder_new(shared3.function_new(^m, "pull", "test:pull", "", "pull.jet", 1))
+        row: shared3.value_type2(^m, p, item) ?? panic("missing item")
+        storage: build_lazy.cursor_slot(^m, ^b, row)
+        slot: build_lazy.cursor_item(m, ^b, storage, row)
+        assert_eq(b.f.owned_loads, [Int]{b.f.op.len() - 1})
+        assert(m.types[row].result_inline)
+        assert_eq(m.types[row].size, if ok == foundation.TYPE_ID_INT { 16 } else { 32 })
+        before: b.f.op.len()
+        fresh: b.fresh[slot]
+        got: shared3.try_slot(^m, p, ^b, slot, outer, foundation.TTryConvert.Never, None, span)
+        assert_eq(got, slot)
+        assert_eq(b.f.op.len(), before)
+        assert_eq(b.fresh[slot], fresh)
+        assert_eq(b.error, "")
+    }
+}
+
+#Test("boxed Options and lists store an inline Result with a String error at its full width") {
+    ^m: shared3.module_new()
+    p: shared3.program_standalone()
+    loop ok in [foundation.TypeID]{foundation.TYPE_ID_INT, foundation.TYPE_ID_STRING} {
+        item: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: ok, err: foundation.TYPE_ID_STRING})
+        maybe: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: item})
+        list: shared3.type_make2(^m, p, foundation.TypeView.List{element: item})
+        row: shared3.value_type2(^m, p, item) ?? panic("missing Result")
+        option: shared3.value_type2(^m, p, maybe) ?? panic("missing Option")
+        sequence: shared3.value_type2(^m, p, list) ?? panic("missing List")
+        assert(m.types[row].result_inline && !shared3.box_row2(m, row))
+        assert(shared3.box_row2(m, option))
+        assert_eq(shared3.box_bytes2(^m, p, option), 32)
+        shapes: shared3.box_shapes(^m, p, option) ?? panic("missing Option shape")
+        assert_eq(shapes.len(), 1)
+        assert_eq(shapes[0].members[0].offset, 0)
+        assert_eq(shapes[0].members[0].ty, row)
+        assert_eq(shared3.counted_entry(^m, p, sequence), Val(row))
+        assert_eq(shared3.list_stride(m, row), 32)
+    }
+}
+
+priv Held: struct<T> {
+    item: T?,
+
+    take: fn(^self) -> T? { take_item<T>(^self.item) }
+}
+
+priv take_item: fn<T>(slot: ^T?) -> T? {
+    held: ^^slot
+    slot = None
+    ^^held
+}
+
+priv pass_item: fn<T>(item: ^^T) -> T { item }
+
+priv hold_item: fn<T>(item: ^^T) -> T? { Val(pass_item<T>(^^item)) }
+
+#Test("an Option owns the full Result through generic return, copy and take") {
+    ^held: Held<Int TextErr!>{item: hold_item<Int TextErr!>(Ok(1))}
+    first: held.take()
+    assert(held.take() == None)
+    if first.copy() == .Val(item) { assert_eq(item !! panic("lost Ok"), 1) } else { panic("lost item") }
+    loop n in 0..<4 {
+        text: "owned result payload number {n}"
+        value: (String TextErr!){if n % 2 == 0 { Ok(text.copy()) } else { Err(TextErr{msg: text.copy()}) }}
+        option: hold_item<String TextErr!>(^^value)
+        if option.copy() == .Val(item) {
+            if item == .Ok(success) {
+                assert(n % 2 == 0)
+                assert_eq(success, text)
+            } else if item == .Err(failure) {
+                assert(n % 2 == 1)
+                assert_eq(failure.msg, text)
+            }
+        } else { panic("lost text item") }
+    }
+}
+
+// The checked stream collector carries IterError. Preserve the owned
+// message when adapting each lazy Result to that error type.
+priv checked_results: fn(items: ^^Iter<Int TextErr!>) -> Stream<Int iter.IterError!> {
+    loop item in items {
+        if item == .Ok(value) {
+            emit((Int iter.IterError!){Ok(value)})
+        } else if item == .Err(fault) {
+            emit((Int iter.IterError!){Err(iter.IterError.Comparator{source: 0, reason: fault.msg.copy()})})
+        }
+    }
+}
+
+#Test("lazy next and collection preserve the first Result failure") {
+    items: [Int TextErr!]{Ok(1), Err(TextErr{msg: "failed"}), Ok(3)}
+    ^cursor: items.lazy()
+    if cursor.next() == .Val(first) { assert_eq(first !! panic("lost first"), 1) } else { panic("empty") }
+    if cursor.next() == .Val(second) { assert(second == .Err(_)) } else { panic("lost error") }
+    if iter.try_collect(checked_results(items.lazy())) == .Err(fault) {
+        if fault == .Comparator(_, reason) { assert_eq(reason, "failed") } else { panic("wrong error") }
+    } else { panic("lost failure") }
+    assert_eq(iter.try_collect(checked_results([Int TextErr!]{Ok(1), Ok(2)}.lazy())) !! panic("lost list"), [1, 2])
+    merged: iter.try_collect(iter.merge_sorted([Int]{1, 3}.lazy(), [Int]{2}.lazy())) !! panic("sorted")
+    assert_eq(merged, [1, 2, 3])
+    assert(iter.try_collect(iter.merge_sorted([Int]{2, 1}.lazy(), [Int]{}.lazy())) == .Err(_))
+    words: iter.try_collect(iter.merge_sorted([String]{"a", "c"}.lazy(), [String]{"b"}.lazy())) !! panic("sorted")
+    assert_eq(words, ["a", "b", "c"])
+}
+
+#Test("Byte search returns first match across vector and scalar boundaries") {
+    loop length in [Int]{0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 33, 64, 257, 1025} {
+        ^data: [U8]{}
+        loop _ in 0..<length { data.push(U8{128}) }
+        assert(!data.contains(U8{255}))
+        assert(data.index_of(U8{255}) == None)
+        loop pos in [Int]{0, 7, 15, 16, 31, 32, length - 1} {
+            if pos < 0 || pos >= length { skip }
+            data[pos] = U8{255}
+            data[length - 1] = U8{255}
+            assert(data.contains(U8{255}))
+            assert_eq(data.index_of(U8{255}), Val(pos))
+            data[pos] = U8{128}
+            data[length - 1] = U8{128}
+        }
+    }
+}
+
+#Test("Checked sum boundaries and floating reduction order") {
+    assert_eq([I64]{I64.MIN, I64.MAX, 1}.sum(), I64{0})
+    assert_eq([I32]{I32.MAX, I32.MIN, 1}.sum(), I32{0})
+    assert_eq([U64]{U64.MAX, 0}.sum(), U64.MAX)
+    assert_eq([U32]{0, U32.MAX}.sum(), U32.MAX)
+    zeros: [Float]{0.0, -0.0}
+    assert_eq(maths.copysign(1.0, zeros.min() ?? panic("empty")), -1.0)
+    assert_eq(maths.copysign(1.0, zeros.max() ?? panic("empty")), 1.0)
+    lanes: maths.F64x4.new(maths.NAN, 3.0, 2.0, 1.0)
+    assert_eq(lanes.min(), 1.0)
+    assert_eq(lanes.max(), 3.0)
+    assert(maths.is_nan(lanes.sum()))
+    v: maths.Vec4.new(1.0e16, 1.0, -1.0e16, 2.0)
+    assert_eq(v.dot(maths.Vec4.splat(1.0)), 2.0)
+    assert_eq(maths.fma(1.0000000000000002, 0.9999999999999998, -1.0), -4.930380657631324e-32)
+}
+
+priv result_word: fn(ok: Bool) -> I64 WordErr! {
+    if ok { return Ok(I64.MAX) }
+    Err(WordErr{value: I64.MIN})
+}
+
+priv result_byte: fn(ok: Bool) -> Bool TinyErr! {
+    if ok { return Ok(false) }
+    Err(TinyErr{code: U8{255}})
+}
+
+priv result_large: fn(ok: Bool) -> [I64#4] TinyErr! {
+    if ok { return Ok([I64#4]{1, 2, 3, 4}) }
+    Err(TinyErr{code: U8{7}})
+}
+
+#Test("Result calls preserve narrow tags, extrema and oversized payloads") {
+    assert_eq(result_word(true) !! panic("lost word"), I64.MAX)
+    if result_word(false) == .Err(value) { assert_eq(value.value, I64.MIN) } else { panic("lost word error") }
+    assert(!(result_byte(true) !! true))
+    if result_byte(false) == .Err(code) { assert_eq(code.code, U8{255}) } else { panic("lost byte error") }
+    values: result_large(true) !! panic("lost array")
+    assert_eq(values[3], I64{4})
+    assert(result_large(false) == .Err(_))
+}
+
+#Test("List reductions cover partial and complete lanes") {
+    loop length in [Int]{0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 33, 64, 257, 1025} {
+        ^words: [I64]{}
+        ^signed: [I32]{}
+        ^wide: [U64]{}
+        ^small: [U32]{}
+        ^exact: [Int]{}
+        ^bytes: [U8]{}
+        ^singles: [F32]{}
+        ^floats: [Float]{}
+        loop _ in 0..<length {
+            words.push(I64{1})
+            signed.push(I32{-1})
+            wide.push(U64{1})
+            small.push(U32{1})
+            exact.push(1)
+            bytes.push(U8{0})
+            singles.push(F32{1.0})
+            floats.push(1.0)
+        }
+        assert_eq(words.sum(), I64{length})
+        assert_eq(signed.sum(), I32{-length})
+        assert_eq(wide.sum(), U64{length})
+        assert_eq(small.sum(), U32{length})
+        assert_eq(exact.sum(), length)
+        assert_eq(bytes.sum(), U8{0})
+        assert_eq(singles.sum(), F32{Float{length}})
+        assert_eq(floats.sum(), Float{length})
+        if length == 0 {
+            assert(singles.min() == None && singles.max() == None)
+            assert(words.min() == None && words.max() == None)
+            assert(floats.min() == None && floats.max() == None)
+        } else {
+            words[length - 1] = I64.MIN
+            signed[length - 1] = I32.MAX
+            wide[length - 1] = U64.MAX
+            small[length - 1] = U32.MAX
+            bytes[length - 1] = U8{255}
+            assert_eq(words.min(), Val(I64.MIN))
+            assert_eq(signed.max(), Val(I32.MAX))
+            assert_eq(wide.max(), Val(U64.MAX))
+            assert_eq(small.max(), Val(U32.MAX))
+            assert_eq(bytes.max(), Val(U8{255}))
+            assert_eq(singles.min(), Val(F32{1.0}))
+            assert_eq(singles.max(), Val(F32{1.0}))
+            assert_eq(floats.min(), Val(Float{1.0}))
+            assert_eq(floats.max(), Val(Float{1.0}))
+        }
+    }
+}
+
+#Test("List sum routes expose a checked or fixed-lane loop to the native reducer") {
+    p: shared3.program_standalone()
+    span: foundation.Span{start: 0, end: 1}
+    loop (i, ty) in [foundation.TypeID]{foundation.TYPE_ID_I32, foundation.TYPE_ID_U32, foundation.TYPE_ID_I64, foundation.TYPE_ID_U64, foundation.TYPE_ID_FLOAT, foundation.TYPE_ID_FLOAT32, foundation.TYPE_ID_INT} {
+        ^m: shared3.module_new()
+        m.stop_points = false
+        list_ty: shared3.type_make2(^m, p, foundation.TypeView.List{element: ty})
+        list_row: shared3.value_type2(^m, p, list_ty) ?? panic("missing list row")
+        ^b: shared3.builder_new(shared3.function_new(^m, "sum", "test:sum", "", "sum.jet", 1))
+        list: shared3.new_slot(^b, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "items"))
+        b.f.param_moved.push(false)
+        route: if ty == foundation.TYPE_ID_FLOAT { "jet_list_sum_fixed_f64" } else if ty == foundation.TYPE_ID_FLOAT32 { "jet_list_sum_fixed_f32" } else { "jet_list_sum" }
+        result: build_routes.list_route(^m, p, ^b, route, [Int]{list}, ty, span)
+        assert_eq(b.error, "")
+        assert(result >= 0)
+        shared3.emit2(^b.f, shared3.Op2.Return, -1, result, -1, -1, 1)
+        ^report: shared3.report2(0)
+        plans: opt_reduce.loops2(m, ^b.f, ^report)
+        assert_eq(plans.len(), 1)
+        if ty == foundation.TYPE_ID_INT {
+            assert_eq(plans[0].kind, shared3.REDUCE_SUM)
+        } else {
+            suffix: ([String]{"i32", "u32", "i64", "u64", "f64", "f32"})[i].copy()
+            assert_eq(plans[0].spec, "h2s0sum{suffix}")
+        }
+    }
+}
+
+#Test("Large integer inputs replay from the original accumulator") {
+    assert_eq([Int]{Int.MAX, 1, 2, 3, 4, 5, 6, 7, 8}.sum(), Int.MAX + 36)
+    assert_eq([I64]{1, 2, 3, 4, I64.MIN, I64.MAX, -9, 0}.sum(), I64{0})
+    assert_eq([U32]{0, 0, 0, 0, 0, 0, 0, U32.MAX, 0}.sum(), U32.MAX)
+    assert_eq([I32]{1, 2, 3, 4, 5, 6, 7, 8}.fold(I32{-36}, fn(a, x) { a + x }), I32{0})
+}
+
+#Test("Floating tails preserve the lane tree, signed zeros and NaN payloads") {
+    xs: [Float]{1.0e16, 1.0, -1.0e16, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0}
+    assert_eq(maths.to_bits(xs.sum()), maths.to_bits(xs.lazy().sum()))
+    ys: [F32]{F32{33554432.0}, F32{1.0}, F32{-33554432.0}, F32{1.0}, F32{2.0}, F32{3.0}, F32{4.0}, F32{5.0}, F32{6.0}}
+    assert_eq(ys.sum(), ys.lazy().sum())
+    payload: maths.from_bits(0x7ff8000000000042)
+    values: [Float]{2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, -0.0, 0.0, payload}
+    assert_eq(maths.to_bits(values.min() ?? panic("empty")), maths.to_bits(-0.0))
+    assert_eq(maths.to_bits(values.max() ?? panic("empty")), maths.to_bits(payload))
+    assert_eq(maths.to_bits(values.sum()), maths.to_bits(values.lazy().sum()))
+    assert_eq(maths.f32_fma(2.0, 3.0, 1.5), F32{7.5})
+    a: maths.Vec4.new(-1.0, 1.0000000000000002, 0.0, 0.0)
+    b: maths.Vec4.new(1.0, 0.9999999999999998, 0.0, 0.0)
+    assert_eq(maths.to_bits(a.dot(b)), maths.to_bits(0.0))
+}
+
+#Test("Native horizontal and packed FMA leaves relocate the dispatch load and probe") {
+    ^m: shared3.module_new()
+    word: shared3.word_row2(^m)
+    ^functions: [shared3.Function]{}
+    ^leaves: [loop _ in 0..<opt_reduce.REDUCE_KINDS { -1 }]
+    leaves[shared3.REDUCE_SUM] = 0
+    opt_reduce.add_leaves(^m, ^functions, leaves, 0, word)
+    ^specs: [String]{}
+    ^instructions: [[U8]]{[U8]{0xc4, 0xe1, 0x7d, 0xd4, 0xc4}}
+    loop op in [String]{"sum", "min", "max"} {
+        loop suffix in [String]{"i32", "u32", "i64", "u64", "f64", "f32"} {
+            specs.push("h2s0{op}{suffix}")
+            if suffix == "f64" || suffix == "f32" {
+                prefix: if suffix == "f64" { U8{0x7d} } else { U8{0x7c} }
+                opcode: if op == "sum" { U8{0x58} } else if op == "max" { U8{0x5f} } else { U8{0x5d} }
+                instructions.push([U8]{0xc4, 0xe1, prefix, opcode, 0xc1})
+            } else if op == "sum" {
+                opcode: if suffix.ends_with("64") { U8{0xd4} } else { U8{0xfe} }
+                instructions.push([U8]{0xc4, 0xe1, 0x7d, opcode, 0xc1})
+            } else if suffix.ends_with("64") {
+                instructions.push([U8]{0xc4, 0xe2, 0x7d, 0x37, 0xd1})
+            } else {
+                opcode: (if op == "max" { 0x3d } else { 0x39 }) + (if suffix == "u32" { 2 } else { 0 })
+                instructions.push([U8]{0xc4, 0xe2, 0x7d, U8{opcode}, 0xc1})
+            }
+        }
+    }
+    packed_start: instructions.len()
+    specs.push("g4s0laalbalcaCabwdd")
+    specs.push("f4s0laalbalcaCabwdd")
+    instructions.push([U8]{0xc4, 0xe2, 0xfd, 0xb8, 0xd9})
+    instructions.push([U8]{0xc4, 0xe2, 0x7d, 0xb8, 0xd9})
+    opt_reduce.add_each_leaves(^m, ^functions, specs, word)
+    m.functions = ^^functions
+    loop row in 0..<m.functions.len() {
+        compiled: x64_select.function8(m, row, [String]{})
+        assert(compiled.errors.is_empty())
+        assert_eq(compiled.function.relocs.len(), 2)
+        first: compiled.function.relocs[0].copy()
+        second: compiled.function.relocs[1].copy()
+        assert(first.at < second.at && first.target == second.target)
+        assert_eq(compiled.debug.stack, if row < packed_start { 56 } else { 64 })
+        assert(x64_select.x64_code_find(compiled.function.code, instructions[row], 0) >= 0)
+    }
+}

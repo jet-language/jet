@@ -79,14 +79,14 @@ diagnostic_source_read: fn(source: String) -> DiagnosticSourceRead {
         problems.push("{DIAGNOSTIC_SOURCE_PATH} declares no diagnostic type")
     }
     ^rows: [DiagnosticSourceRow]{}
-    ^codes: [String]{}
+    ^codes: [String:Bool]{}
     loop written in types {
         found: diagnostic_source_row(written, ^problems) ?? skip
-        if codes.contains(found.row.code) {
+        if codes.get(found.row.code) != None {
             problems.push("{DIAGNOSTIC_SOURCE_PATH}:{written.line}: {written.name}: code `{found.row.code}` is used twice")
             skip
         }
-        codes.push(found.row.code.copy())
+        codes[found.row.code] = true
         rows.push(found)
     }
     DiagnosticSourceRead{rows: rows, problems: problems}
@@ -176,9 +176,15 @@ diagnostic_source_types: fn(source: String, problems: ^[String]) -> [DiagnosticS
         loop index < lines.len() && lines[index] != "    }}" {
             body: lines[index]
             number: index + 1
-            ^part: ""
-            loop text in [String]{"what", "why", "fix"} {
-                if body.starts_with("        {text}: fn(self) -> String {{") { part = text }
+            if body == "" {
+                index += 1
+                skip
+            }
+            part: if {
+                body.starts_with("        what: fn(self) -> String {{") -> "what"
+                body.starts_with("        why: fn(self) -> String {{") -> "why"
+                body.starts_with("        fix: fn(self) -> String {{") -> "fix"
+                else -> ""
             }
             if part != "" {
                 head: "        {part}: fn(self) -> String {{"
@@ -264,6 +270,10 @@ diagnostic_source_literal_body: fn(text: String) -> String? {
 // `{self.field}` hole reads one of them and shows as `{field}`; a constant
 // (`fields` None) holds no hole.
 diagnostic_source_value: fn(body: String, fields: [String]?) -> DiagnosticSourceValue {
+    // Most literals need neither escape decoding nor field substitution.
+    if !body.contains("\\") && !body.contains("{{") && !body.contains("}}") {
+        return DiagnosticSourceValue{value: body.copy(), problem: ""}
+    }
     bytes: body.bytes()
     ^out: [U8]{}
     ^index: 0
@@ -327,6 +337,7 @@ diagnostic_source_decision: fn(text: String) -> String {
     bytes: text.bytes()
     loop (index, raw) in bytes {
         byte: Int{raw}
+        if byte != 68 && byte != 83 { skip }
         if index > 0 && diagnostic_source_word_byte(Int{bytes[index - 1]}) { skip }
         if byte == 68 && index + 2 < bytes.len() && Int{bytes[index + 1]} == 45 {
             ^end: index + 2

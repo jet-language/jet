@@ -90,6 +90,7 @@ settle: fn(w: ^Work) {
     loop k_at in 0..<Int{w.order.len()} {
         k: I64{k_at}
         s: w.order[k]
+        if s == w.vals.len() - 1 && w.result_kind == KIND_AGGREGATE && result_plan(w, w.reg_self) != 0 { skip }
         if w.vals[s].uses == 0 || w.vals[s].known != 0 || w.vals[s].kind == KIND_UNIT { skip }
         start: w.vals[s].first
         to: w.vals[s].last
@@ -171,10 +172,19 @@ settle: fn(w: ^Work) {
         w.spill[at * 2 + 1] = to
         w.vals[s].place = 100 + w.spill[at * 2]
     }
+    // Register placement has consumed the call counts. Reuse opener
+    // entries for negative End indices during emission. Before this pass
+    // fuse sees only nonnegative counts, so skip_arm still scans there.
+    w.stack.clear()
     ^busy: I64{0}
     loop i_at in 0..<Int{w.rows.len()} {
         i: I64{i_at}
         op: w.rows[i].op
+        if op >= O_BLOCK && op <= O_IF { w.stack.push(i_at) }
+        if op == O_END {
+            opener: w.stack.pop() ?? -1
+            if opener >= 0 { w.calls[opener] = -1 - i }
+        }
         busy = busy ~ w.busy[i]
         w.busy[i] = busy
         ^need: I64{0}
@@ -195,8 +205,30 @@ settle: fn(w: ^Work) {
         w.turn_at = frame
         frame += 8
     }
+    if w.reg_self >= 0 && w.reg_self < w.reg_args.len() && !w.reg_args[w.reg_self].is_empty() {
+        frame = (frame + 15) /% 16 * 16
+        w.reg_area = frame
+        frame += 32 * w.reg_args[w.reg_self].len()
+    }
     w.frame = frame
     kept: 8 * w.saved.len()
     w.total = if (frame + kept) % 16 == 0 { frame + kept } else { frame + kept + 8 }
 }
+}
+
+#Test("Direct placement indexes nested arm ends after consuming call counts") {
+    ^w: machine.work_new()
+    machine.row(^w, machine.O_BLOCK, -1, -1, -1, -1)
+    machine.row(^w, machine.O_IF, -1, -1, 1, 0)
+    machine.row(^w, machine.O_NOP, -1, -1, -1, -1)
+    machine.row(^w, machine.O_END, -1, -1, -1, -1)
+    machine.row(^w, machine.O_END, -1, -1, -1, -1)
+    machine.prune(^w)
+    assert_eq(machine.skip_arm(w, 0), I64{4})
+    assert_eq(machine.skip_arm(w, 1), I64{3})
+    machine.settle(^w)
+    assert_eq(w.calls[0], I64{-5})
+    assert_eq(w.calls[1], I64{-4})
+    assert_eq(machine.skip_arm(w, 0), I64{4})
+    assert_eq(machine.skip_arm(w, 1), I64{3})
 }

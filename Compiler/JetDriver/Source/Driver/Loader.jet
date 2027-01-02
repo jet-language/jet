@@ -108,6 +108,59 @@ priv jci_hash_parts: fn(modules: [shared4.LoadedModule], tracing: Bool, generate
     }
 }
 
+// Read disjoint ranges of the loaded programs before any Core stripping.
+priv load_web_marked: fn(modules: [shared4.LoadedModule], from: Int, to: Int, workers: Int) -> Bool {
+    if workers <= 1 {
+        loop index in from..<to {
+            if shared3.web_program_marked(modules[index].program) { return true }
+        }
+        return false
+    }
+    left: workers /% 2
+    mid: from + (to - from) * left /% workers
+    ^marked: false
+    load_web_group: #Task(.Group) {
+        head: #Task load_web_marked(modules, from, mid, left)
+        tail: load_web_marked(modules, mid, to, workers - left)
+        marked = threads.compiler_threads_joined(head) || tail
+    }
+    marked
+}
+
+// Framing depends only on immutable embedded bytes. Validate while the
+// source catalog builds and publish the result at the usual eligibility
+// check. Host-backed images still use their record reader.
+priv load_embedded_framing: fn(image: shared3.CoreJCI?, enabled: Bool) -> Bool? {
+    if enabled && image == .Val(file) && file.bytes.len() > 0 {
+        return Val(core_reg_image.core_jci_problem(file.bytes) == None)
+    }
+    None
+}
+
+// Borrow the image separately so the framing worker sees neither the
+// request's host readers nor an owned copy of the embedded record store.
+priv load_catalog_parallel: fn(request: shared4.CompileRequest, image: shared3.CoreJCI?, enabled: Bool, early_catalog: ^shared4.SourceCatalogResult?, early_index: ^shared4.SourceIndexResult?, early_demand: ^shared4.CoreDemandCatalog?) -> Bool? {
+    ^framing: Bool?{None}
+    load_catalog_group: #Task(.Group) {
+        demand_task: #Task shared4.build_core_demand_catalog()
+        framing_task: #Task load_embedded_framing(image, enabled)
+        ^built: shared4.build_source_catalog(request)
+        if threads.compiler_threads_limit(request.compiler_threads) > 2 {
+            ^packages: replace(^built.packages, [shared4.PackageInfo]{})
+            early_index = Val(load_catalog_index(request, built.source_units, ^packages))
+            built.packages = ^^packages
+        } else {
+            early_index = Val(shared4.build_source_index(built.source_units))
+            shared4.mark_toolchain_packages(request, ^built.packages)
+            shared4.mark_native_providers(request, ^built.packages)
+        }
+        early_catalog = Val(^^built)
+        early_demand = Val(threads.compiler_threads_joined(demand_task))
+        framing = threads.compiler_threads_joined(framing_task)
+    }
+    framing
+}
+
 // Per loaded-module slot: true when the Core module will mount directly from
 // `request.host_hooks.core_jci` during `register.jci_mount` (matching context,
 // exact `text_hash`, zero unfollowed reach deps); none for a compile that
@@ -121,6 +174,7 @@ priv load_jci_skip: fn(
     generated: [source_file.SourceFile],
     resolved_imports: [shared3.RegistrationImportEdge],
     table: names.ModuleTable,
+    framing_ok: Bool?,
 ) -> [Bool] {
     if !reach.enabled || request.core_seal || request.every_core_body || request.core_tests != "" || !shared4.core_image_mounts(request) {
         if request.trace_sink == .Val(sink) { sink.progress("counters.load.core_jci_disabled", 1, -1) }
@@ -128,14 +182,13 @@ priv load_jci_skip: fn(
     }
     // A program that opts in to the web partition's checks checks every Core
     // body too (core_image_mounts).
-    loop loaded in modules {
-        if shared3.web_program_marked(loaded.program) {
-            if request.trace_sink == .Val(sink) { sink.progress("counters.load.core_jci_disabled", 1, -1) }
-            return [Bool]{}
-        }
+    web_workers: threads.compiler_threads_admit(request.compiler_threads, modules.len(), modules.len(), 32, 0, 0)
+    if load_web_marked(modules, 0, modules.len(), web_workers) {
+        if request.trace_sink == .Val(sink) { sink.progress("counters.load.core_jci_disabled", 1, -1) }
+        return [Bool]{}
     }
     jci_context: if request.host_hooks.core_jci == .Val(jci_file) {
-        if request.host_hooks.core_jci_records == None && core_reg_image.core_jci_problem(jci_file.bytes) != None {
+        if request.host_hooks.core_jci_records == None && !(framing_ok ?? (core_reg_image.core_jci_problem(jci_file.bytes) == None)) {
             if request.trace_sink == .Val(sink) { sink.progress("counters.load.core_jci_invalid", 1, -1) }
             return [Bool]{}
         }
@@ -152,8 +205,7 @@ priv load_jci_skip: fn(
         if request.trace_sink == .Val(sink) { sink.progress("counters.load.core_jci_context_mismatch", 1, -1) }
         return [Bool]{}
     }
-    ^unfollowed: [Bool]{}
-    loop _ in reach.units { unfollowed.push(false) }
+    ^unfollowed: [loop _ in reach.units { false }]
     loop edge in reach.edges {
         if !edge.followed { unfollowed[edge.unit] = true }
     }
@@ -180,6 +232,8 @@ priv load_jci_skip: fn(
     ^candidates: [JciHashCandidate]{}
     ^cand_weights: [Int]{}
     ^cand_total: 0
+    candidates.try_reserve(reach.units.len()) !! ()
+    cand_weights.try_reserve(reach.units.len()) !! ()
     loop unit_idx in 0..<reach.units.len() {
         if unfollowed[unit_idx] {
             dependencies += 1
@@ -302,13 +356,11 @@ priv load_source_files: fn(request: shared4.CompileRequest, units: [shared4.Sour
     // Recheck cross-part path/id collisions in load order. On any error
     // replay the single reader for the exact original diagnostic sequence.
     loop parts.len() > 0 {
-        ^part: parts.pop() ?? break
+        part: parts.pop() ?? break
         if !part.complete || part.diagnostics.len() != 0 {
             return shared4.collect_source_files_range(request.authorized_sources, units, modules, generated, auth_index, 0, modules.len(), true)
         }
-        part.files.reverse()
-        loop part.files.len() > 0 {
-            file: part.files.pop() ?? break
+        loop file in ^^part.files {
             shared4.add_source_file_indexed_owned(^files, ^paths, ^rows, ^ids, ^^file, ^diagnostics, verified_id: true)
         }
         if diagnostics.len() != 0 {
@@ -374,7 +426,7 @@ priv CycleCheckEdge: struct {
     source: names.ModuleID,
     target: names.ModuleID,
     edge_count: Int,
-    unit_path: String,
+    unit_index: Int,
     diag_index: Int,
 }
 
@@ -392,32 +444,18 @@ priv check_deferred_import_cycles: fn(
 ) {
     if cycle_edges.len() == 0 { return }
     ^has_cycle: false
-    ^node_map: [U32:Int]{}
-    ^in_deg: [Int]{}
-    ^adj: [[Int]]{}
+    // Module IDs already index the walk's dense module table. Unrelated
+    // modules have degree zero and leave the queue immediately.
+    count: names.module_count(table)
+    ^in_deg: [loop _ in 0..<count { 0 }]
+    ^adj: [loop _ in 0..<count { [Int]{} }]
     loop edge in cycle_edges {
         if edge.source == edge.target {
             has_cycle = true
             break
         }
-        u: if node_map.get(edge.source.id) == .Val(slot) {
-            slot
-        } else {
-            slot: in_deg.len()
-            node_map[edge.source.id] = slot
-            in_deg.push(0)
-            adj.push([Int]{})
-            slot
-        }
-        v: if node_map.get(edge.target.id) == .Val(slot) {
-            slot
-        } else {
-            slot: in_deg.len()
-            node_map[edge.target.id] = slot
-            in_deg.push(0)
-            adj.push([Int]{})
-            slot
-        }
+        u: names.module_index(edge.source)
+        v: names.module_index(edge.target)
         adj[u].push(v)
         in_deg[v] += 1
     }
@@ -451,7 +489,7 @@ priv check_deferred_import_cycles: fn(
             prefix: resolved_imports[0..<ce.edge_count].copy()
             diag: diagnostic_mod.with_source_path(
                 shared4.import_cycle(prefix, source_units, table, entry_identity, ce.target, ce.source),
-                ce.unit_path,
+                source_units[ce.unit_index].path,
                 0,
             )
             found_positions.push(ce.diag_index)
@@ -492,9 +530,16 @@ priv unit_module_id_cached: fn(
     id
 }
 
+// Visibility is fixed by the registry. Cache it once per spelling, while
+// still sending denied imports through core_unit for their own diagnostics.
+priv LoadedCoreRow: struct {
+    index: Int{-1},
+    exported: Bool{false},
+}
+
 priv core_unit_cached: fn(
     cache_names: ^names.NameTable,
-    cache_rows: ^[Int],
+    cache_rows: ^[LoadedCoreRow],
     source_units: ^[shared4.SourceUnit],
     queued: ^[Bool],
     pending: ^[Int],
@@ -509,21 +554,139 @@ priv core_unit_cached: fn(
 ) -> Int? {
     if importer_core && entry_module != "" && module_name == entry_module { return Val(entry_index) }
     if names.name_find(cache_names, module_name) == .Val(found) {
-        idx: cache_rows[names.name_index(found)]
-        if idx >= 0 && (importer_core || core_modules.core_module_export(module_name) != None) {
-            return Val(idx)
-        }
+        row: cache_rows[names.name_index(found)]
+        if row.index >= 0 && (importer_core || row.exported) { return Val(row.index) }
     }
     before: source_units.len()
     res: shared4.core_unit(^source_units, ^queued, ^pending, ^generated, core_sources, module_name, importer_core, entry_module, entry_index, span, ^diagnostics)
     loop pos in before..<source_units.len() {
         if shared4.unit_is_embedded(source_units[pos]) {
             cid: names.name_index(names.name_intern(^cache_names, source_units[pos].module_name))
-            loop cache_rows.len() <= cid { cache_rows.push(-1) }
-            if cache_rows[cid] < 0 { cache_rows[cid] = pos }
+            loop cache_rows.len() <= cid { cache_rows.push(LoadedCoreRow{}) }
+            if cache_rows[cid].index < 0 {
+                exported: foundation.ir_key_row(core_modules.CORE_MODULE_EXPORT_KEYS, core_modules.CORE_MODULE_EXPORT_KEY_ROWS, source_units[pos].module_name) != None
+                cache_rows[cid] = LoadedCoreRow{index: pos, exported: exported}
+            }
         }
     }
     res
+}
+
+priv LoadCoreVisibility: struct {
+    sourced_all: names.NameTable,
+    public_by_id: [Int:Bool]{[Int:Bool]{}},
+    sourced_non_runtime: names.NameTable,
+    part_aliases: names.NameTable,
+    loaded_parts: [Int:Int]{[Int:Int]{}},
+}
+
+priv load_core_visibility: fn(request: shared4.CompileRequest) -> LoadCoreVisibility {
+    ^core_sourced_all: names.name_table_sized(request.core_sources.len() * 2 + 4)
+    ^core_sourced_non_runtime: names.name_table_sized(request.core_sources.len() * 2 + 4)
+    ^part_aliases: names.name_table_sized(request.core_sources.len() + 4)
+    loop row in request.core_sources {
+        if row.owner != "" {
+            ^_: names.name_intern(^part_aliases, row.alias)
+            skip
+        }
+        ^_: names.name_intern(^core_sourced_all, row.module_name)
+        if !row.runtime { ^_: names.name_intern(^core_sourced_non_runtime, row.module_name) }
+    }
+    LoadCoreVisibility{sourced_all: ^^core_sourced_all, sourced_non_runtime: ^^core_sourced_non_runtime, part_aliases: ^^part_aliases}
+}
+
+// The catalog fixes which aliases exist. Keep first-match selection and
+// source reads in core_part_unit, caching only successful append-only IDs.
+priv load_core_part_cached: fn(visibility: ^LoadCoreVisibility, source_units: ^[shared4.SourceUnit], queued: ^[Bool], generated: ^[source_file.SourceFile], sources: [shared4.CoreSource], alias: String) -> Int? {
+    found: names.name_find(visibility.part_aliases, alias) ?? return None
+    id: names.name_index(found)
+    if visibility.loaded_parts.get(id) == .Val(index) { return Val(index) }
+    index: shared4.core_part_unit(^source_units, ^queued, ^generated, sources, alias) ?? return None
+    visibility.loaded_parts[id] = index
+    Val(index)
+}
+
+// Checking a private child can parse its parent. Probe only sourced paths
+// requested by user imports and cache both outcomes for the frozen catalog.
+priv load_core_sourced: fn(visibility: ^LoadCoreVisibility, sources: [shared4.CoreSource], module_name: String, importer_core: Bool) -> Bool {
+    found: names.name_find(visibility.sourced_all, module_name) ?? return false
+    if importer_core { return true }
+    id: names.name_index(found)
+    if visibility.public_by_id.get(id) == .Val(cached) { return cached }
+    visible: shared4.core_private_unit(sources, module_name, foundation.Span{start: 0, end: 0}) == None
+    visibility.public_by_id[id] = visible
+    visible
+}
+
+// File imports use exact root-relative paths. Keep duplicate paths
+// ambiguous and let the normal resolver produce all failure diagnostics.
+priv LoadFilePaths: struct {
+    rows: [String:Int]{[String:Int]{}},
+    indexed: Int{0},
+}
+
+priv load_index_file_paths: fn(paths: ^LoadFilePaths, units: [shared4.SourceUnit]) {
+    loop index in paths.indexed..<units.len() {
+        key: "{units[index].root_index}/{units[index].relative_path}"
+        duplicate: paths.rows.has_key(key)
+        paths.rows[key] = if duplicate { -1 } else { index }
+    }
+    paths.indexed = units.len()
+}
+
+priv load_file_paths_only: fn(units: [shared4.SourceUnit]) -> LoadFilePaths {
+    ^paths: LoadFilePaths{}
+    load_index_file_paths(^paths, units)
+    paths
+}
+
+priv load_file_target: fn(paths: ^LoadFilePaths, units: [shared4.SourceUnit], importer: Int, path: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Int? {
+    resolved: shared4.file_import_path(units[importer].relative_path, path)
+    if resolved.valid {
+        // Core discovery only appends to the catalog.
+        if paths.indexed < units.len() { load_index_file_paths(^paths, units) }
+        key: "{units[importer].root_index}/{resolved.path}"
+        index: paths.rows.get(key) ?? return None
+        if index >= 0 { return Val(index) }
+    }
+    shared4.lookup_file_target(units, units[importer], path, span, ^diagnostics)
+}
+
+// Package admission reads the manifests while the index task borrows
+// only the finished unit catalog. Publish diagnostics on the caller.
+priv load_catalog_index: fn(request: shared4.CompileRequest, units: [shared4.SourceUnit], packages: ^[shared4.PackageInfo]) -> shared4.SourceIndexResult {
+    ^index: shared4.SourceIndexResult?{None}
+    load_catalog_index_group: #Task(.Group) {
+        task: #Task shared4.build_source_index(units)
+        shared4.mark_toolchain_packages(request, ^packages)
+        shared4.mark_native_providers(request, ^packages)
+        index = Val(threads.compiler_threads_joined(task))
+    }
+    threads.compiler_threads_slot_taken(^^index)
+}
+
+priv LoadImportIndexes: struct {
+    paths: LoadFilePaths,
+    lookup: shared4.ModuleLookupIndex,
+    visibility: LoadCoreVisibility,
+}
+
+priv load_import_indexes_for_walk: fn(request: shared4.CompileRequest, packages: [shared4.PackageInfo], source_units: [shared4.SourceUnit], parallel: Bool) -> LoadImportIndexes {
+    if !parallel {
+        visibility: load_core_visibility(request)
+        // A serial walk can defer indexing until its first file import.
+        return LoadImportIndexes{paths: LoadFilePaths{}, lookup: shared4.build_module_lookup_index(packages, source_units), visibility: ^^visibility}
+    }
+    ^ready: LoadImportIndexes?{None}
+    load_import_indexes: #Task(.Group) {
+        paths_task: #Task load_file_paths_only(source_units)
+        lookup_task: #Task shared4.build_module_lookup_index(packages, source_units)
+        visibility: load_core_visibility(request)
+        paths: threads.compiler_threads_joined(paths_task)
+        lookup: threads.compiler_threads_joined(lookup_task)
+        ready = Val(LoadImportIndexes{paths: ^^paths, lookup: ^^lookup, visibility: ^^visibility})
+    }
+    threads.compiler_threads_slot_taken(^^ready)
 }
 
 // The load's walk (jet_driver_load_reach): takes each queued unit, in
@@ -557,7 +720,6 @@ load_walk: fn(
     modules: ^[shared4.LoadedModule],
     package_discovered: ^[Bool],
     resolved_imports: ^[shared3.RegistrationImportEdge],
-    declared_modules: ^[Int:String],
     module_edges: ^shared4.ModuleEdges,
     generated_records: ^[source_file.SourceFile],
     bare_modules: ^[String],
@@ -567,12 +729,23 @@ load_walk: fn(
     lazy_modules: ^[shared4.CoreLazyModule],
     interface: ^shared4.Index2,
 ) -> Bool Err! {
+    // Unit index -> the dotted `name: module` path that declared it
+    // (JetDriverLoadedModule.declared_module); the first declaration wins.
+    ^declared_modules: [Int:String]{}
     ^pending_index: 0
     ^meta_decided: false
     // Whether a user unit spells `program` or `compiler`
     // (JetDriverLoadResult.spells_program).
     ^spells_program: false
     ^stream: if pre_spawn > 0 { shared4.parse_stream_with_pool(pre_spawn, remaps) } else { shared4.parse_stream() }
+    // Start the entry parse while indexing namespace members.
+    if pending.len() > 0 && pre_spawn > 0 && !request.build_entry_reach && entry_module == "" && !request.prelude_entry && !request.core_entry {
+        shared4.parse_stream_send(group, ^stream, jobs, claims, done, request, source_units, generated_records, pending, -1, -1, ^interface)!
+        // Fill the remaining lanes from the whole snapshot before the root
+        // expands. Discovery still claims these slots in pending order.
+        shared4.parse_stream_speculate(group, ^stream, jobs, claims, done, request, source_units, queued, ^interface)!
+    }
+    shared4.trace_step_begin(request.trace_sink, "load.walk.discovery")
     // Pre-index namespace members per root once so package discovery is O(members)
     // instead of scanning all cataloged `source_units` per discovered package.
     ^root_members: [[Int]]{}
@@ -583,16 +756,9 @@ load_walk: fn(
             root_members[member.root_index].push(idx)
         }
     }
-    // Issue `pending[0]` (`run.jet`) FIRST on ms 0 so head-of-line merge
-    // starts immediately (<1ms), then immediately launch the top giant
-    // speculative files (PreludeRows.jet, Effects/Checks.jet, etc.) on ms 0,
-    // and then send the rest of the entry package namespace!
     if pending.len() > 0 {
         first_unit_idx: pending[0]
         first_root_idx: source_units[first_unit_idx].root_index
-        if pre_spawn > 0 && !request.build_entry_reach && entry_module == "" && !request.prelude_entry && !request.core_entry {
-            shared4.parse_stream_send(group, ^stream, jobs, claims, done, request, source_units, generated_records, pending, -1, -1, ^interface)!
-        }
         if !request.build_entry_reach && shared4.unit_is_namespace_member(source_units[first_unit_idx]) && !package_discovered[first_root_idx] {
             package_discovered[first_root_idx] = true
             loop index in root_members[first_root_idx] {
@@ -603,27 +769,36 @@ load_walk: fn(
             }
         }
         if !request.build_entry_reach && entry_module == "" && !request.prelude_entry && !request.core_entry {
-            shared4.parse_stream_speculate(group, ^stream, jobs, claims, done, request, source_units, queued, ^interface)!
+            if pre_spawn == 0 {
+                shared4.parse_stream_speculate(group, ^stream, jobs, claims, done, request, source_units, queued, ^interface)!
+            }
             shared4.parse_stream_send(group, ^stream, jobs, claims, done, request, source_units, generated_records, pending, -1, -1, ^interface)!
         }
     }
+    // The whole discovered namespace will be consumed in pending order.
+    modules.try_reserve(pending.len()) !! ()
+    resolved_imports.try_reserve(pending.len()) !! ()
     // Build lookup tables while the first parse jobs are in flight.
     walk_interner: foundation.interner()
     ^cycle_edges: [CycleCheckEdge]{}
     ^has_embedded_to_user: false
     ^user_record_demands_done: false
-    lookup: shared4.build_module_lookup_index(packages, source_units)
-    ^core_cache_names: names.name_table_sized(64)
-    ^core_cache_rows: [Int]{-1}
+    ^core_cache_names: names.name_table_sized(2 * request.core_sources.len() + 4)
+    ^core_cache_rows: [LoadedCoreRow]{LoadedCoreRow{}}
+    core_cache_rows.try_reserve(request.core_sources.len()) !! ()
     // Pre-index CORE_BARE_SOURCE_MODULES, CORE_BARE_MARKERS, and
     // request.core_sources once before the walk so per-module demand checks
     // are O(demand) instead of O(modules * catalog_size).
     ^bare_src_names: names.name_table_sized(core_modules.CORE_BARE_SOURCE_MODULES.len() * 2 + 4)
     ^bare_src_rows: [Int]{-1}
+    // The registry's first non-empty rename wins, even for duplicate names.
+    ^bare_declared: [loop _ in core_modules.CORE_BARE_SOURCE_MODULES { -1 }]
     loop (b_idx, bare) in core_modules.CORE_BARE_SOURCE_MODULES {
         bid: names.name_index(names.name_intern(^bare_src_names, bare.name))
         loop bare_src_rows.len() <= bid { bare_src_rows.push(-1) }
         if bare_src_rows[bid] < 0 { bare_src_rows[bid] = b_idx }
+        first: bare_src_rows[bid]
+        if bare.declared != "" && bare_declared[first] < 0 { bare_declared[first] = b_idx }
     }
     ^bare_mkr_names: names.name_table_sized(core_modules.CORE_BARE_MARKERS.len() * 2 + 4)
     ^bare_mkr_rows: [Int]{-1}
@@ -632,21 +807,21 @@ load_walk: fn(
         loop bare_mkr_rows.len() <= mid { bare_mkr_rows.push(-1) }
         if bare_mkr_rows[mid] < 0 { bare_mkr_rows[mid] = m_idx }
     }
-    ^core_sourced_all: names.name_table_sized(request.core_sources.len() * 2 + 4)
-    ^core_sourced_public: names.name_table_sized(request.core_sources.len() * 2 + 4)
-    ^core_sourced_non_runtime: names.name_table_sized(request.core_sources.len() * 2 + 4)
-    loop row in request.core_sources {
-        if row.owner != "" { skip }
-        ^_: names.name_intern(^core_sourced_all, row.module_name)
-        if !row.runtime { ^_: names.name_intern(^core_sourced_non_runtime, row.module_name) }
-        if shared4.core_private_unit(request.core_sources, row.module_name, foundation.Span{start: 0, end: 0}) == None {
-            ^_: names.name_intern(^core_sourced_public, row.module_name)
-        }
-    }
+    // Deduplicate in constant time per demand. Pending positions start at
+    // one here, after taking a parse. Registry order still breaks ties.
+    ^source_seen: [loop _ in bare_declared { 0 }]
+    ^marker_seen: [loop _ in core_modules.CORE_BARE_MARKERS { 0 }]
+    indexes: load_import_indexes_for_walk(request, packages, source_units, pre_spawn > 0)
+    ^file_paths: ^^indexes.paths
+    lookup: ^^indexes.lookup
+    ^visibility: ^^indexes.visibility
     ^unit_mod_ids: [names.ModuleID]{}
     ^unit_mod_has: [Bool]{}
     unit_mod_ids.try_reserve(source_units.len() + 64) !! ()
     unit_mod_has.try_reserve(source_units.len() + 64) !! ()
+    shared4.trace_step_end(request.trace_sink, "load.walk.discovery", pending.len())
+    ^matched_bare_src: [Int]{}
+    ^matched_bare_mkr: [Int]{}
     loop {
         if pending_index == pending.len() {
             // Every queued unit is loaded: when a module carries a Module
@@ -657,7 +832,7 @@ load_walk: fn(
                 if shared4.module_meta_needed(compilation_names, request, source_units, modules) {
                     if !bare_modules.contains("core.meta") { bare_modules.push("core.meta") }
                     shared4.reach_open(^reach, "core.meta")
-                    meta_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.meta", false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                    meta_index: core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.meta", false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
                     if meta_index == .Val(index) {
                         if !queued[index] {
                             queued[index] = true
@@ -680,9 +855,9 @@ load_walk: fn(
                 ^target_index: Int?{None}
                 if reach.edges[edge_index].scoped.declaration.kind == .Module(name, span) {
                     if shared4.core_import_module(compilation_names, reach.edges[edge_index].scoped.declaration) == .Val(core_name) {
-                        target_index = shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, core_name, true, entry_module, entry_index ?? 0, span, ^diagnostics)
+                        target_index = core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, core_name, true, entry_module, entry_index ?? 0, span, ^diagnostics)
                     } else {
-                        target_index = shared4.core_part_unit(^source_units, ^queued, ^generated_records, request.core_sources, names.ast_name_text(compilation_names, name))
+                        target_index = load_core_part_cached(^visibility, ^source_units, ^queued, ^generated_records, request.core_sources, names.ast_name_text(compilation_names, name))
                     }
                 }
                 target_unit_index: target_index ?? {
@@ -693,7 +868,7 @@ load_walk: fn(
                     source_module_identity: modules[source_module].module_identity,
                     source_scope: reach.edges[edge_index].scoped.scope.copy(),
                     source_scope_exported: reach.edges[edge_index].scoped.exported,
-                    target_module_identity: names.module_intern(^table, shared4.unit_module_identity(source_units[target_unit_index])),
+                    target_module_identity: unit_module_id_cached(^table, source_units, ^unit_mod_ids, ^unit_mod_has, target_unit_index),
                     target_package_identity: source_units[target_unit_index].package_identity.copy(),
                     declaration: reach.edges[edge_index].scoped.declaration.copy(),
                     foreign_binding: None,
@@ -725,7 +900,9 @@ load_walk: fn(
                 }
             }
         }
-        shared4.parse_stream_send(group, ^stream, jobs, claims, done, request, source_units, generated_records, pending, if entry_module != "" { entry_index ?? 0 } else { -1 }, if request.prelude_entry { entry_index ?? 0 } else { -1 }, ^interface)!
+        if stream.slots.len() < pending.len() {
+            shared4.parse_stream_send(group, ^stream, jobs, claims, done, request, source_units, generated_records, pending, if entry_module != "" { entry_index ?? 0 } else { -1 }, if request.prelude_entry { entry_index ?? 0 } else { -1 }, ^interface)!
+        }
         source_unit_index: pending[pending_index]
         taken: shared4.parse_stream_take_with_imports(^stream, jobs, finished, request, source_units[source_unit_index], pending_index, pending.len(), ^compilation_names)!
         parsed_unit: ^^taken.unit
@@ -734,11 +911,9 @@ load_walk: fn(
         has_inline_module: taken.has_inline_module
         has_bodyless_module: taken.has_bodyless_module
         pending_index += 1
-        // copy: `unit` must stay readable while loading a Core import appends to `source_units`. A
-        // view into the list would dangle when the list grows, so the unit row and this snapshot
-        // are independent.
-        unit: source_units[source_unit_index].copy()
-        embedded: shared4.unit_is_embedded(unit)
+        // Core discovery may grow source_units. Reborrow by stable index
+        // for each read, owning only names that cross an append.
+        embedded: shared4.unit_is_embedded(source_units[source_unit_index])
         is_runtime_entry: entry_module != "" && source_unit_index == (entry_index ?? 0)
         // A Core root (JetDriverCompileRequest.core_entry) imports as Core does.
         embedded_entry: request.core_entry && source_unit_index == (entry_index ?? -1)
@@ -766,10 +941,10 @@ load_walk: fn(
         // Discovery grants no names; only imports create dependency edges.
         // The build plan's staging compile (build_entry_reach) loads the
         // entry package's members its build file reaches by name.
-        if shared4.unit_is_namespace_member(unit) && !package_discovered[unit.root_index] {
-            package_discovered[unit.root_index] = true
+        if shared4.unit_is_namespace_member(source_units[source_unit_index]) && !package_discovered[source_units[source_unit_index].root_index] {
+            package_discovered[source_units[source_unit_index].root_index] = true
             reached: if request.build_entry_reach && source_unit_index == (entry_index ?? -1) { shared4.build_entry_members(request, source_units, source_unit_index, words) } else { None }
-            loop member_index in root_members[unit.root_index] {
+            loop member_index in root_members[source_units[source_unit_index].root_index] {
                 if !queued[member_index] {
                     if reached == .Val(members) && !members[member_index] { skip }
                     queued[member_index] = true
@@ -795,7 +970,7 @@ load_walk: fn(
                 shared4.core_runtime_member_imports(^compilation_names, ^parse_result.program, request.core_sources)
             }
         } else if parse_result.program.imports.len() > 0 || has_code_module {
-            shared4.member_imports(^compilation_names, ^parse_result.program, request, source_units, unit, packages, source_index_result.index, has_code_module: has_code_module)
+            shared4.member_imports(^compilation_names, ^parse_result.program, request, source_units, source_units[source_unit_index], packages, source_index_result.index, has_code_module: has_code_module)
             if has_code_module {
                 loop nested in pre_nested_imports {
                     if nested.declaration.kind == .Module(_, _) {
@@ -805,32 +980,31 @@ load_walk: fn(
                 }
             }
         }
-        parse_diagnostic_start: diagnostics.len()
-        loop diagnostic in parse_result.diagnostics { diagnostics.push(diagnostic) }
-        loop parse_diagnostic_index in parse_diagnostic_start..<diagnostics.len() {
-            diagnostics[parse_diagnostic_index] = diagnostic_mod.with_source_path(diagnostics[parse_diagnostic_index].copy(), unit.path, 0)
+        parse_failed: shared4.has_errors2(parse_result.diagnostics)
+        loop diagnostic in ^^parse_result.diagnostics {
+            diagnostics.push(diagnostic_mod.with_source_path(^^diagnostic, source_units[source_unit_index].path, 0))
         }
-        if shared4.has_errors2(parse_result.diagnostics) {
+        if parse_failed {
             failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Parse)
         }
         // Take the parsed program without copying its AST.
         ^program: ^^parse_result.program
-        if !embedded { program.tables.package_naming = shared4.package_naming2(packages, unit.root_index) }
-        policy_ok: if importer_core || shared4.has_errors2(parse_result.diagnostics) { true } else { shared4.load_policy(^program, root_policies[shared4.unit_policy_row(root_policies, unit.root_index)], unit.path, ^diagnostics) }
+        if !embedded { program.tables.package_naming = shared4.package_naming2(packages, source_units[source_unit_index].root_index) }
+        policy_ok: if importer_core || parse_failed { true } else { shared4.load_policy(^program, root_policies[shared4.unit_policy_row(root_policies, source_units[source_unit_index].root_index)], source_units[source_unit_index].path, ^diagnostics) }
         if !policy_ok {
             failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Parse)
         }
-        if embedded { shared4.underive_builtin_carriers(^program, unit.module_name) }
+        if embedded { shared4.underive_builtin_carriers(^program, source_units[source_unit_index].module_name) }
         module_identity: unit_module_id_cached(^table, source_units, ^unit_mod_ids, ^unit_mod_has, source_unit_index)
-        if shared4.has_errors2(parse_result.diagnostics) && program.items.len() == 0 && program.imports.len() == 0 && program.script_body.len() == 0 {
-            modules.push(shared4.loaded_module2(source_unit_index, unit, module_identity, program, declared_modules.get(source_unit_index) ?? ""))
+        if parse_failed && program.items.len() == 0 && program.imports.len() == 0 && program.script_body.len() == 0 {
+            modules.push(shared4.loaded_module2(source_unit_index, source_units[source_unit_index], module_identity, program, declared_modules.get(source_unit_index) ?? ""))
             skip
         }
         if !embedded && (source_unit_index == (entry_index ?? -1) || co_entry_indices.contains(source_unit_index)) {
             ^td: [foundation.InternerDelta]{}
             script_entries.script_entry(walk_interner, ^td, compilation_names, ^program)
             if request.eval_entry { direct_mod.eval_entry_show(^compilation_names, ^program) }
-            bound_providers: shared4.bind_target_providers(^compilation_names, ^program, shared4.machine_profile2(packages, unit.root_index))
+            bound_providers: shared4.bind_target_providers(^compilation_names, ^program, shared4.machine_profile2(packages, source_units[source_unit_index].root_index))
             if bound_providers.len() > 0 && words != None {
                 ^spelled: ^^words ?? shared4.unit_no_words()
                 shared4.target_provider_spell(^spelled, bound_providers)
@@ -838,12 +1012,12 @@ load_walk: fn(
             }
         }
         if !embedded && !request.runtime_library {
-            fault_providers: shared4.bind_test_fault_providers(^compilation_names, ^program, unit.module_name)
+            fault_providers: shared4.bind_test_fault_providers(^compilation_names, ^program, source_units[source_unit_index].module_name)
             if fault_providers.len() > 0 {
-                if unit.module_name != "core.effects" {
+                if source_units[source_unit_index].module_name != "core.effects" {
                     if !bare_modules.contains("core.effects") { bare_modules.push("core.effects") }
                     shared4.reach_open(^reach, "core.effects")
-                    effects_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.effects", false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                    effects_index: core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.effects", false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
                     if effects_index == .Val(index) {
                         if !queued[index] {
                             queued[index] = true
@@ -863,19 +1037,22 @@ load_walk: fn(
         // nominal alias.
         if !request.runtime_library {
             if !embedded && demand.bare_names.len() > 0 {
-                ^matched_bare_src: [Int]{}
+                matched_bare_src.clear()
                 loop bname in demand.bare_names {
                     if names.name_find(bare_src_names, bname) == .Val(found) {
                         row_i: bare_src_rows[names.name_index(found)]
-                        if row_i >= 0 && !matched_bare_src.contains(row_i) { matched_bare_src.push(row_i) }
+                        if row_i >= 0 && source_seen[row_i] != pending_index {
+                            source_seen[row_i] = pending_index
+                            matched_bare_src.push(row_i)
+                        }
                     }
                 }
                 if matched_bare_src.len() > 1 { matched_bare_src.sort() }
                 loop b_idx in matched_bare_src {
                     bare: core_modules.CORE_BARE_SOURCE_MODULES[b_idx].copy()
-                    module_name: foundation.core_bare_source_module(bare.name) ?? skip
+                    module_name: bare.module_name
                     owner_index: core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
-                    if !bare_modules.contains(module_name) { bare_modules.push(^^module_name) }
+                    if !bare_modules.contains(module_name) { bare_modules.push(module_name.copy()) }
                     // Only the terminal's ambient iterator needs the
                     // file-backed line reader. A prompt reaches the typed
                     // decoder even though its private name isn't spelled.
@@ -896,8 +1073,8 @@ load_walk: fn(
                         shared4.reach_global(^reach, word)
                     }
                     // A renamed bare name reaches the type it declares.
-                    if core_modules.core_bare_source_declared(bare.name) == .Val(declared) {
-                        word: shared4.reach_word(^reach, declared)
+                    if bare_declared[b_idx] >= 0 {
+                        word: shared4.reach_word(^reach, core_modules.CORE_BARE_SOURCE_MODULES[bare_declared[b_idx]].declared)
                         shared4.reach_global(^reach, word)
                     }
                     if owner_index == .Val(index) {
@@ -909,21 +1086,23 @@ load_walk: fn(
                 }
             }
             if !defers && demand.bare_markers.len() > 0 {
-                ^matched_bare_mkr: [Int]{}
+                matched_bare_mkr.clear()
                 loop marker_name in demand.bare_markers {
                     probe: if marker_name.starts_with("!") { marker_name.removeprefix("!") } else { marker_name }
                     if names.name_find(bare_mkr_names, probe) == .Val(found) {
                         row_i: bare_mkr_rows[names.name_index(found)]
-                        if row_i >= 0 && !matched_bare_mkr.contains(row_i) { matched_bare_mkr.push(row_i) }
+                        if row_i >= 0 && marker_seen[row_i] != pending_index {
+                            marker_seen[row_i] = pending_index
+                            matched_bare_mkr.push(row_i)
+                        }
                     }
                 }
                 if matched_bare_mkr.len() > 1 { matched_bare_mkr.sort() }
                 loop m_idx in matched_bare_mkr {
-                    bare: core_modules.CORE_BARE_MARKERS[m_idx].copy()
-                    module_name: foundation.core_bare_marker_module(bare.name) ?? skip
-                    if embedded && module_name == unit.module_name { skip }
+                    module_name: core_modules.CORE_BARE_MARKERS[m_idx].module_name.copy()
+                    if embedded && module_name == source_units[source_unit_index].module_name { skip }
                     owner_index: core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, embedded, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
-                    if !bare_modules.contains(module_name) { bare_modules.push(^^module_name) }
+                    if !bare_modules.contains(module_name) { bare_modules.push(module_name.copy()) }
                     if owner_index == .Val(index) {
                         if !queued[index] {
                             queued[index] = true
@@ -942,7 +1121,7 @@ load_walk: fn(
         if embedded || importer_core || !user_record_demands_done {
             if !embedded && !importer_core { user_record_demands_done = true }
             loop record_demand in core_enum_rows.CORE_RECORD_SOURCE_DEMANDS {
-                if (embedded && record_demand.owner_module != unit.module_name) || (!embedded && record_demand.owner_module != "") { skip }
+                if (embedded && record_demand.owner_module != source_units[source_unit_index].module_name) || (!embedded && record_demand.owner_module != "") { skip }
                 record_word: shared4.reach_word(^reach, record_demand.type_name)
                 shared4.reach_global(^reach, record_word)
                 if !bare_modules.contains(record_demand.module_name) {
@@ -985,7 +1164,7 @@ load_walk: fn(
         if !embedded && !request.runtime_library {
             loop method in demand.input_methods {
                 module_name: core_modules.core_input_method_module(method) ?? skip
-                if names.name_find(core_sourced_non_runtime, module_name) == None { skip }
+                if names.name_find(visibility.sourced_non_runtime, module_name) == None { skip }
                 if core_modules.core_input_method_role(method) == .Val(role) {
                     word: shared4.reach_word(^reach, shared4.reach_role_key(role))
                     shared4.reach_global(^reach, word)
@@ -1019,13 +1198,13 @@ load_walk: fn(
         // `core.collections.map` or `core.collections.set` modules need those
         // modules loaded and open even when Core reach defers explicit imports.
         if embedded && !request.runtime_library {
-            loop dependency in core_modules.core_module_dependencies(unit.module_name) {
-                if (dependency != "core.collections.map" && dependency != "core.collections.set") || dependency == unit.module_name {
+            loop dependency in core_modules.core_module_dependencies(source_units[source_unit_index].module_name) {
+                if (dependency != "core.collections.map" && dependency != "core.collections.set") || dependency == source_units[source_unit_index].module_name {
                     skip
                 }
                 if !bare_modules.contains(dependency) { bare_modules.push(dependency.copy()) }
                 shared4.reach_open(^reach, dependency)
-                dep_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, dependency, true, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                dep_index: core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, dependency, true, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
                 if dep_index == .Val(index) {
                     if !queued[index] {
                         queued[index] = true
@@ -1041,7 +1220,7 @@ load_walk: fn(
             loop module_name in demand.typed_head_modules {
                 if !bare_modules.contains(module_name) { bare_modules.push(module_name.copy()) }
                 shared4.reach_open_typed_head(^reach, module_name)
-                head_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                head_index: core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
                 if head_index == .Val(index) {
                     if !queued[index] {
                         queued[index] = true
@@ -1056,7 +1235,7 @@ load_walk: fn(
         if demand.test_suite && !defers && !request.runtime_library {
             if !bare_modules.contains("core.testing") { bare_modules.push("core.testing") }
             shared4.reach_open(^reach, "core.testing")
-            testing_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.testing", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            testing_index: core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.testing", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
             if testing_index == .Val(index) {
                 if !queued[index] {
                     queued[index] = true
@@ -1070,7 +1249,7 @@ load_walk: fn(
         if demand.stream_event_time && !defers && !request.runtime_library {
             if !bare_modules.contains("core.data") { bare_modules.push("core.data") }
             shared4.reach_open(^reach, "core.data")
-            data_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.data", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            data_index: core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.data", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
             if data_index == .Val(index) {
                 if !queued[index] {
                     queued[index] = true
@@ -1083,7 +1262,7 @@ load_walk: fn(
         if demand.format_selector {
             if !bare_modules.contains("core.text.fmt") { bare_modules.push("core.text.fmt") }
             shared4.reach_open(^reach, "core.text.fmt")
-            fmt_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.text.fmt", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            fmt_index: core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.text.fmt", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
             if fmt_index == .Val(index) {
                 if !queued[index] {
                     queued[index] = true
@@ -1128,13 +1307,18 @@ load_walk: fn(
         import_diagnostic_start: diagnostics.len()
 
         ^scoped_imports: [shared4.ScopedImport]{}
+        root_import_count: program.imports.len()
         if member_rewrote_nested {
             shared4.scoped_imports2(compilation_names, program.imports, program.items, "", true, ^scoped_imports)
         } else {
             total_scoped: program.imports.len() + pre_nested_imports.len()
             if total_scoped > 0 { scoped_imports.try_reserve(total_scoped) !! () }
-            loop declaration in program.imports {
-                scoped_imports.push(shared4.ScopedImport{declaration: declaration.copy(), scope: "", exported: declaration.is_pub})
+            // Discovery reads imports through scoped_imports. Keep the root
+            // prefix in source order and return it before appending synthetics.
+            root_imports: replace(^program.imports, [foundation.ImportDecl]{})
+            loop declaration in ^^root_imports {
+                exported_root: declaration.is_pub
+                scoped_imports.push(shared4.ScopedImport{declaration: ^^declaration, scope: "", exported: exported_root})
             }
             loop nested in ^^pre_nested_imports {
                 scoped_imports.push(nested)
@@ -1143,7 +1327,7 @@ load_walk: fn(
         ^aliases: shared4.ScopedAliases{}
         loop scoped in scoped_imports {
             if shared4.is_foreign_provider_import(compilation_names, scoped.declaration) { skip }
-            if !shared4.check_reserved_import(compilation_names, scoped.declaration, RESERVED_ROOTS, packages, unit.root_index, ^diagnostics) {
+            if !shared4.check_reserved_import(compilation_names, scoped.declaration, RESERVED_ROOTS, packages, source_units[source_unit_index].root_index, ^diagnostics) {
                 failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
                 skip
             }
@@ -1156,9 +1340,9 @@ load_walk: fn(
                 .File(path, span) -> {
                     path_text: names.ast_name_text(compilation_names, path)
                     diagnostics_before: diagnostics.len()
-                    target_index = shared4.lookup_file_target(source_units, unit, path_text, span, ^diagnostics)
+                    target_index = load_file_target(^file_paths, source_units, source_unit_index, path_text, span, ^diagnostics)
                     if target_index == None && diagnostics.len() == diagnostics_before {
-                        diagnostics.push(shared4.missing_file_import(unit, path_text, span))
+                        diagnostics.push(shared4.missing_file_import(source_units[source_unit_index], path_text, span))
                     }
                 }
                 .Module(name, span) -> {
@@ -1167,24 +1351,24 @@ load_walk: fn(
                     if core_module == .Val(core_name) {
                         target_index = core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, core_name, importer_core, entry_module, entry_index ?? 0, span, ^diagnostics)
                     } else if embedded {
-                        target_index = shared4.core_part_unit(^source_units, ^queued, ^generated_records, request.core_sources, name_text)
+                        target_index = load_core_part_cached(^visibility, ^source_units, ^queued, ^generated_records, request.core_sources, name_text)
                         if target_index == None {
                             // A name no cataloged part has and no module
                             // beside the importer holds is E1001, so `jet
                             // check` and `jet run` stop on it alike (#6530).
                             diagnostics_before: diagnostics.len()
-                            target_index = shared4.find_module_import_target_indexed(lookup, compilation_names, unit, name_text, scoped.declaration.inline_version, packages, source_units, source_index_result.index, span, ^diagnostics)
+                            target_index = shared4.find_module_import_target_indexed(lookup, compilation_names, source_units[source_unit_index], name_text, scoped.declaration.inline_version, packages, source_units, source_index_result.index, span, ^diagnostics)
                             if target_index == None && diagnostics.len() == diagnostics_before {
                                 diagnostics.push(shared4.unknown_core_module(request.core_sources, name_text, span, "use"))
                             }
                         }
                     } else if name_text.starts_with("project.") {
-                        target_index = shared4.find_project_module(request, source_units, unit, name_text, span, ^diagnostics)
+                        target_index = shared4.find_project_module(request, source_units, source_units[source_unit_index], name_text, span, ^diagnostics)
                     } else {
                         target_index = shared4.find_module_import_target_indexed(
                             lookup,
                             compilation_names,
-                            unit,
+                            source_units[source_unit_index],
                             name_text,
                             scoped.declaration.inline_version,
                             packages,
@@ -1218,7 +1402,7 @@ load_walk: fn(
                         source: module_identity,
                         target: target_identity,
                         edge_count: resolved_imports.len(),
-                        unit_path: unit.path.copy(),
+                        unit_index: source_unit_index,
                         diag_index: diagnostics.len(),
                     })
                 } else {
@@ -1283,22 +1467,25 @@ load_walk: fn(
                     .File(_, _) -> {}
                 }
             }
+            // A path only needs its first separator for alias lookup.
+            // Keep the suffix intact and extract the leaf only for deferred edges.
             loop path in demand.core_paths {
-                ^parts: path.split(".").to_list()
-                rest: parts[1..<parts.len()].join(".")
+                if root_aliases.len() == 0 && module_aliases.len() == 0 { break }
+                parts: path.split_once(".") ?? skip
+                rest: parts.after
                 ^module_name: ""
-                if root_aliases.contains(parts[0]) { module_name = "core.{rest}" } else {
+                if root_aliases.contains(parts.before) { module_name = "core.{rest}" } else {
                     loop at in 0..<module_aliases.len() {
-                        if module_aliases[at] == parts[0] {
+                        if module_aliases[at] == parts.before {
                             module_name = "{module_paths[at]}.{rest}"
                         }
                     }
                 }
                 if module_name == "" { skip }
-                sourced: if importer_core { names.name_find(core_sourced_all, module_name) != None } else { names.name_find(core_sourced_public, module_name) != None }
+                sourced: load_core_sourced(^visibility, request.core_sources, module_name, importer_core)
                 if !sourced { skip }
                 if defers {
-                    path_words.push(parts.pop() ?? "")
+                    path_words.push(path.rpartition(".").tail)
                     path_modules.push(module_name)
                     skip
                 }
@@ -1323,17 +1510,17 @@ load_walk: fn(
                 if item == .Module(definition) && items_mod.ast_module_is_code(definition) {
                     if definition.body != None { skip }
                     def_name_text: names.ast_name_text(compilation_names, definition.name)
-                    target_unit_index: shared4.code_module_file(source_units, unit, def_name_text, definition.name_span, ^diagnostics) ?? {
+                    target_unit_index: shared4.code_module_file(source_units, source_units[source_unit_index], def_name_text, definition.name_span, ^diagnostics) ?? {
                         failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
                         skip
                     }
-                    target_identity: names.module_intern(^table, shared4.unit_module_identity(source_units[target_unit_index]))
+                    target_identity: unit_module_id_cached(^table, source_units, ^unit_mod_ids, ^unit_mod_has, target_unit_index)
                     if !has_embedded_to_user {
                         cycle_edges.push(CycleCheckEdge{
                             source: module_identity,
                             target: target_identity,
                             edge_count: resolved_imports.len(),
-                            unit_path: unit.path.copy(),
+                            unit_index: source_unit_index,
                             diag_index: diagnostics.len(),
                         })
                     } else if shared4.module_reaches(module_edges, target_identity, module_identity) {
@@ -1341,7 +1528,7 @@ load_walk: fn(
                         diagnostics.push(shared4.import_cycle(resolved_imports, source_units, table, entry_identity, target_identity, module_identity))
                         failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
                     }
-                    direct: shared4.file_import_path(unit.relative_path, def_name_text)
+                    direct: shared4.file_import_path(source_units[source_unit_index].relative_path, def_name_text)
                     prefix: direct.path.removesuffix("{def_name_text}.jet")
                     import_path: names.name_intern(^compilation_names, source_units[target_unit_index].relative_path.removeprefix(prefix).removesuffix(".jet"))
                     synthetic_imports.push(foundation.ImportDecl{kind: foundation.ImportKind.File{path: names.Name{id: import_path.id}, span: definition.name_span.copy()}, alias: names.Name{id: definition.name.id}, alias_span: definition.name_span.copy(), span: definition.span.copy(), item_spans: [foundation.Span]{}, local_spans: [foundation.Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None})
@@ -1376,8 +1563,9 @@ load_walk: fn(
                     // members; semantic preparation resolves `use x.[f]`.
                     if has_inline_module && program_has_inline_module(compilation_names, program, module_alias_text) { skip }
                     ^target_index: shared4.scoped_alias(aliases, module_alias_text, scoped.scope)
+                    from_alias: target_index != None
                     if target_index == None && embedded {
-                        target_index = shared4.core_part_unit(^source_units, ^queued, ^generated_records, request.core_sources, module_alias_text)
+                        target_index = load_core_part_cached(^visibility, ^source_units, ^queued, ^generated_records, request.core_sources, module_alias_text)
                         if target_index == .Val(core_index) && !queued[core_index] {
                             queued[core_index] = true
                             pending.push(core_index)
@@ -1390,7 +1578,7 @@ load_walk: fn(
                             // Report an unknown selective Core path per
                             // member, naming `core.x.member`, at the module path.
                             ^unknown: [foundation.Diagnostic]{}
-                            target_index = shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, core_name, importer_core, entry_module, entry_index ?? 0, module_alias_span, ^unknown)
+                            target_index = core_unit_cached(^core_cache_names, ^core_cache_rows, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, core_name, importer_core, entry_module, entry_index ?? 0, module_alias_span, ^unknown)
                             if unknown.len() > 0 {
                                 loop selected in selected_items {
                                     diagnostics.push(shared4.unknown_core_module(request.core_sources, "{core_name}.{names.ast_name_text(compilation_names, selected.original)}", module_alias_span, "import"))
@@ -1413,7 +1601,7 @@ load_walk: fn(
                     if core_module == .Val(selecting_module) {
                         loop selected in selected_items {
                             submodule: "{selecting_module}.{names.ast_name_text(compilation_names, selected.original)}"
-                            sourced: if importer_core { names.name_find(core_sourced_all, submodule) != None } else { names.name_find(core_sourced_public, submodule) != None }
+                            sourced: load_core_sourced(^visibility, request.core_sources, submodule, importer_core)
                             if !sourced { skip }
                             if !bare_modules.contains(submodule) {
                                 bare_modules.push(submodule.copy())
@@ -1428,11 +1616,11 @@ load_walk: fn(
                     // Selective imports may themselves introduce a dependency
                     // on a file. Resolve the package head before its children.
                     if target_index == None && core_module == None {
-                        source_package: shared4.find_package_by_root(packages, unit.root_index)
+                        source_package: shared4.find_package_by_root(packages, source_units[source_unit_index].root_index)
                         head: if module_alias_text.split_once(".") == .Val(parts) { parts.before } else { module_alias_text.copy() }
                         dependency: if source_package == .Val(package_index) { shared4.find_dependency(packages[package_index], head) != None } else { false }
-                        if dependency || (!embedded && head == module_alias_text && shared4.path_names_module(compilation_names, scoped.declaration, head, source_units, unit, packages, source_index_result.index)) {
-                            target_index = shared4.find_module_import_target_indexed(lookup, compilation_names, unit, head, scoped.declaration.inline_version, packages, source_units, source_index_result.index, module_alias_span, ^diagnostics)
+                        if dependency || (!embedded && head == module_alias_text && shared4.path_names_module(compilation_names, scoped.declaration, head, source_units, source_units[source_unit_index], packages, source_index_result.index)) {
+                            target_index = shared4.find_module_import_target_indexed(lookup, compilation_names, source_units[source_unit_index], head, scoped.declaration.inline_version, packages, source_units, source_index_result.index, module_alias_span, ^diagnostics)
                             if target_index == .Val(dependency_index) && !queued[dependency_index] {
                                 queued[dependency_index] = true
                                 pending.push(dependency_index)
@@ -1441,7 +1629,7 @@ load_walk: fn(
                     }
                     selected_index: target_index ?? {
                         if core_module == None {
-                            root: module_alias_text.split(".").to_list()[0].copy()
+                            root: if module_alias_text.split_once(".") == .Val(split) { split.before } else { module_alias_text.copy() }
                             if RESERVED_ROOTS.contains(root) {
                                 diagnostics.push(shared4.diagnostic2("E1002", module_alias_span, "`{root}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "choose a different module name"))
                             } else {
@@ -1460,13 +1648,13 @@ load_walk: fn(
                         declaration: scoped.declaration.copy(),
                         foreign_binding: None,
                     }
-                    if core_module == None && shared4.scoped_alias(aliases, module_alias_text, scoped.scope) == None {
+                    if core_module == None && !from_alias {
                         if !embedded && !shared4.unit_is_embedded(source_units[selected_index]) && !has_embedded_to_user {
                             cycle_edges.push(CycleCheckEdge{
                                 source: module_identity,
                                 target: edge.target_module_identity,
                                 edge_count: resolved_imports.len(),
-                                unit_path: unit.path.copy(),
+                                unit_index: source_unit_index,
                                 diag_index: diagnostics.len(),
                             })
                         } else {
@@ -1484,7 +1672,15 @@ load_walk: fn(
             }
         }
         if embedded {
-            shared4.owned_parts(compilation_names, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, unit.module_name, scoped_imports)
+            owner_name: source_units[source_unit_index].module_name.copy()
+            shared4.owned_parts(compilation_names, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, owner_name, scoped_imports)
+        }
+        if !member_rewrote_nested && root_import_count > 0 {
+            program.imports.try_reserve(root_import_count + synthetic_imports.len()) !! ()
+            loop (scope_pos, scoped_root) in ^^scoped_imports {
+                if scope_pos >= root_import_count { break }
+                program.imports.push(^^scoped_root.declaration)
+            }
         }
         loop synthetic in synthetic_imports { program.imports.push(synthetic) }
         unit_words: ^^words ?? shared4.unit_no_words()
@@ -1509,7 +1705,7 @@ load_walk: fn(
         }
 
         if reach.enabled {
-            reach_unit: shared4.reach_admit(compilation_names, ^reach, modules.len(), unit.module_name, unit_words, program.imports, !embedded || is_runtime_entry)
+            reach_unit: shared4.reach_admit(compilation_names, ^reach, modules.len(), source_units[source_unit_index].module_name, unit_words, program.imports, !embedded || is_runtime_entry)
             loop scoped in deferred { shared4.reach_defer(compilation_names, ^reach, reach_unit, scoped) }
             if defers {
                 shared4.reach_core_demands(^reach, reach_unit, demand, path_words, path_modules)
@@ -1521,13 +1717,15 @@ load_walk: fn(
         }
         // Pushed last, so the loop reads its own program instead of a copy of
         // the module row's.
-        modules.push(shared4.loaded_module2(source_unit_index, unit, module_identity, program, declared_modules.get(source_unit_index) ?? ""))
+        modules.push(shared4.loaded_module2(source_unit_index, source_units[source_unit_index], module_identity, program, declared_modules.get(source_unit_index) ?? ""))
         modules[modules.len() - 1].units_mentions = ^^unit_mentions
         loop import_diagnostic_index in import_diagnostic_start..<diagnostics.len() {
-            diagnostics[import_diagnostic_index] = diagnostic_mod.with_source_path(diagnostics[import_diagnostic_index].copy(), unit.path, 0)
+            diagnostics[import_diagnostic_index] = diagnostic_mod.with_source_path(diagnostics[import_diagnostic_index].copy(), source_units[source_unit_index].path, 0)
         }
     }
+    shared4.trace_step_begin(request.trace_sink, "load.walk.cycles")
     check_deferred_import_cycles(cycle_edges, resolved_imports, source_units, ^table, entry_index, ^diagnostics, ^failed_stage)
+    shared4.trace_step_end(request.trace_sink, "load.walk.cycles", cycle_edges.len())
     shared4.parse_volume_emit(request, stream.volume)
     spells_program
 }
@@ -1650,11 +1848,6 @@ priv run_load_walk_group: fn(
     snapshot: shared4.AuthorizedSourceSnapshot,
     demand_catalog: shared4.CoreDemandCatalog,
     pre_spawn: Int,
-    remaps: Shared<shared4.ParseRemaps>,
-    jobs: Sender<shared4.ParseStreamJob>,
-    claims: Receiver<shared4.ParseStreamJob>,
-    done: Sender<shared4.ParseStreamed>,
-    finished: Receiver<shared4.ParseStreamed>,
     request: shared4.CompileRequest,
     packages: [shared4.PackageInfo],
     source_index_result: shared4.SourceIndexResult,
@@ -1672,7 +1865,6 @@ priv run_load_walk_group: fn(
     modules: ^[shared4.LoadedModule],
     package_discovered: ^[Bool],
     resolved_imports: ^[shared3.RegistrationImportEdge],
-    declared_modules: ^[Int:String],
     module_edges: ^shared4.ModuleEdges,
     generated_records: ^[source_file.SourceFile],
     bare_modules: ^[String],
@@ -1683,14 +1875,25 @@ priv run_load_walk_group: fn(
     interface: ^shared4.Index2,
 ) -> Bool Err! {
     ^spells_program: false
+    // The load's parse stream (JetDriverParseStream): the units go to the
+    // worker threads on `jobs`, and their lex/parse results come back on `finished`.
+    { sender: jobs, receiver: claims }: channel<shared4.ParseStreamJob>()
+    { sender: done, receiver: finished }: channel<shared4.ParseStreamed>()
+    // Allocate before publication so an initial burst of late-name jobs
+    // does not grow the FIFO while every parser waits on its edit guard.
+    ^initial_remaps: shared4.ParseRemaps{}
+    if pre_spawn > 0 { initial_remaps.jobs.try_reserve(pre_spawn * 2) !! () }
+    remaps: Shared{^^initial_remaps}
     load_parse_threads: #Task(.Group) {
         loop _ in 0..<pre_spawn {
             #Task shared4.parse_stream_thread_borrowed(claims.copy(), done.copy(), remaps.copy(), snapshot, demand_catalog)!
         }
-        spells_program = load_walk(load_parse_threads, pre_spawn, remaps, jobs, claims, done, finished, request, packages, source_index_result, entry_index, co_entry_indices, entry_module, root_policies, ^table, ^compilation_names, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^package_discovered, ^resolved_imports, ^declared_modules, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)!
+        spells_program = load_walk(load_parse_threads, pre_spawn, remaps, jobs, claims, done, finished, request, packages, source_index_result, entry_index, co_entry_indices, entry_module, root_policies, ^table, ^compilation_names, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^package_discovered, ^resolved_imports, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)!
         // Every unit is in: the parse threads stop.
+        shared4.trace_step_begin(request.trace_sink, "load.walk.join")
         jobs.close()
     }
+    shared4.trace_step_end(request.trace_sink, "load.walk.join", pre_spawn)
     spells_program
 }
 
@@ -1756,6 +1959,15 @@ priv StripBatch: struct {
 priv strip_batch: fn(ast_names: names.NameTable, reach: shared4.Reach, item_rows: [[Int]], edge_rows: [[Int]], batch: ^^StripBatch) -> StripBatch {
     ^part: ^^batch
     ^local: shared4.reach2(true)
+    local.units.try_reserve(part.units.len()) !! ()
+    ^items: 0
+    ^edges: 0
+    loop unit in part.units {
+        items += item_rows[unit].len()
+        edges += edge_rows[unit].len()
+    }
+    local.items.try_reserve(items) !! ()
+    local.edges.try_reserve(edges) !! ()
     loop (slot, unit) in part.units {
         local.units.push(core_reach.ReachUnit{loaded: slot, module_name: "", open: false, user_open: false, local: [Int:Bool]{}, dotted: [Int:Bool]{}, heads: [Int:Bool]{}})
         loop index in edge_rows[unit] {
@@ -1792,6 +2004,14 @@ priv strip_batches: fn(ast_names: names.NameTable, reach: shared4.Reach, item_ro
     }
 }
 
+priv strip_edge_rows: fn(reach: shared4.Reach) -> [[Int]] {
+    ^rows: [loop _ in reach.units { [Int]{} }]
+    loop (index, edge) in reach.edges {
+        if !edge.followed { rows[edge.unit].push(index) }
+    }
+    ^^rows
+}
+
 priv strip_loaded_units: fn(ast_names: names.NameTable, reach: shared4.Reach, modules: ^[shared4.LoadedModule], jci_skip: [Bool], compiler_threads: threads.CompilerThreads) {
     count: reach.units.len()
     workers: threads.compiler_threads_admit(compiler_threads, count, reach.items.len() + reach.edges.len(), 64, 0, 0)
@@ -1800,15 +2020,16 @@ priv strip_loaded_units: fn(ast_names: names.NameTable, reach: shared4.Reach, mo
         return
     }
     ^item_rows: [loop _ in 0..<count { [Int]{} }]
-    ^edge_rows: [loop _ in 0..<count { [Int]{} }]
-    loop (index, edge) in reach.edges {
-        if !edge.followed { edge_rows[edge.unit].push(index) }
-    }
-    loop (index, item) in reach.items {
-        loaded: reach.units[item.unit].loaded
-        if loaded < jci_skip.len() && jci_skip[loaded] { skip }
-        if item.live && (item.member != "" || item.lazy_impl >= 0) { skip }
-        item_rows[item.unit].push(index)
+    ^edge_rows: [[Int]]{}
+    strip_index_group: #Task(.Group) {
+        edges: #Task strip_edge_rows(reach)
+        loop (index, item) in reach.items {
+            loaded: reach.units[item.unit].loaded
+            if loaded < jci_skip.len() && jci_skip[loaded] { skip }
+            if item.live && (item.member != "" || item.lazy_impl >= 0) { skip }
+            item_rows[item.unit].push(index)
+        }
+        edge_rows = threads.compiler_threads_joined(edges)
     }
     weights: [loop unit in 0..<count { 1 + item_rows[unit].len() + edge_rows[unit].len() }]
     bounds: threads.compiler_threads_partition(weights, workers)
@@ -1846,10 +2067,11 @@ priv run_core_finish_body: fn(
     compilation_names: ^names.NameTable,
     diagnostics: ^[foundation.Diagnostic],
     failed_stage: ^shared4.Stage?,
+    framing_ok: Bool?,
 ) -> String? Err! {
     shared4.trace_step_begin(request.trace_sink, "load.jci")
     jci_skip: if shared4.has_errors2(diagnostics) { [Bool]{} } else {
-        load_jci_skip(request, reach, modules, source_units, generated_records, resolved_imports, table)
+        load_jci_skip(request, reach, modules, source_units, generated_records, resolved_imports, table, framing_ok)
     }
     shared4.trace_step_end(request.trace_sink, "load.jci", reach.units.len())
     shared4.trace_step_begin(request.trace_sink, "load.held")
@@ -1936,18 +2158,19 @@ priv run_core_finish_stage: fn(
     compilation_names: ^names.NameTable,
     diagnostics: ^[foundation.Diagnostic],
     failed_stage: ^shared4.Stage?,
+    framing_ok: Bool?,
 ) -> CoreFinishOutcome Err! {
     if run_boundaries_bg {
         ^internal_problem: String?{None}
         ^boundary_out: BoundaryCheckOutput?{None}
         core_finish_group: #Task(.Group) {
             bg: #Task run_boundaries_check(packages, source_units, boundary_modules, resolved_imports)
-            internal_problem = run_core_finish_body(request, source_units, resolved_imports, reach, held_modules, lazy_modules, generated_records, table, ^modules, ^compilation_names, ^diagnostics, ^failed_stage)!
+            internal_problem = run_core_finish_body(request, source_units, resolved_imports, reach, held_modules, lazy_modules, generated_records, table, ^modules, ^compilation_names, ^diagnostics, ^failed_stage, framing_ok)!
             boundary_out = Val(threads.compiler_threads_joined(bg))
         }
         return CoreFinishOutcome{internal_problem: ^^internal_problem, boundary_output: ^^boundary_out}
     }
-    internal_problem: run_core_finish_body(request, source_units, resolved_imports, reach, held_modules, lazy_modules, generated_records, table, ^modules, ^compilation_names, ^diagnostics, ^failed_stage)!
+    internal_problem: run_core_finish_body(request, source_units, resolved_imports, reach, held_modules, lazy_modules, generated_records, table, ^modules, ^compilation_names, ^diagnostics, ^failed_stage, framing_ok)!
     CoreFinishOutcome{internal_problem: ^^internal_problem, boundary_output: None}
 }
 
@@ -2026,9 +2249,11 @@ file_import_path: fn(importing_relative_path: String, import_path: String) -> Fi
         return FilePath{path: "", valid: false}
     }
     file_name: target_parts.pop() ?? return FilePath{path: "", valid: false}
-    ^name_parts: file_name.split(".").to_list()
-    if name_parts.len() > 1 { ^_: name_parts.pop() }
-    target_parts.push("{name_parts.join(".")}.jet")
+    if file_name.cut_last(".") == .Val(parts) {
+        target_parts.push("{parts.before}.jet")
+    } else {
+        target_parts.push("{file_name}.jet")
+    }
     FilePath{path: target_parts.join("/"), valid: true}
 }
 
@@ -2046,9 +2271,19 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
     ^table: names.module_table()
     ^failed_stage: Stage?{None}
     trace_step_begin(request.trace_sink, "load.catalog")
-    ^catalog: build_source_catalog(request)
-    mark_toolchain_packages(request, ^catalog.packages)
-    mark_native_providers(request, ^catalog.packages)
+    ^early_demand: CoreDemandCatalog?{None}
+    ^early_catalog: SourceCatalogResult?{None}
+    ^early_index: SourceIndexResult?{None}
+    ^framing_ok: Bool?{None}
+    if threads.compiler_threads_limit(request.compiler_threads) > 1 {
+        framing_enabled: use_driven && !request.core_seal && !request.every_core_body && request.core_tests == "" && shared4.core_image_mounts(request) && request.host_hooks.core_jci_records == None
+        framing_ok = load_catalog_parallel(request, request.host_hooks.core_jci, framing_enabled, ^early_catalog, ^early_index, ^early_demand)
+    }
+    ^catalog: ^^early_catalog ?? build_source_catalog(request)
+    if early_index == None {
+        mark_toolchain_packages(request, ^catalog.packages)
+        mark_native_providers(request, ^catalog.packages)
+    }
     loop diagnostic in catalog.diagnostics { diagnostics.push(diagnostic) }
     if !catalog.complete {
         failed_stage = set_failed_stage(failed_stage, Stage.Collect)
@@ -2062,7 +2297,7 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
             }
         }
     }
-    source_index_result: build_source_index(catalog.source_units)
+    source_index_result: ^^early_index ?? build_source_index(catalog.source_units)
     loop diagnostic in source_index_result.diagnostics { diagnostics.push(diagnostic) }
     if !source_index_result.complete {
         failed_stage = set_failed_stage(failed_stage, Stage.Collect)
@@ -2100,6 +2335,8 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
     trace_step_begin(request.trace_sink, "load.setup")
     root_policies: root_policies2(request, catalog)
     ^source_units: replace(^catalog.source_units, [SourceUnit]{})
+    core_room: if request.core_sources.len() < 64 { request.core_sources.len() } else { 64 }
+    source_units.try_reserve(core_room) !! ()
     selected_entry: source_units[entry_index ?? 0]
     // The source unit, package, and entry path of each other root of a
     // workspace check this compile checks (a deferred one's catalog package
@@ -2123,14 +2360,22 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
             entry_module = request.core_sources[entry_row].module_name.copy()
         }
     }
+    // Reserve the catalog once. Embedded units can still join during discovery.
     ^pending: [Int]{entry_index ?? 0}
+    pending.try_reserve(source_units.len() + core_room) !! ()
     ^queued: [loop _ in 0..<source_units.len() { false }]
+    queued.try_reserve(core_room) !! ()
     queued[entry_index ?? 0] = true
     loop co_index in co_entry_indices {
         if queued[co_index] { skip }
         queued[co_index] = true
         pending.push(co_index)
     }
+    // Count snapshot admission bytes during the existing catalog walk.
+    measure_snapshot: threads.compiler_threads_limit(request.compiler_threads) > 1 && !request.build_entry_reach && entry_module == "" && !request.prelude_entry && !request.core_entry
+    ^snap_count: 0
+    ^snap_bytes: 0
+    ^snap_largest: 0
     // The build plan selected these exact modules. Check every selected output,
     // including loose-file outputs not named by an import.
     loop (unit_index, unit) in source_units {
@@ -2138,13 +2383,20 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
             queued[unit_index] = true
             pending.push(unit_index)
         }
+        if !measure_snapshot || unit.embedded || unit.source_origin != shared3.SourceOrigin.Snapshot { skip }
+        if unit.root_index < 0 || unit.root_index >= request.authorized_sources.roots.len() { skip }
+        if unit.file_index < 0 || unit.file_index >= request.authorized_sources.roots[unit.root_index].files.len() { skip }
+        bytes: request.authorized_sources.roots[unit.root_index].files[unit.file_index].source.count_bytes()
+        if bytes <= 0 { skip }
+        snap_count += 1
+        snap_bytes += bytes
+        if bytes > snap_largest { snap_largest = bytes }
     }
     ^modules: [LoadedModule]{}
+    modules.try_reserve(source_units.len() + core_room) !! ()
     ^package_discovered: [loop _ in 0..<request.authorized_sources.roots.len() { false }]
     ^resolved_imports: [shared3.RegistrationImportEdge]{}
-    // Unit index -> the dotted `name: module` path that declared it
-    // (JetDriverLoadedModule.declared_module); the first declaration wins.
-    ^declared_modules: [Int:String]{}
+    resolved_imports.try_reserve(source_units.len()) !! ()
     ^module_edges: module_edges2()
     // Exact virtual text records; these are never added to disk authorities:
     // the embedded Core modules as they load, and every module `build: fn`
@@ -2182,34 +2434,15 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
     // Build the immutable Core-demand catalog ONCE per compilation and share
     // it (along with `request.authorized_sources`) zero-copy across all worker
     // threads spawned inside the lexical `#Task(.Group)` of `run_load_walk_group`.
-    demand_catalog: build_core_demand_catalog()
-    ^pre_spawn: 0
-    if threads.compiler_threads_limit(request.compiler_threads) > 1 && !request.build_entry_reach && entry_module == "" && !request.prelude_entry && !request.core_entry {
-        ^snap_count: 0
-        ^snap_bytes: 0
-        ^snap_largest: 0
-        root_count: request.authorized_sources.roots.len()
-        loop su in source_units {
-            if su.embedded || su.source_origin != shared3.SourceOrigin.Snapshot || su.root_index < 0 || su.root_index >= root_count { skip }
-            if su.file_index < 0 || su.file_index >= request.authorized_sources.roots[su.root_index].files.len() { skip }
-            b: request.authorized_sources.roots[su.root_index].files[su.file_index].source.count_bytes()
-            if b <= 0 { skip }
-            snap_count += 1
-            snap_bytes += b
-            if b > snap_largest { snap_largest = b }
-        }
-        if snap_count >= 2 && snap_bytes >= PARSE_MIN_BYTES_PER_THREAD {
-            pre_spawn = threads.compiler_threads_admit(threads.compiler_threads_beside(request.compiler_threads, 1), snap_count, snap_bytes, PARSE_MIN_BYTES_PER_THREAD, snap_largest * PARSE_SCRATCH_PER_BYTE, 0)
-        }
+    demand_catalog: ^^early_demand ?? build_core_demand_catalog()
+    pre_spawn: if snap_count >= 2 && snap_bytes >= PARSE_MIN_BYTES_PER_THREAD {
+        threads.compiler_threads_admit(threads.compiler_threads_beside(request.compiler_threads, 1), snap_count, snap_bytes, PARSE_MIN_BYTES_PER_THREAD, snap_largest * PARSE_SCRATCH_PER_BYTE, 0)
+    } else {
+        0
     }
-    // The load's parse stream (JetDriverParseStream): the units go to the
-    // worker threads on `jobs`, and their lex/parse results come back on `finished`.
-    { sender: jobs, receiver: claims }: channel<ParseStreamJob>()
-    { sender: done, receiver: finished }: channel<ParseStreamed>()
-    remaps: Shared{ParseRemaps{}}
     trace_step_end(request.trace_sink, "load.setup", pre_spawn)
     trace_step_begin(request.trace_sink, "load.walk")
-    spells_program = run_load_walk_group(request.authorized_sources, demand_catalog, pre_spawn, remaps, jobs, claims, done, finished, request, catalog.packages, source_index_result, entry_index, co_entry_indices, entry_module, root_policies, ^table, ^compilation_names, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^package_discovered, ^resolved_imports, ^declared_modules, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)!
+    spells_program = run_load_walk_group(request.authorized_sources, demand_catalog, pre_spawn, request, catalog.packages, source_index_result, entry_index, co_entry_indices, entry_module, root_policies, ^table, ^compilation_names, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^package_discovered, ^resolved_imports, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)!
     trace_step_end(request.trace_sink, "load.walk", modules.len())
     // Resolve cross-package exported children now (pure user-module pass,
     // collecting its diagnostics separately to preserve exact order) so
@@ -2236,7 +2469,7 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
     boundary_stubs: if run_boundaries_bg { build_boundary_stub_modules(modules) } else { [LoadedModule]{} }
     trace_step_end(request.trace_sink, "load.exports", resolved_imports.len())
     trace_step_begin(request.trace_sink, "load.core_finish")
-    core_finish: run_core_finish_stage(request, catalog.packages, source_units, boundary_stubs, run_boundaries_bg, resolved_imports, reach, held_modules, lazy_modules, generated_records, table, ^modules, ^compilation_names, ^diagnostics, ^failed_stage)!
+    core_finish: run_core_finish_stage(request, catalog.packages, source_units, boundary_stubs, run_boundaries_bg, resolved_imports, reach, held_modules, lazy_modules, generated_records, table, ^modules, ^compilation_names, ^diagnostics, ^failed_stage, framing_ok)!
     trace_step_end(request.trace_sink, "load.core_finish", modules.len())
     internal_problem: ^^core_finish.internal_problem
     loop d in ^^export_diags { diagnostics.push(d) }

@@ -102,6 +102,136 @@ swar_is_zero_byte: fn(v: U64) -> U64 {
     (~(wrapping((v & SWAR_7F) + SWAR_7F) | v)) & SWAR_HI
 }
 
+// Only the first set lane matters. Later lanes may contain borrow bits.
+#Inline(Always)
+literal_stop_mask: fn(w: U64) -> U64 {
+    swar_has_zero(w ~ SWAR_BSLASH) | swar_has_zero(w ~ SWAR_LBRACE) | swar_has_zero(w ~ SWAR_RBRACE) | swar_has_zero(w ~ SWAR_LF)
+}
+
+#Inline(Always)
+priv non_ident_lanes: fn(w: U64) -> U64 {
+    // Mask high bits before lane arithmetic so a UTF-8 byte
+    // after a delimiter cannot force a scalar rescan of the word.
+    ascii: w & SWAR_7F
+    wl: ascii | SWAR_SPACE
+    is_alpha: wrapping(wl + U64{0x1f1f1f1f1f1f1f1f}) & (~wrapping(wl + U64{0x0505050505050505}))
+    is_digit: wrapping(ascii + U64{0x5050505050505050}) & (~wrapping(ascii + U64{0x4646464646464646}))
+    is_under: wrapping(ascii + U64{0x2121212121212121}) & (~wrapping(ascii + U64{0x2020202020202020}))
+    (w | (~(is_alpha | is_digit | is_under))) & SWAR_HI
+}
+
+// Pack the high bits of eight independent byte lanes into bits 0..7.
+#Inline(Always)
+priv pack_lanes: fn(bits: U64) -> U64 {
+    wrapping((bits >> U64{7}) * U64{0x0102040810204080}) >> U64{56}
+}
+
+priv line_end_lanes: fn(w: U64) -> U64 {
+    swar_is_zero_byte(w ~ SWAR_LF) | swar_is_zero_byte(w ~ U64{0x0d0d0d0d0d0d0d0d})
+}
+
+priv string_stop_lanes: fn(w: U64) -> U64 {
+    line_end_lanes(w) | (w & SWAR_HI) | swar_is_zero_byte(w ~ SWAR_DQUOTE) | swar_is_zero_byte(w ~ SWAR_BSLASH) | swar_is_zero_byte(w ~ SWAR_LBRACE) | swar_is_zero_byte(w ~ SWAR_RBRACE)
+}
+
+priv non_space_lanes: fn(w: U64) -> U64 {
+    SWAR_HI & (~(swar_is_zero_byte(w ~ SWAR_SPACE) | swar_is_zero_byte(w ~ SWAR_TAB)))
+}
+
+// Native leaves and portable scans share the same bounded, low-bit-first ABI.
+priv lex_non_ident_mask32: fn(address: I64, length: I64) -[Raw]> U64 {
+    ^mask: U64{0}
+    ^lane: I64{0}
+    #Raw("the caller lends min(length, 32) readable bytes") {
+        loop lane < I64{32} && wrapping(lane + I64{8}) <= length {
+            w: simd_load_u64(wrapping(address + lane))
+            mask = mask | (pack_lanes(non_ident_lanes(w)) << U64{lane})
+            lane = wrapping(lane + I64{8})
+        }
+        loop lane < length && lane < I64{32} {
+            byte: U64{mem.from_addr<U8>(U64{wrapping(address + lane)}).*}
+            if (non_ident_lanes(byte) & U64{128}) != (U64{0}) { mask = mask | (U64{1} << U64{lane}) }
+            lane = wrapping(lane + I64{1})
+        }
+    }
+    mask
+}
+
+priv lex_non_space_mask32: fn(address: I64, length: I64) -[Raw]> U64 {
+    ^mask: U64{0}
+    ^lane: I64{0}
+    #Raw("the caller lends min(length, 32) readable bytes") {
+        loop lane < I64{32} && wrapping(lane + I64{8}) <= length {
+            w: simd_load_u64(wrapping(address + lane))
+            mask = mask | (pack_lanes(non_space_lanes(w)) << U64{lane})
+            lane = wrapping(lane + I64{8})
+        }
+        loop lane < length && lane < I64{32} {
+            byte: U64{mem.from_addr<U8>(U64{wrapping(address + lane)}).*}
+            if (non_space_lanes(byte) & U64{128}) != (U64{0}) { mask = mask | (U64{1} << U64{lane}) }
+            lane = wrapping(lane + I64{1})
+        }
+    }
+    mask
+}
+
+priv lex_line_end_mask32: fn(address: I64, length: I64) -[Raw]> U64 {
+    ^mask: U64{0}
+    ^lane: I64{0}
+    #Raw("the caller lends min(length, 32) readable bytes") {
+        loop lane < I64{32} && wrapping(lane + I64{8}) <= length {
+            w: simd_load_u64(wrapping(address + lane))
+            mask = mask | (pack_lanes(line_end_lanes(w)) << U64{lane})
+            lane = wrapping(lane + I64{8})
+        }
+        loop lane < length && lane < I64{32} {
+            byte: U64{mem.from_addr<U8>(U64{wrapping(address + lane)}).*}
+            if (line_end_lanes(byte) & U64{128}) != (U64{0}) { mask = mask | (U64{1} << U64{lane}) }
+            lane = wrapping(lane + I64{1})
+        }
+    }
+    mask
+}
+
+priv lex_string_stop_mask32: fn(address: I64, length: I64) -[Raw]> U64 {
+    ^mask: U64{0}
+    ^lane: I64{0}
+    #Raw("the caller lends min(length, 32) readable bytes") {
+        loop lane < I64{32} && wrapping(lane + I64{8}) <= length {
+            w: simd_load_u64(wrapping(address + lane))
+            mask = mask | (pack_lanes(string_stop_lanes(w)) << U64{lane})
+            lane = wrapping(lane + I64{8})
+        }
+        loop lane < length && lane < I64{32} {
+            byte: U64{mem.from_addr<U8>(U64{wrapping(address + lane)}).*}
+            if (string_stop_lanes(byte) & U64{128}) != (U64{0}) { mask = mask | (U64{1} << U64{lane}) }
+            lane = wrapping(lane + I64{1})
+        }
+    }
+    mask
+}
+
+// LexClass.Structural, one bit per byte, least significant lane first.
+// The caller lends at most 32 readable bytes. Keep the same mask on
+// targets without the native classifier, including short final blocks.
+priv lex_structural_mask32: fn(address: I64, length: I64) -[Raw]> U64 {
+    ^mask: U64{0}
+    ^lane: I64{0}
+    #Raw("the input range is readable for min(length, 32) bytes") {
+        loop lane < length && lane < I64{32} {
+            byte: U64{mem.from_addr<U8>(U64{wrapping(address + lane)}).*}
+            if byte < U64{128} {
+                bits: if byte < U64{64} { U64{0xc00978400002400} } else { U64{0x2800000138000000} }
+                if ((bits >> (byte & U64{63})) & U64{1}) != (U64{0}) {
+                    mask = mask | (U64{1} << U64{lane})
+                }
+            }
+            lane = wrapping(lane + I64{1})
+        }
+    }
+    mask
+}
+
 // Little-endian 8-byte unaligned word load; caller guarantees `0 <= i` and `i + 8 <= source.len()`.
 #Inline(Always)
 simd_load_u64: fn(address: I64) -[Raw]> U64 {
@@ -393,7 +523,7 @@ word_kind_fast: fn(source: [U8], start: Int, end: Int, b0: U8, previous_kind: In
     word_kind_fast_base(source, (if source.len() == 0 { I64{0} } else { I64{mem.address_of(source[0])} }), start, end, b0, previous_kind)
 }
 
-// Unrolled 32-byte + 8-byte SWAR scan forward to the next LF (`\n`, 0x0A) or `count`.
+// 32-byte mask + 8-byte SWAR scan forward to the next LF (`\n`, 0x0A) or `count`.
 skip_to_newline_base: fn(source: [U8], base: I64, start: Int, count: Int) -> Int {
     ^i: start
     limit: if count < source.len() { count } else { source.len() }
@@ -401,19 +531,12 @@ skip_to_newline_base: fn(source: [U8], base: I64, start: Int, count: Int) -> Int
     #Raw("0 <= i and limit <= source.len(), so i + 0..31, i + 0..7, and tail i lie in bounds") {
         #Unchecked(bounds) {
             loop i + 32 <= limit {
-                w0: simd_load_u64(wrapping(base + I64{i}))
-                w1: simd_load_u64(wrapping(base + I64{i + 8}))
-                w2: simd_load_u64(wrapping(base + I64{i + 16}))
-                w3: simd_load_u64(wrapping(base + I64{i + 24}))
-                h0: swar_has_zero(w0 ~ SWAR_LF)
-                h1: swar_has_zero(w1 ~ SWAR_LF)
-                h2: swar_has_zero(w2 ~ SWAR_LF)
-                h3: swar_has_zero(w3 ~ SWAR_LF)
-                if (h0 | h1 | h2 | h3) != (U64{0}) {
-                    if h0 != (U64{0}) { return i + (h0.trailing_zeros() >> 3) }
-                    if h1 != (U64{0}) { return i + 8 + (h1.trailing_zeros() >> 3) }
-                    if h2 != (U64{0}) { return i + 16 + (h2.trailing_zeros() >> 3) }
-                    return i + 24 + (h3.trailing_zeros() >> 3)
+                address: wrapping(base + I64{i})
+                ^hits: lex_line_end_mask32(address, I64{32})
+                loop hits != (U64{0}) {
+                    at: i + hits.trailing_zeros()
+                    if source[at] == (U8{10}) { return at }
+                    hits = hits & wrapping(hits - U64{1})
                 }
                 i += 32
             }
@@ -433,7 +556,7 @@ skip_to_newline: fn(source: [U8], start: Int, count: Int) -> Int {
     skip_to_newline_base(source, (if source.len() == 0 { I64{0} } else { I64{mem.address_of(source[0])} }), start, count)
 }
 
-// Unrolled 32-byte + 8-byte SWAR scan forward to the next LF (`\n`, 0x0A) or `count`,
+// 32-byte mask + 8-byte SWAR scan forward to the next LF (`\n`, 0x0A) or `count`,
 // setting `has_non_ascii` if any scanned byte before the LF has bit 7 set.
 skip_to_newline_ascii_base: fn(source: [U8], base: I64, start: Int, count: Int, has_non_ascii: ^Bool) -> Int {
     ^i: start
@@ -443,42 +566,14 @@ skip_to_newline_ascii_base: fn(source: [U8], base: I64, start: Int, count: Int, 
     #Raw("0 <= i and limit <= source.len(), so i + 0..31, i + 0..7, and tail i lie in bounds") {
         #Unchecked(bounds) {
             loop i + 32 <= limit {
-                w0: simd_load_u64(wrapping(base + I64{i}))
-                w1: simd_load_u64(wrapping(base + I64{i + 8}))
-                w2: simd_load_u64(wrapping(base + I64{i + 16}))
-                w3: simd_load_u64(wrapping(base + I64{i + 24}))
-                h0: swar_has_zero(w0 ~ SWAR_LF)
-                h1: swar_has_zero(w1 ~ SWAR_LF)
-                h2: swar_has_zero(w2 ~ SWAR_LF)
-                h3: swar_has_zero(w3 ~ SWAR_LF)
-                if (h0 | h1 | h2 | h3) != (U64{0}) {
-                    if h0 != (U64{0}) {
-                        off: h0.trailing_zeros() >> 3
-                        if off > 0 { seen_hi = seen_hi | (w0 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
-                        if (seen_hi & SWAR_HI) != (U64{0}) { has_non_ascii = true }
-                        return i + off
-                    }
-                    seen_hi = seen_hi | w0
-                    if h1 != (U64{0}) {
-                        off: h1.trailing_zeros() >> 3
-                        if off > 0 { seen_hi = seen_hi | (w1 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
-                        if (seen_hi & SWAR_HI) != (U64{0}) { has_non_ascii = true }
-                        return i + 8 + off
-                    }
-                    seen_hi = seen_hi | w1
-                    if h2 != (U64{0}) {
-                        off: h2.trailing_zeros() >> 3
-                        if off > 0 { seen_hi = seen_hi | (w2 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
-                        if (seen_hi & SWAR_HI) != (U64{0}) { has_non_ascii = true }
-                        return i + 16 + off
-                    }
-                    seen_hi = seen_hi | w2
-                    off: h3.trailing_zeros() >> 3
-                    if off > 0 { seen_hi = seen_hi | (w3 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
-                    if (seen_hi & SWAR_HI) != (U64{0}) { has_non_ascii = true }
-                    return i + 24 + off
+                address: wrapping(base + I64{i})
+                ^hits: lex_line_end_mask32(address, I64{32})
+                // Ignore CR. Let the word tail account for only bytes before LF.
+                loop hits != (U64{0}) && source[i + hits.trailing_zeros()] != (U8{10}) {
+                    hits = hits & wrapping(hits - U64{1})
                 }
-                seen_hi = seen_hi | w0 | w1 | w2 | w3
+                if hits != (U64{0}) { break }
+                seen_hi = seen_hi | simd_load_u64(address) | simd_load_u64(wrapping(address + I64{8})) | simd_load_u64(wrapping(address + I64{16})) | simd_load_u64(wrapping(address + I64{24}))
                 i += 32
             }
             loop i + 8 <= limit {
@@ -513,27 +608,38 @@ skip_to_newline_ascii: fn(source: [U8], start: Int, count: Int, has_non_ascii: ^
     skip_to_newline_ascii_base(source, (if source.len() == 0 { I64{0} } else { I64{mem.address_of(source[0])} }), start, count, ^has_non_ascii)
 }
 
-// Wide-word 8-byte ASCII identifier scan (`[A-Za-z0-9_]`); exits immediately at the
-// first non-identifier ASCII byte via `trailing_zeros() >> 3` and only falls
+// Block and word ASCII identifier scan (`[A-Za-z0-9_]`); exits immediately at the
+// first non-identifier ASCII byte via the first set lane and only falls
 // back to Unicode UAX #31 for bytes >= 0x80.
 #Inline(Always)
 identifier_end_ascii_base: fn(source: [U8], base: I64, start: Int, is_ascii: ^Bool) -> Int {
     if start < 0 { return start }
     ^i: start
     count: source.len()
-    #Raw("0 <= i and i + 8 <= count == source.len(), and IDENT_CONT has 256 U8 entries") {
+    #Raw("32- and 8-byte reads stay inside source, and IDENT_CONT has 256 U8 entries") {
         #Unchecked(bounds) {
+            // Single-letter names end at the next ASCII delimiter.
+            // Leave a non-ASCII continuation to the UAX scan.
+            if i < count {
+                first: source[i]
+                if first < (U8{128}) && IDENT_CONT[Int{first}] == (U8{0}) { return i }
+            }
+            loop i + 32 <= count {
+                bad: lex_non_ident_mask32(wrapping(base + I64{i}), I64{32})
+                if bad != (U64{0}) {
+                    i += bad.trailing_zeros()
+                    if source[i] < (U8{128}) { return i }
+                    break
+                }
+                i += 32
+            }
             loop i + 8 <= count {
                 w: simd_load_u64(wrapping(base + I64{i}))
-                if (w & SWAR_HI) != (U64{0}) { break }
-                wl: w | SWAR_SPACE
-                is_alpha: wrapping(wl + U64{0x1f1f1f1f1f1f1f1f}) & (~wrapping(wl + U64{0x0505050505050505}))
-                is_digit: wrapping(w + U64{0x5050505050505050}) & (~wrapping(w + U64{0x4646464646464646}))
-                is_under: wrapping(w + U64{0x2121212121212121}) & (~wrapping(w + U64{0x2020202020202020}))
-                ok: (is_alpha | is_digit | is_under) & SWAR_HI
-                if ok != SWAR_HI {
-                    bad: (~ok) & SWAR_HI
-                    return i + (bad.trailing_zeros() >> 3)
+                bad: non_ident_lanes(w)
+                if bad != (U64{0}) {
+                    i += bad.trailing_zeros() >> 3
+                    if source[i] < (U8{128}) { return i }
+                    break
                 }
                 i += 8
             }
@@ -592,35 +698,35 @@ glued_paste_end: fn(source: [U8], end: Int) -> Int {
 
 unit_suffix_end: fn(source: [U8], start: Int) -> Int { identifier_end(source, start) }
 
-digits2: fn(source: [U8], start: Int) -> Int {
+// Mask before adding so neither a UTF-8 byte nor a carry can affect a
+// neighbouring digit. The high bit of each rejected lane is set.
+#Inline(Always)
+decimal_stop_mask: fn(w: U64) -> U64 {
+    ascii: w & SWAR_7F
+    digit: wrapping(ascii + U64{0x5050505050505050}) & (~wrapping(ascii + U64{0x4646464646464646}))
+    under: swar_is_zero_byte(w ~ U64{0x5f5f5f5f5f5f5f5f})
+    (w | (~(digit | under))) & SWAR_HI
+}
+
+priv decimal_end_base: fn(source: [U8], base: I64, start: Int) -> Int {
     ^i: start
     count: source.len()
-    if i < 0 || i >= count { return i }
-    base: (if source.len() == 0 { I64{0} } else { I64{mem.address_of(source[0])} })
-    #Raw("0 <= i <= count == source.len(), so i + 0..7 and tail i lie in bounds, and DEC_DIGIT_US has 256 U8 entries") {
-        #Unchecked(bounds) {
-            if DEC_DIGIT_US[Int{source[i]}] != (U8{0}) {
-                i += 1
-                if i < count && DEC_DIGIT_US[Int{source[i]}] != (U8{0}) {
-                    loop i + 8 <= count {
-                        w: simd_load_u64(wrapping(base + I64{i}))
-                        if (w & SWAR_HI) != (U64{0}) { break }
-                        is_d: wrapping(w + U64{0x5050505050505050}) & (~wrapping(w + U64{0x4646464646464646}))
-                        is_u: wrapping(w + U64{0x2121212121212121}) & (~wrapping(w + U64{0x2020202020202020}))
-                        ok: (is_d | is_u) & SWAR_HI
-                        if ok != SWAR_HI {
-                            return i + (((~ok) & SWAR_HI).trailing_zeros() >> 3)
-                        }
-                        i += 8
-                    }
-                    loop i < count && DEC_DIGIT_US[Int{source[i]}] != (U8{0}) {
-                        i += 1
-                    }
-                }
-            }
+    if i < 0 || i >= count || DEC_DIGIT_US[Int{source[i]}] == (U8{0}) { return i }
+    i += 1
+    #Raw("base addresses source, and each word ends at or before source.len()") {
+        loop i + 8 <= count {
+            hit: decimal_stop_mask(simd_load_u64(wrapping(base + I64{i})))
+            if hit != (U64{0}) { return i + (hit.trailing_zeros() >> 3) }
+            i += 8
         }
     }
+    loop i < count && DEC_DIGIT_US[Int{source[i]}] != (U8{0}) { i += 1 }
     i
+}
+
+digits2: fn(source: [U8], start: Int) -> Int {
+    if start < 0 || start >= source.len() { return start }
+    decimal_end_base(source, I64{mem.address_of(source[0])}, start)
 }
 
 base_number_end: fn(source: [U8], start: Int) -> Int {
@@ -934,7 +1040,7 @@ is_non_dsl_head: fn(source: [U8], start: Int, end: Int) -> Bool {
 // When the entire body is clean and contains no `;` or `//`, updates
 // `clean_until` to the closing `}` offset so nested struct literals inside it
 // skip redundant re-scanning in O(1).
-dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int, clean_until: ^Int) -> Int {
+dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int, clean_until: ^Int, scalar: Bool{false}) -> Int {
     ^first: open_brace + 1
     loop first < count {
         b: source[first]
@@ -1087,11 +1193,19 @@ dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int, clean_until: 
                 ^closed: false
                 loop k < count {
                     if s_depth == 0 {
-                        #Raw("0 <= k and k + 8 <= limit <= source.len()") {
+                        #Raw("32- and 8-byte reads at k end within limit <= source.len()") {
                             #Unchecked(bounds) {
-                                loop k + 8 <= limit {
+                                loop !scalar && k + 32 <= limit {
+                                    hit: lex_string_stop_mask32(wrapping(base + I64{k}), I64{32})
+                                    if hit != (U64{0}) {
+                                        k += hit.trailing_zeros()
+                                        break
+                                    }
+                                    k += 32
+                                }
+                                loop !scalar && k + 8 <= limit {
                                     w: simd_load_u64(wrapping(base + I64{k}))
-                                    hit: swar_has_zero(w ~ SWAR_DQUOTE) | swar_has_zero(w ~ SWAR_BSLASH) | swar_has_zero(w ~ SWAR_LBRACE) | swar_has_zero(w ~ SWAR_RBRACE) | swar_has_zero(w ~ SWAR_LF)
+                                    hit: swar_has_zero(w ~ SWAR_DQUOTE) | literal_stop_mask(w)
                                     if hit != (U64{0}) {
                                         k += hit.trailing_zeros() >> 3
                                         break
@@ -1309,6 +1423,31 @@ terminator_events_scanned: fn(source: [U8], config_surface: Bool) -> [Int] {
 }
 
 shared: module {
+// The caller owns the scalar tail and has already checked the slice bounds.
+literal_word_end: fn(source: [U8], start: Int, end: Int, ascii_only: Bool) -> Int {
+    if start < 0 || start + 8 > end || end > source.len() { return start }
+    base: I64{mem.address_of(source[0])}
+    high: if ascii_only { SWAR_HI } else { U64{0} }
+    ^i: start
+    #Raw("each word lies entirely inside the validated literal slice") {
+        loop i + 32 <= end {
+            address: wrapping(base + I64{i})
+            // Decoded payloads can contain quotes and CR. On any candidate
+            // let the exact word scan below retain its original word boundary.
+            hits: if ascii_only { lex_string_stop_mask32(address, I64{32}) } else { lex_structural_mask32(address, I64{32}) }
+            if hits != (U64{0}) { break }
+            i += 32
+        }
+        loop i + 8 <= end {
+            w: simd_load_u64(wrapping(base + I64{i}))
+            hit: literal_stop_mask(w) | (w & high)
+            if hit != (U64{0}) { return i + (hit.trailing_zeros() >> 3) }
+            i += 8
+        }
+    }
+    i
+}
+
 // Compact 12-byte raw-token fact (vs 32 bytes for four Int words):
 // `kf` packs `kind` in bits 0..7 and `FACT_*` flags in bits 8..31.
 RawFact: struct {
@@ -1317,7 +1456,7 @@ RawFact: struct {
     end: U32,
 }
 
-// SSE2 32-byte + SWAR 8-byte scan to next LF (`\n`, 0x0A) or `count`.
+// 32-byte mask + 8-byte SWAR scan to next LF (`\n`, 0x0A) or `count`.
 skip_to_newline_range: fn(source: [U8], start: Int, count: Int) -> Int {
     skip_to_newline(source, start, count)
 }
@@ -1389,38 +1528,14 @@ simd_find_non_ascii: fn(source: [U8], start: Int, end: Int) -> Int {
     end
 }
 
-// Unrolled 32-byte + 8-byte SWAR check for any LF (`\n`, 0x0A) in `source[start..<end]`.
+// 32-byte mask + 8-byte SWAR check for any LF (`\n`, 0x0A) in `source[start..<end]`.
 swar_has_lf: fn(source: [U8], start: Int, end: Int) -> Bool {
     if start < 0 || start >= end || end > source.len() { return false }
     if end - start == 1 { return source[start] == (U8{10}) }
-    base: (if source.len() == 0 { I64{0} } else { I64{mem.address_of(source[0])} })
-    ^i: start
-    #Raw("0 <= start <= i < end <= source.len(), so i + 0..31, i + 0..7, and tail i lie in bounds") {
-        #Unchecked(bounds) {
-            loop i + 32 <= end {
-                w0: simd_load_u64(wrapping(base + I64{i}))
-                w1: simd_load_u64(wrapping(base + I64{i + 8}))
-                w2: simd_load_u64(wrapping(base + I64{i + 16}))
-                w3: simd_load_u64(wrapping(base + I64{i + 24}))
-                h: swar_has_zero(w0 ~ SWAR_LF) | swar_has_zero(w1 ~ SWAR_LF) | swar_has_zero(w2 ~ SWAR_LF) | swar_has_zero(w3 ~ SWAR_LF)
-                if h != (U64{0}) { return true }
-                i += 32
-            }
-            loop i + 8 <= end {
-                w: simd_load_u64(wrapping(base + I64{i}))
-                if swar_has_zero(w ~ SWAR_LF) != (U64{0}) { return true }
-                i += 8
-            }
-            loop i < end {
-                if source[i] == (U8{10}) { return true }
-                i += 1
-            }
-        }
-    }
-    false
+    skip_to_newline(source, start, end) < end
 }
 
-// Unrolled 32-byte + 8-byte SWAR recorder appending `pos + 1` to `line_starts` for every LF
+// 32-byte mask + 8-byte SWAR recorder appending `pos + 1` to `line_starts` for every LF
 // (`\n`, 0x0A) at `pos` in `source[start..<end]`.
 swar_record_newlines_base: fn(source: [U8], base: I64, start: Int, end: Int, line_starts: ^[Int]) {
     if start >= end { return }
@@ -1429,31 +1544,12 @@ swar_record_newlines_base: fn(source: [U8], base: I64, start: Int, end: Int, lin
     #Raw("0 <= i <= limit <= source.len(), so i + 0..31, i + 0..7, and tail i lie in bounds") {
         #Unchecked(bounds) {
             loop i + 32 <= limit {
-                w0: simd_load_u64(wrapping(base + I64{i}))
-                w1: simd_load_u64(wrapping(base + I64{i + 8}))
-                w2: simd_load_u64(wrapping(base + I64{i + 16}))
-                w3: simd_load_u64(wrapping(base + I64{i + 24}))
-                ^m0: swar_is_zero_byte(w0 ~ SWAR_LF)
-                ^m1: swar_is_zero_byte(w1 ~ SWAR_LF)
-                ^m2: swar_is_zero_byte(w2 ~ SWAR_LF)
-                ^m3: swar_is_zero_byte(w3 ~ SWAR_LF)
-                if (m0 | m1 | m2 | m3) != (U64{0}) {
-                    loop m0 != (U64{0}) {
-                        line_starts.push(i + (m0.trailing_zeros() >> 3) + 1)
-                        m0 = m0 & wrapping(m0 - U64{1})
-                    }
-                    loop m1 != (U64{0}) {
-                        line_starts.push(i + 8 + (m1.trailing_zeros() >> 3) + 1)
-                        m1 = m1 & wrapping(m1 - U64{1})
-                    }
-                    loop m2 != (U64{0}) {
-                        line_starts.push(i + 16 + (m2.trailing_zeros() >> 3) + 1)
-                        m2 = m2 & wrapping(m2 - U64{1})
-                    }
-                    loop m3 != (U64{0}) {
-                        line_starts.push(i + 24 + (m3.trailing_zeros() >> 3) + 1)
-                        m3 = m3 & wrapping(m3 - U64{1})
-                    }
+                address: wrapping(base + I64{i})
+                ^hits: lex_line_end_mask32(address, I64{32})
+                loop hits != (U64{0}) {
+                    at: i + hits.trailing_zeros()
+                    if source[at] == (U8{10}) { line_starts.push(at + 1) }
+                    hits = hits & wrapping(hits - U64{1})
                 }
                 i += 32
             }
@@ -1564,17 +1660,32 @@ numeric_is_float: fn(source: [U8], start: Int) -> Bool {
     ascii_digit(after) || ((after == 43 || after == 45) && ascii_digit(byte_at(source, i + 2)))
 }
 
-plain_string_scan_base: fn(source: [U8], base: I64, start: Int, raw_head: Bool, plain_ok: ^Bool, has_non_ascii: ^Bool) -> Int {
+plain_string_scan_base: fn(source: [U8], base: I64, start: Int, raw_head: Bool, plain_ok: ^Bool, has_non_ascii: ^Bool, scalar: Bool{false}) -> Int {
     ^i: start + 1
     count: source.len()
     if i < 0 { i = 0 }
     loop i < count {
-        #Raw("0 <= i and i + 8 <= count == source.len(), and PLAIN_STR_SAFE has 256 U8 entries") {
+        high_mask: if has_non_ascii { U64{0} } else { SWAR_HI }
+        #Raw("32- and 8-byte reads stay inside source, and PLAIN_STR_SAFE has 256 U8 entries") {
             #Unchecked(bounds) {
                 ^stopped: false
-                loop i + 8 <= count {
+                loop !scalar && i + 32 <= count {
+                    address: wrapping(base + I64{i})
+                    hit: lex_string_stop_mask32(address, I64{32})
+                    if hit != (U64{0}) {
+                        i += hit.trailing_zeros()
+                        // CR and already-accounted UTF-8 may pass the word scan.
+                        stopped = source[i] != (U8{13}) && (!has_non_ascii || source[i] < (U8{128}))
+                        break
+                    }
+                    i += 32
+                }
+                loop !scalar && !stopped && i + 8 <= count {
                     w: simd_load_u64(wrapping(base + I64{i}))
-                    hit: (w & SWAR_HI) | swar_has_zero(w ~ SWAR_DQUOTE) | swar_has_zero(w ~ SWAR_BSLASH) | swar_has_zero(w ~ SWAR_LBRACE) | swar_has_zero(w ~ SWAR_RBRACE) | swar_has_zero(w ~ SWAR_LF)
+                    // Once the range is known to contain UTF-8, ordinary
+                    // non-ASCII bytes need no scalar decoding. Structural
+                    // ASCII bytes never occur inside a UTF-8 sequence.
+                    hit: (w & high_mask) | swar_has_zero(w ~ SWAR_DQUOTE) | literal_stop_mask(w)
                     if hit != (U64{0}) {
                         i += hit.trailing_zeros() >> 3
                         stopped = true
@@ -1880,7 +1991,6 @@ priv(package) scan_block_comment_end: fn(source: [U8], start: Int) -> Int {
 
 raw_token_facts: fn(source: [U8], config_surface: Bool) -> [RawFact] {
     ^facts: [RawFact]{}
-    if source.len() > 16 { facts.try_reserve((source.len() >> 2) + 16) !! () }
     ^_: raw_token_facts_range(source, config_surface, 0, source.len(), -1, ^facts)
     facts
 }
@@ -1901,8 +2011,8 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
     raw_token_facts_range_with_overrides_lines(source, config_surface, from, to, previous_code, dsl_overrides, false, ^no_lines, ^facts)
 }
 
-raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Bool, from: Int, to: Int, previous_code: Int, dsl_overrides: [foundation.Span], record_lines: Bool, line_starts: ^[Int], facts: ^[RawFact]) -> RawScanStop {
-    if facts.len() <= 1 && to - from > 16 { facts.try_reserve(((to - from) >> 2) + 16) !! () }
+raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Bool, from: Int, to: Int, previous_code: Int, dsl_overrides: [foundation.Span], record_lines: Bool, line_starts: ^[Int], facts: ^[RawFact], scalar_strings: Bool{false}) -> RawScanStop {
+    if facts.len() == 0 && to - from > 16 { facts.try_reserve((to - from) /% 5 + 16) !! () }
     if record_lines {
         if to > from { line_starts.try_reserve((to - from) /% 32 + 2) !! () }
         if from == 0 { line_starts.push(0) }
@@ -1937,11 +2047,12 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
         // Fast-skip ASCII whitespace runs (single space fast path + SWAR 8-byte space/tab runs).
         ^b0: U8{0}
         ^cls: U8{0}
-        #Raw("0 <= i < limit <= source.len(), so i + 0..7 and i lie in bounds, and ASCII_WS_MASK/DISPATCH_CLASS have 256 U8 entries") {
+        #Raw("0 <= i < limit <= source.len(), so guarded 32- and 8-byte loads lie in bounds, and ASCII_WS_MASK/DISPATCH_CLASS have 256 U8 entries") {
             #Unchecked(bounds) {
                 b0 = source[i]
-                ^ws_m: ASCII_WS_MASK[Int{b0}]
-                if ws_m != (U8{0}) {
+                cls = DISPATCH_CLASS[Int{b0}]
+                if cls == (U8{1}) {
+                    ^ws_m: ASCII_WS_MASK[Int{b0}]
                     if b0 == (U8{32}) {
                         i += 1
                         if i < limit {
@@ -1958,7 +2069,18 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
                         }
                         i += 1
                         loop i < limit {
-                            loop i + 8 <= limit {
+                            if ASCII_WS_MASK[Int{source[i]}] == (U8{0}) { break }
+                            ^found_non_space: false
+                            loop i + 32 <= limit {
+                                bad: lex_non_space_mask32(wrapping(base + I64{i}), I64{32})
+                                if bad != (U64{0}) {
+                                    i += bad.trailing_zeros()
+                                    found_non_space = true
+                                    break
+                                }
+                                i += 32
+                            }
+                            loop !found_non_space && i + 8 <= limit {
                                 w: simd_load_u64(wrapping(base + I64{i}))
                                 if w == SWAR_SPACE {
                                     i += 8
@@ -1984,8 +2106,8 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
                         }
                         if i < limit { b0 = source[i] }
                     }
+                    if i < limit { cls = DISPATCH_CLASS[Int{b0}] }
                 }
-                if i < limit { cls = DISPATCH_CLASS[Int{b0}] }
             }
         }
         if i >= limit { break }
@@ -2007,17 +2129,7 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
                 has_paste = true
                 has_non_ascii = true
             }
-            wlen: end - i
-            ^kind: TOKEN_IDENT
-            if wlen >= 1 && wlen <= 7 {
-                ^has_kw_len: false
-                #Raw("b0 is U8 (< 256) and KW_LEN_MASK has 256 U8 entries") {
-                    #Unchecked(bounds) { has_kw_len = (I64{KW_LEN_MASK[Int{b0}]} & (I64{1} << I64{wlen})) != I64{0} }
-                }
-                if has_kw_len { kind = word_kind_fast_base(source, base, i, end, b0, last_code) }
-            } else if KW_HAS_LONG && wlen > 7 {
-                kind = word_kind(source, i, end, last_code)
-            }
+            kind: word_kind_fast_base(source, base, i, end, b0, last_code)
             if kind == TOKEN_KW_FN { fn_in_range = true }
             ^flag: if gap_had_nl { FACT_AFTER_NEWLINE } else { 0 }
             if kind == TOKEN_IDENT {
@@ -2085,35 +2197,23 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
                     if !is_base {
                         n += 1
                         if n < count && DEC_DIGIT_US[Int{source[n]}] != (U8{0}) {
-                            loop n + 8 <= count {
-                                w: simd_load_u64(wrapping(base + I64{n}))
-                                if (w & SWAR_HI) != (U64{0}) { break }
-                                is_d: wrapping(w + U64{0x5050505050505050}) & (~wrapping(w + U64{0x4646464646464646}))
-                                is_u: wrapping(w + U64{0x2121212121212121}) & (~wrapping(w + U64{0x2020202020202020}))
-                                ok: (is_d | is_u) & SWAR_HI
-                                if ok != SWAR_HI {
-                                    n += ((~ok) & SWAR_HI).trailing_zeros() >> 3
-                                    break
-                                }
-                                n += 8
-                            }
-                            loop n < count && DEC_DIGIT_US[Int{source[n]}] != (U8{0}) { n += 1 }
+                            n = decimal_end_base(source, base, n)
                         }
                         if n + 1 < count && source[n] == (U8{46}) && source[n + 1] >= (U8{48}) && source[n + 1] <= (U8{57}) {
                             is_float = true
                             n += 2
-                            loop n < count && DEC_DIGIT_US[Int{source[n]}] != (U8{0}) { n += 1 }
+                            n = decimal_end_base(source, base, n)
                         }
                         if n < count && (source[n] == (U8{101}) || source[n] == (U8{69})) {
                             after: if n + 1 < count { source[n + 1] } else { U8{0} }
                             if after >= (U8{48}) && after <= (U8{57}) {
                                 is_float = true
                                 n += 2
-                                loop n < count && DEC_DIGIT_US[Int{source[n]}] != (U8{0}) { n += 1 }
+                                n = decimal_end_base(source, base, n)
                             } else if (after == (U8{43}) || after == (U8{45})) && n + 2 < count && source[n + 2] >= (U8{48}) && source[n + 2] <= (U8{57}) {
                                 is_float = true
                                 n += 3
-                                loop n < count && DEC_DIGIT_US[Int{source[n]}] != (U8{0}) { n += 1 }
+                                n = decimal_end_base(source, base, n)
                             }
                         }
                     }
@@ -2178,7 +2278,7 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
                     prev2: if facts.len() >= 2 { Int{facts[facts.len() - 2].kf & U32{255}} } else { 0 }
                     non_dsl_intro: prev2 == TOKEN_KW_IMPL || prev2 == TOKEN_KW_STRUCT || prev2 == TOKEN_KW_ENUM || prev2 == TOKEN_KW_TRAIT
                     if !non_dsl_intro && prev_end == start && prev_start >= 0 && prev_start < count && source[prev_start] >= (U8{65}) && source[prev_start] <= (U8{90}) && !is_non_dsl_head(source, prev_start, prev_end) {
-                        dsl_close = dsl_body_if_hostile(source, start, count, ^dsl_clean_until)
+                        dsl_close = dsl_body_if_hostile(source, start, count, ^dsl_clean_until, scalar: scalar_strings)
                     }
                 }
                 if dsl_close >= 0 && dsl_close < count && source[dsl_close] == (U8{125}) {
@@ -2275,7 +2375,7 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
                     else -> {
                         raw_head: if last_code == TOKEN_LBRACE { string_head_modes(source, facts, facts.len()).raw_head } else { false }
                         ^plain_ok: true
-                        end: plain_string_scan_base(source, base, start, raw_head, ^plain_ok, ^has_non_ascii)
+                        end: plain_string_scan_base(source, base, start, raw_head, ^plain_ok, ^has_non_ascii, scalar: scalar_strings)
                         if record_lines && !plain_ok {
                             rec_end: if end < 0 { -end - 1 } else { end }
                             swar_record_newlines_base(source, base, start + 1, if rec_end < limit { rec_end } else { limit }, ^line_starts)
@@ -2304,7 +2404,11 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
                                 i += 2
                             }
                             else -> {
-                                i = skip_to_newline_ascii_base(source, base, i + 2, count, ^has_non_ascii)
+                                i = if has_non_ascii {
+                                    skip_to_newline_base(source, base, i + 2, count)
+                                } else {
+                                    skip_to_newline_ascii_base(source, base, i + 2, count, ^has_non_ascii)
+                                }
                                 emit(^facts, TOKEN_LINE_COMMENT, start, i, false)
                                 if i < limit && source[i] == (U8{10}) {
                                     if record_lines { line_starts.push(i + 1) }
@@ -2733,4 +2837,138 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
     if to >= count { emit_flags(^facts, TOKEN_EOF, count, count, if gap_had_nl { FACT_AFTER_NEWLINE } else { 0 }) }
     RawScanStop{stop: i, bodies_local: bodies_local, has_paste: has_paste, unclosed_block_comment: unclosed_block_comment, has_non_ascii: has_non_ascii, has_gap_issue: has_gap_issue}
 }
+}
+
+#Test("decimal and literal word scans agree with scalar bytes in every lane") {
+    ^digits: [U8]{48, 49, 50, 51, 95, 52, 53, 54, 55}
+    ^text: [U8]{0, 97, 98, 99, 100, 101, 102, 103, 104}
+    loop lane in 1..<9 {
+        old_digit: digits[lane]
+        old_text: text[lane]
+        loop b in 0..<256 {
+            digits[lane] = U8{b}
+            text[lane] = U8{b}
+            digit: (b >= 48 && b <= 57) || b == 95
+            stop: b == 10 || b == 92 || b == 123 || b == 125
+            assert_eq(digits2(digits, 0), if digit { 9 } else { lane })
+            assert_eq(shared.literal_word_end(text, 1, 9, false), if stop { lane } else { 9 })
+            assert_eq(shared.literal_word_end(text, 1, 9, true), if stop || b >= 128 { lane } else { 9 })
+        }
+        digits[lane] = old_digit
+        text[lane] = old_text
+    }
+    loop end in 1..<9 {
+        assert_eq(shared.literal_word_end(text, 1, end, true), 1)
+    }
+}
+
+#Test("literal scanning stops at the first special byte across unaligned blocks and tails") {
+    ^bytes: [U8]{}
+    loop i in 0..<73 { bytes.push(U8{65 + i % 26}) }
+    loop lane in 1..<73 {
+        bytes[lane] = U8{92}
+        loop end in (lane + 1)..<74 {
+            whole: 1 + (((end - 1) >> 3) << 3)
+            assert_eq(shared.literal_word_end(bytes, 1, end, false), if lane < whole { lane } else { whole })
+        }
+        bytes[lane] = U8{65}
+    }
+}
+
+#Test("lexer masks match scalar bytes for lengths 0 through 1024 and every byte value") {
+    input: [loop i in 0..<1057 { U8{i & 255} }]
+    loop length in 0..<1025 {
+        start: length + 1
+        ^ident: U64{0}
+        ^space: U64{0}
+        ^line: U64{0}
+        ^string_stop: U64{0}
+        loop lane in 0..<32 {
+            if lane >= length { break }
+            b: Int{input[start + lane]}
+            bit: U64{1} << U64{lane}
+            if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || b == 95 || (b >= 97 && b <= 122)) { ident = ident | bit }
+            if b != 9 && b != 32 { space = space | bit }
+            if b == 10 || b == 13 { line = line | bit }
+            if b == 10 || b == 13 || b == 34 || b == 92 || b == 123 || b == 125 || b >= 128 { string_stop = string_stop | bit }
+        }
+        #Raw("each offset leaves at least 32 readable bytes") {
+            base: I64{mem.address_of(input[start])}
+            assert_eq(lex_non_ident_mask32(base, I64{length}), ident)
+            assert_eq(lex_non_space_mask32(base, I64{length}), space)
+            assert_eq(lex_line_end_mask32(base, I64{length}), line)
+            assert_eq(lex_string_stop_mask32(base, I64{length}), string_stop)
+        }
+    }
+}
+
+#Test("structural block masks agree with scalar classification for every byte, lane and tail") {
+    ^input: [loop _ in 0..<33 { U8{97} }]
+    loop lane in 0..<32 {
+        loop b in 0..<256 {
+            input[lane + 1] = U8{b}
+            structural: b == 10 || b == 13 || b == 34 || b == 39 || b == 40 || b == 41 || b == 42 || b == 44 || b == 47 || b == 58 || b == 59 || b == 91 || b == 92 || b == 93 || b == 96 || b == 123 || b == 125
+            #Raw("an unaligned 32-byte block and its prefix lie within input") {
+                base: I64{mem.address_of(input[1])}
+                assert_eq(lex_structural_mask32(base, I64{32}), if structural { U64{1} << U64{lane} } else { U64{0} })
+                assert_eq(lex_structural_mask32(base, I64{lane}), U64{0})
+            }
+        }
+        input[lane + 1] = U8{97}
+    }
+}
+
+#Test("plain string blocks agree with byte scanning at escapes, holes, UTF-8 and truncated ends") {
+    loop size in [Int]{0, 1, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65} {
+        loop suffix in [[U8]]{
+            [U8]{34}, [U8]{92, 34, 34}, [U8]{92, 92, 34}, [U8]{123, 123, 125, 125, 34},
+            [U8]{123, 49, 125, 34}, [U8]{10}, [U8]{13, 10}, [U8]{195, 169, 34},
+            [U8]{47, 42, 42, 47, 34}, [U8]{47, 47, 10}, [U8]{92}, [U8]{}, [U8]{255},
+        } {
+            ^input: [U8]{34}
+            loop _ in 0..<size { input.push(U8{97}) }
+            input.extend(suffix.copy())
+            base: I64{mem.address_of(input[0])}
+            loop raw in [Bool]{false, true} {
+                ^plain: true
+                ^high: false
+                ^plain_ref: true
+                ^high_ref: false
+                end: shared.plain_string_scan_base(input, base, 0, raw, ^plain, ^high)
+                reference: shared.plain_string_scan_base(input, base, 0, raw, ^plain_ref, ^high_ref, scalar: true)
+                assert_eq(end, reference)
+                assert_eq(plain, plain_ref)
+                assert_eq(high, high_ref)
+            }
+        }
+    }
+}
+
+#Test("structural skipping preserves token spans, flags and lines in mixed source") {
+    loop b in 0..<256 {
+        ^source: "name: fn(x: Int) -> Int {{ /* nested /* c */ */ x + 0x12 }}\n// text\n".bytes()
+        source.push(U8{34})
+        loop _ in 0..<(32 + b % 32) { source.push(U8{97}) }
+        source.push(U8{b})
+        source.extend([U8]{34, 10, 39, 120, 39, 32, 96, 97, 96, 10, 195, 169, 10, 47, 42})
+        ^fast: [shared.RawFact]{}
+        ^slow: [shared.RawFact]{}
+        ^lines: [Int]{}
+        ^reference: [Int]{}
+        a: shared.raw_token_facts_range_with_overrides_lines(source, false, 0, source.len(), -1, [foundation.Span]{}, true, ^lines, ^fast)
+        z: shared.raw_token_facts_range_with_overrides_lines(source, false, 0, source.len(), -1, [foundation.Span]{}, true, ^reference, ^slow, scalar_strings: true)
+        assert_eq(a.stop, z.stop)
+        assert_eq(a.bodies_local, z.bodies_local)
+        assert_eq(a.has_paste, z.has_paste)
+        assert_eq(a.unclosed_block_comment, z.unclosed_block_comment)
+        assert_eq(a.has_non_ascii, z.has_non_ascii)
+        assert_eq(a.has_gap_issue, z.has_gap_issue)
+        assert_eq(lines, reference)
+        assert_eq(fast.len(), slow.len())
+        loop (index, fact) in fast {
+            assert_eq(fact.kf, slow[index].kf)
+            assert_eq(fact.start, slow[index].start)
+            assert_eq(fact.end, slow[index].end)
+        }
+    }
 }

@@ -1543,11 +1543,24 @@ ROLE_BIT_STR_MATCH: 2097152
 ROLE_BIT_STR_HAS_LINE: 4194304
 ROLE_BIT_STR_FROM_BYTE: 8388608
 ROLE_BIT_INT_FROM_CSIZE: 16777216
+priv ROLE_BIT_MAP_INDEX: 33554432
+priv ROLE_BIT_MAP_LITERAL: 67108864
+priv ROLE_BIT_MAP_ENTRIES: 134217728
 
 priv kept_mark_role_mask: fn(mask: Int, role_rows: ReachRoles, by_key: ReachByKey, functions: [foundation.FnBody], reachable: ^[Bool], reached: ^[Int]) {
-    if (mask & ROLE_BIT_MAP) != 0 {
-        loop role in CORE_MAP_ROLES {
-            kept_mark_role(role, role_rows, by_key, functions, ^reachable, ^reached)
+    if (mask & (ROLE_BIT_MAP | ROLE_BIT_MAP_INDEX | ROLE_BIT_MAP_LITERAL | ROLE_BIT_MAP_ENTRIES)) != 0 {
+        if (mask & ROLE_BIT_MAP) != 0 {
+            loop role in CORE_MAP_ROLES { kept_mark_role(role, role_rows, by_key, functions, ^reachable, ^reached) }
+        } else {
+            if (mask & ROLE_BIT_MAP_INDEX) != 0 {
+                loop role in shared3.KEPT_MAP_INDEX { kept_mark_role(role, role_rows, by_key, functions, ^reachable, ^reached) }
+            }
+            if (mask & ROLE_BIT_MAP_LITERAL) != 0 {
+                loop role in shared3.KEPT_MAP_LITERAL { kept_mark_role(role, role_rows, by_key, functions, ^reachable, ^reached) }
+            }
+            if (mask & ROLE_BIT_MAP_ENTRIES) != 0 {
+                loop role in shared3.KEPT_MAP_ENTRIES { kept_mark_role(role, role_rows, by_key, functions, ^reachable, ^reached) }
+            }
         }
         kept_mark_role("TableSlotsCopy", role_rows, by_key, functions, ^reachable, ^reached)
         kept_mark_role("TableSlotsLetGo", role_rows, by_key, functions, ^reachable, ^reached)
@@ -1601,7 +1614,7 @@ priv kept_body_targets: fn(kept: shared3_mod.CoreKept, program: walk_mod.Program
         if sty >= program.type_kind.len() || program.type_kind[sty] != walk_mod.KIND_CORE { skip }
         head: program.core_head[Int{program.type_row[sty]}]
         if head == program.heads.map {
-            role_mask = role_mask | ROLE_BIT_MAP
+            role_mask = role_mask | ROLE_BIT_MAP_ENTRIES
         } else if head == program.heads.set {
             role_mask = role_mask | ROLE_BIT_SET_ITEMS
         } else if head == program.heads.iter {
@@ -1611,13 +1624,13 @@ priv kept_body_targets: fn(kept: shared3_mod.CoreKept, program: walk_mod.Program
     loop n in 0..<given.body.node_kind.len() {
         nk: given.body.node_kind[n]
         if nk == walk_mod.NODE_MAP {
-            role_mask = role_mask | ROLE_BIT_MAP
+            role_mask = role_mask | ROLE_BIT_MAP_LITERAL
         } else if nk == walk_mod.NODE_INDEX {
             na: Int{given.body.node_a[n]}
             if na >= 0 && na < given.body.node_type.len() {
                 aty: Int{given.body.node_type[na]}
                 if aty < program.type_kind.len() && program.type_kind[aty] == walk_mod.KIND_CORE && program.core_head[Int{program.type_row[aty]}] == program.heads.map {
-                    role_mask = role_mask | ROLE_BIT_MAP
+                    role_mask = role_mask | ROLE_BIT_MAP_INDEX
                 }
             }
         } else if nk == walk_mod.NODE_CHANNEL {

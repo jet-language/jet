@@ -70,6 +70,7 @@ use {
     names_mod: jet_foundation.names
     nodes_mod: jet_foundation.nodes
     splice_tasks: core.tasks
+    splice_time: core.time
     test_artifacts: jet_foundation.test_artifacts
     threads_mod: jet_foundation.threads
     trace: jet_foundation.trace
@@ -1023,8 +1024,10 @@ priv splice_node_row_opt: fn(tree: foundation.Tree, id: Int) -> Int {
     last_idx: count - 1
     last_id: tree.nodes[last_idx].id
     if last_id < id { return -1 }
+    // The last row is already a known upper bound. A miss one row
+    // below the target is common across a single gap in the source IDs.
     ^low: 0
-    ^high: count
+    ^high: last_idx
     guess: last_idx - (last_id - id)
     if guess >= 0 {
         g_id: tree.nodes[guess].id
@@ -1033,6 +1036,7 @@ priv splice_node_row_opt: fn(tree: foundation.Tree, id: Int) -> Int {
             high = guess
         } else if g_id < id {
             low = guess + 1
+            if tree.nodes[low].id == id { return low }
         } else {
             high = guess
         }
@@ -1041,7 +1045,7 @@ priv splice_node_row_opt: fn(tree: foundation.Tree, id: Int) -> Int {
         middle: (low + high) >> 1
         if tree.nodes[middle].id < id { low = middle + 1 } else { high = middle }
     }
-    if low < count && tree.nodes[low].id == id { return low }
+    if tree.nodes[low].id == id { return low }
     -1
 }
 
@@ -1051,6 +1055,7 @@ priv splice_node_row_opt: fn(tree: foundation.Tree, id: Int) -> Int {
 priv splice_collect_pure_children: fn(tree: foundation.Tree, root_row: Int, children: ^[Int]) -> Bool {
     ^seen: [Int:Bool]{}
     ^stack: [Int]{root_row}
+    ^next_ids: [Int]{}
     loop stack.len() > 0 {
         row: stack.pop() ?? break
         if row < 0 || row >= tree.nodes.len() { return false }
@@ -1059,159 +1064,166 @@ priv splice_collect_pure_children: fn(tree: foundation.Tree, root_row: Int, chil
             seen[row] = true
             children.push(row)
         }
-        ^next_ids: [Int]{}
-        kind: body_mod.kind_at(tree, row)
-        if kind == {
-            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .Absent | .TypeTest(_, _) | .TypePath(_) -> {}
-            .StrLit(parts) -> {
-                loop part in parts {
-                    if part == .Interpolation(val_id, _) { next_ids.push(val_id) }
-                }
-            }
-            .Call(_, _, args) -> {
-                loop arg in args { next_ids.push(arg.value) }
-            }
-            .StaticCall(_, _, _, _, args) -> {
-                loop arg in args { next_ids.push(arg.value) }
-            }
-            .MethodCall(receiver, _, _, args) -> {
-                next_ids.push(receiver)
-                loop arg in args { next_ids.push(arg.value) }
-            }
-            .BuiltinMethod(receiver, _, args) -> {
-                next_ids.push(receiver)
-                loop arg in args { next_ids.push(arg) }
-            }
-            .HandleMethod(receiver, _, args) -> {
-                next_ids.push(receiver)
-                loop arg in args { next_ids.push(arg) }
-            }
-            .NumericMethod(receiver, _) -> { next_ids.push(receiver) }
-            .NumericBinaryMethod(receiver, _, arg) -> {
-                next_ids.push(receiver)
-                next_ids.push(arg)
-            }
-            .Binary(_, _, _, lhs, rhs) -> {
-                next_ids.push(lhs)
-                next_ids.push(rhs)
-            }
-            .Unary(_, operand) -> { next_ids.push(operand) }
-            .CompareChain(operands, _, _) -> {
-                loop op in operands { next_ids.push(op) }
-            }
-            .StructLit(fields) -> {
-                loop f in fields { next_ids.push(f.value) }
-            }
-            .Field(receiver, _) -> { next_ids.push(receiver) }
-            .Tuple(values) -> {
-                loop v in values { next_ids.push(v) }
-            }
-            .List(values, _) -> {
-                loop v in values { next_ids.push(v) }
-            }
-            .ListLit(values) -> {
-                loop v in values { next_ids.push(v) }
-            }
-            .Map(entries) -> {
-                loop e in entries {
-                    next_ids.push(e.key)
-                    next_ids.push(e.value)
-                }
-            }
-            .MapLit(entries) -> {
-                loop e in entries {
-                    next_ids.push(e.key)
-                    next_ids.push(e.value)
-                }
-            }
-            .EnumCtor(_, _, payload) | .EnumLit(_, _, payload) -> {
-                if payload == {
-                    .Unit -> {}
-                    .Positional(args) -> {
-                        loop a in args { next_ids.push(a.value) }
-                    }
-                    .Named(fields) -> {
-                        loop f in fields { next_ids.push(f.value.value) }
-                    }
-                }
-            }
-            .DistinctCtor(arg) | .DistinctConvert(_, arg, _, _, _) | .DistinctRaw(arg) | .Present(arg) | .Ok(arg) | .Err(arg) | .TraitBox(arg, _) | .ExplicitCopy(arg) | .Clone(arg, _) | .MaterializeView(arg) | .Move(arg) -> {
-                next_ids.push(arg)
-            }
-            .Range(start, end, _) -> {
-                next_ids.push(start)
-                next_ids.push(end)
-            }
-            .UnitConvert(arg, _, _, _, _, _, _, _) | .OptField(arg, _, _) -> {
-                next_ids.push(arg)
-            }
-            .MathBuiltin(_, _, args) | .PreciseBuiltin(_, _, args) -> {
-                loop a in args { next_ids.push(a) }
-            }
-            .Index(base, index, _, _, _, _) -> {
-                next_ids.push(base)
-                next_ids.push(index)
-            }
-            .Slice(base, start, end, range, _) -> {
-                next_ids.push(base)
-                next_ids.push(start)
-                next_ids.push(end)
-                if range == .Val(r) { next_ids.push(r) }
-            }
-            .OptionLift2(function, left, right) -> {
-                next_ids.push(function)
-                next_ids.push(left)
-                next_ids.push(right)
-            }
-            .OverflowOpt(_, _, _, lhs, rhs) -> {
-                next_ids.push(lhs)
-                next_ids.push(rhs)
-            }
-            .IfExpr(cond, then_body, then_value, else_body, else_value) -> {
-                if then_body.len() > 0 || else_body.len() > 0 { return false }
-                if cond == .Plain(cond_id) {
-                    next_ids.push(cond_id)
-                    next_ids.push(then_value)
-                    next_ids.push(else_value)
-                } else {
-                    return false
-                }
-            }
-            .OrFallback(value, fallback, ambient_err) -> {
-                if ambient_err != None { return false }
-                if fallback == {
-                    .Value(rhs) -> {
-                        next_ids.push(value)
-                        next_ids.push(rhs)
-                    }
-                    .Panic(message, _) -> {
-                        next_ids.push(value)
-                        next_ids.push(message)
-                    }
-                    .Return(_) | .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {
-                        return false
-                    }
-                }
-            }
-            .Try(inner, conversion, _) -> {
-                if conversion != .Never { return false }
-                next_ids.push(inner)
-            }
-            .ListSpread(parts) -> {
-                loop part in parts {
-                    if part == {
-                        .Element(id) | .Spread(id) -> { next_ids.push(id) }
-                    }
-                }
-            }
-            .Local(_) | .InlineBlock(_) | .Uninit | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) -> {
-                return false
-            }
-        }
+        next_ids.clear()
+        if tree.nodes[row].kind == .Wide(wide) {
+            if !splice_pure_edges(tree.wide_nodes[wide], ^next_ids) { return false }
+        } else if !splice_pure_edges(body_mod.kind_at(tree, row), ^next_ids) { return false }
         loop child_id in next_ids {
             child_row: splice_node_row_opt(tree, child_id)
             if child_row < 0 || child_row == root_row { return false }
             stack.push(child_row)
+        }
+    }
+    true
+}
+
+// Borrow wide payloads, including call arguments and nested constants.
+priv splice_pure_edges: fn(kind: foundation.NodeKind, next_ids: ^[Int]) -> Bool {
+    if kind == {
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .Absent | .TypeTest(_, _) | .TypePath(_) -> {}
+        .StrLit(parts) -> {
+            loop part in parts {
+                if part == .Interpolation(val_id, _) { next_ids.push(val_id) }
+            }
+        }
+        .Call(_, _, args) -> {
+            loop arg in args { next_ids.push(arg.value) }
+        }
+        .StaticCall(_, _, _, _, args) -> {
+            loop arg in args { next_ids.push(arg.value) }
+        }
+        .MethodCall(receiver, _, _, args) -> {
+            next_ids.push(receiver)
+            loop arg in args { next_ids.push(arg.value) }
+        }
+        .BuiltinMethod(receiver, _, args) -> {
+            next_ids.push(receiver)
+            loop arg in args { next_ids.push(arg) }
+        }
+        .HandleMethod(receiver, _, args) -> {
+            next_ids.push(receiver)
+            loop arg in args { next_ids.push(arg) }
+        }
+        .NumericMethod(receiver, _) -> { next_ids.push(receiver) }
+        .NumericBinaryMethod(receiver, _, arg) -> {
+            next_ids.push(receiver)
+            next_ids.push(arg)
+        }
+        .Binary(_, _, _, lhs, rhs) -> {
+            next_ids.push(lhs)
+            next_ids.push(rhs)
+        }
+        .Unary(_, operand) -> { next_ids.push(operand) }
+        .CompareChain(operands, _, _) -> {
+            loop op in operands { next_ids.push(op) }
+        }
+        .StructLit(fields) -> {
+            loop f in fields { next_ids.push(f.value) }
+        }
+        .Field(receiver, _) -> { next_ids.push(receiver) }
+        .Tuple(values) -> {
+            loop v in values { next_ids.push(v) }
+        }
+        .List(values, _) -> {
+            loop v in values { next_ids.push(v) }
+        }
+        .ListLit(values) -> {
+            loop v in values { next_ids.push(v) }
+        }
+        .Map(entries) -> {
+            loop e in entries {
+                next_ids.push(e.key)
+                next_ids.push(e.value)
+            }
+        }
+        .MapLit(entries) -> {
+            loop e in entries {
+                next_ids.push(e.key)
+                next_ids.push(e.value)
+            }
+        }
+        .EnumCtor(_, _, payload) | .EnumLit(_, _, payload) -> {
+            if payload == {
+                .Unit -> {}
+                .Positional(args) -> {
+                    loop a in args { next_ids.push(a.value) }
+                }
+                .Named(fields) -> {
+                    loop f in fields { next_ids.push(f.value.value) }
+                }
+            }
+        }
+        .DistinctCtor(arg) | .DistinctConvert(_, arg, _, _, _) | .DistinctRaw(arg) | .Present(arg) | .Ok(arg) | .Err(arg) | .TraitBox(arg, _) | .ExplicitCopy(arg) | .Clone(arg, _) | .MaterializeView(arg) | .Move(arg) -> {
+            next_ids.push(arg)
+        }
+        .Range(start, end, _) -> {
+            next_ids.push(start)
+            next_ids.push(end)
+        }
+        .UnitConvert(arg, _, _, _, _, _, _, _) | .OptField(arg, _, _) -> {
+            next_ids.push(arg)
+        }
+        .MathBuiltin(_, _, args) | .PreciseBuiltin(_, _, args) -> {
+            loop a in args { next_ids.push(a) }
+        }
+        .Index(base, index, _, _, _, _) -> {
+            next_ids.push(base)
+            next_ids.push(index)
+        }
+        .Slice(base, start, end, range, _) -> {
+            next_ids.push(base)
+            next_ids.push(start)
+            next_ids.push(end)
+            if range == .Val(r) { next_ids.push(r) }
+        }
+        .OptionLift2(function, left, right) -> {
+            next_ids.push(function)
+            next_ids.push(left)
+            next_ids.push(right)
+        }
+        .OverflowOpt(_, _, _, lhs, rhs) -> {
+            next_ids.push(lhs)
+            next_ids.push(rhs)
+        }
+        .IfExpr(cond, then_body, then_value, else_body, else_value) -> {
+            if then_body.len() > 0 || else_body.len() > 0 { return false }
+            if cond == .Plain(cond_id) {
+                next_ids.push(cond_id)
+                next_ids.push(then_value)
+                next_ids.push(else_value)
+            } else {
+                return false
+            }
+        }
+        .OrFallback(value, fallback, ambient_err) -> {
+            if ambient_err != None { return false }
+            if fallback == {
+                .Value(rhs) -> {
+                    next_ids.push(value)
+                    next_ids.push(rhs)
+                }
+                .Panic(message, _) -> {
+                    next_ids.push(value)
+                    next_ids.push(message)
+                }
+                .Return(_) | .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {
+                    return false
+                }
+            }
+        }
+        .Try(inner, conversion, _) -> {
+            if conversion != .Never { return false }
+            next_ids.push(inner)
+        }
+        .ListSpread(parts) -> {
+            loop part in parts {
+                if part == {
+                    .Element(id) | .Spread(id) -> { next_ids.push(id) }
+                }
+            }
+        }
+        .Local(_) | .InlineBlock(_) | .Uninit | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) -> {
+            return false
         }
     }
     true
@@ -1237,26 +1249,25 @@ priv splice_extract_computed_tree: fn(tree: foundation.Tree, root_row: Int, chil
 }
 
 priv splice_simple_wrapper_child: fn(tree: foundation.Tree, row: Int) -> Int? {
-    kind: body_mod.kind_at(tree, row)
-    inner_id: if kind == .Try(inner, _, _) {
+    inner_id: if tree.nodes[row].kind == .Wide(wide) && tree.wide_nodes[wide] == .Try(inner, _, _) {
         inner
-    } else if kind == .DistinctCtor(inner) {
+    } else if tree.nodes[row].kind == .DistinctCtor(inner) {
         inner
-    } else if kind == .Clone(inner, _) {
+    } else if tree.nodes[row].kind == .Clone(inner, _) {
         inner
-    } else if kind == .ExplicitCopy(inner) {
+    } else if tree.nodes[row].kind == .ExplicitCopy(inner) {
         inner
-    } else if kind == .Present(inner) {
+    } else if tree.nodes[row].kind == .Present(inner) {
         inner
-    } else if kind == .Ok(inner) {
+    } else if tree.nodes[row].kind == .Ok(inner) {
         inner
-    } else if kind == .Err(inner) {
+    } else if tree.nodes[row].kind == .Err(inner) {
         inner
-    } else if kind == .Unary(_, inner) {
+    } else if tree.nodes[row].kind == .Unary(_, inner) {
         inner
-    } else if kind == .MaterializeView(inner) {
+    } else if tree.nodes[row].kind == .MaterializeView(inner) {
         inner
-    } else if kind == .TraitBox(inner, _) {
+    } else if tree.nodes[row].kind == .TraitBox(inner, _) {
         inner
     } else {
         return None
@@ -1284,22 +1295,18 @@ priv splice_unwrap_target_row: fn(tree: foundation.Tree, start_row: Int, span: f
 }
 
 priv splice_from_literal_hook_at: fn(tree: foundation.Tree, row: Int) -> Bool {
-    kind: body_mod.kind_at(tree, row)
-    if kind == .StaticCall(_, _, method, _, _) {
-        method.name == "from_literal"
-    } else if kind == .MethodCall(_, method, _, _) {
-        method.name == "from_literal"
-    } else {
-        false
+    if tree.nodes[row].kind == .Wide(wide) {
+        if tree.wide_nodes[wide] == .StaticCall(_, _, method, _, _) { return method.name == "from_literal" }
+        if tree.wide_nodes[wide] == .MethodCall(_, method, _, _) { return method.name == "from_literal" }
     }
+    false
 }
 
 priv splice_wrapped_from_literal_at: fn(tree: foundation.Tree, row: Int, span: foundation.Span) -> Bool {
-    root_kind: body_mod.kind_at(tree, row)
     // Never replace a fallible `.Try` node itself (which would drop error
     // propagation); a `Never`-rail `.Try` only propagates panics and is safe
     // to replace directly once the comptime `from_literal` has succeeded.
-    if root_kind == .Try(_, conversion, _) {
+    if tree.nodes[row].kind == .Wide(wide) && tree.wide_nodes[wide] == .Try(_, conversion, _) {
         if conversion != .Never { return false }
     }
     ^cur: splice_simple_wrapper_child(tree, row) ?? return false
@@ -1328,7 +1335,7 @@ priv splice_find_try_inner_from_literal_row: fn(interner: foundation.Interner, t
         if tree.nodes[row].span != source.span { skip }
         ty: foundation.expr_type_id(tree.expr_types, tree.nodes[row].id) ?? skip
         if ty != source.expected_type { skip }
-        if body_mod.kind_at(tree, row) == .Try(inner_id, conversion, _) {
+        if tree.nodes[row].kind == .Wide(wide) && tree.wide_nodes[wide] == .Try(inner_id, conversion, _) {
             if conversion == .Never { skip }
             inner_row: splice_node_row_opt(tree, inner_id)
             if inner_row < 0 || tree.nodes[inner_row].span != source.span { skip }
@@ -1380,44 +1387,47 @@ priv splice_find_from_literal_row: fn(tree: foundation.Tree, source: shared3.Com
     wrapped
 }
 
+priv splice_default_args: fn(kind: foundation.NodeKind, arg_ids: ^[Int]) {
+    if kind == .Call(_, _, args) {
+        loop a in args { arg_ids.push(a.value) }
+    } else if kind == .StaticCall(_, _, _, _, args) {
+        loop a in args { arg_ids.push(a.value) }
+    } else if kind == .MethodCall(_, _, _, args) {
+        loop a in args { arg_ids.push(a.value) }
+    } else if kind == .IndirectCall(_, _, args, _) {
+        loop a in args { arg_ids.push(a.value) }
+    } else if kind == .BuiltinMethod(_, _, args) {
+        loop a in args { arg_ids.push(a) }
+    } else if kind == .HandleMethod(_, _, args) {
+        loop a in args { arg_ids.push(a) }
+    } else if kind == .AllocNew(_, args) {
+        loop a in args { arg_ids.push(a.value) }
+    } else if kind == .EnumCtor(_, _, payload) {
+        if payload == .Positional(args) {
+            loop a in args { arg_ids.push(a.value) }
+        } else if payload == .Named(fields) {
+            loop f in fields { arg_ids.push(f.value.value) }
+        }
+    } else if kind == .EnumLit(_, _, payload) {
+        if payload == .Positional(args) {
+            loop a in args { arg_ids.push(a.value) }
+        } else if payload == .Named(fields) {
+            loop f in fields { arg_ids.push(f.value.value) }
+        }
+    }
+}
+
 priv splice_find_default_row: fn(tree: foundation.Tree, source: shared3.ComptimeBodySource) -> Int {
     ^found: -1
     loop row in 0..<tree.nodes.len() {
         if tree.nodes[row].span != source.site_span { skip }
         ^arg_ids: [Int]{}
-        kind: body_mod.kind_at(tree, row)
-        if kind == .Call(_, _, args) {
-            loop a in args { arg_ids.push(a.value) }
-        } else if kind == .StaticCall(_, _, _, _, args) {
-            loop a in args { arg_ids.push(a.value) }
-        } else if kind == .MethodCall(_, _, _, args) {
-            loop a in args { arg_ids.push(a.value) }
-        } else if kind == .IndirectCall(_, _, args, _) {
-            loop a in args { arg_ids.push(a.value) }
-        } else if kind == .BuiltinMethod(_, _, args) {
+        if tree.nodes[row].kind == .Wide(wide) {
+            splice_default_args(tree.wide_nodes[wide], ^arg_ids)
+        } else if tree.nodes[row].kind == .ClosureMethod(_, _, args) {
             loop a in args { arg_ids.push(a) }
-        } else if kind == .HandleMethod(_, _, args) {
-            loop a in args { arg_ids.push(a) }
-        } else if kind == .ClosureMethod(_, _, args) {
-            loop a in args { arg_ids.push(a) }
-        } else if kind == .AllocNew(_, args) {
-            loop a in args { arg_ids.push(a.value) }
-        } else if kind == .StructLit(fields) {
+        } else if tree.nodes[row].kind == .StructLit(fields) {
             loop f in fields { arg_ids.push(f.value) }
-        } else if kind == .EnumCtor(_, _, payload) {
-            if payload == .Positional(args) {
-                loop a in args { arg_ids.push(a.value) }
-            } else if payload == .Named(fields) {
-                loop f in fields { arg_ids.push(f.value.value) }
-            }
-        } else if kind == .EnumLit(_, _, payload) {
-            if payload == .Positional(args) {
-                loop a in args { arg_ids.push(a.value) }
-            } else if payload == .Named(fields) {
-                loop f in fields { arg_ids.push(f.value.value) }
-            }
-        } else {
-            skip
         }
         loop arg_id in arg_ids {
             arg_row: splice_node_row_opt(tree, arg_id)
@@ -1601,19 +1611,20 @@ priv splice_unlanded_conflicts_local: fn(tree: foundation.Tree, source: shared3.
         if other.rule != None || (other.local_value && !other.local_binding && other.eval_module == None) {
             if !span_checked {
                 loop nr in 0..<tree.nodes.len() {
-                    kind: body_mod.kind_at(tree, nr)
-                    if kind == .Local(local) {
-                        if local.span == source.site_span && local.name == source.name {
-                            read_spans.push(tree.nodes[nr].span)
-                        }
-                    } else if kind == .RawAddressOf(place) {
-                        if place == .Local(local) {
+                    if tree.nodes[nr].kind == .Wide(wide) {
+                        if tree.wide_nodes[wide] == .Local(local) {
                             if local.span == source.site_span && local.name == source.name {
                                 read_spans.push(tree.nodes[nr].span)
                             }
+                        } else if tree.wide_nodes[wide] == .RawAddressOf(place) {
+                            if place == .Local(local) {
+                                if local.span == source.site_span && local.name == source.name {
+                                    read_spans.push(tree.nodes[nr].span)
+                                }
+                            }
+                        } else if tree.wide_nodes[wide] == .Lambda(_) {
+                            lambda_spans.push(tree.nodes[nr].span)
                         }
-                    } else if kind == .Lambda(_) {
-                        lambda_spans.push(tree.nodes[nr].span)
                     }
                 }
                 span_checked = true
@@ -1893,13 +1904,11 @@ landed_splice_sites: fn(
                 if at < 0 || patched_stmts.has_key(at) { break false }
                 raw_init_row: splice_node_row_opt(checked.functions[slot].tree, init_id)
                 if raw_init_row < 0 { break false }
-                raw_init_kind: body_mod.kind_at(checked.functions[slot].tree, raw_init_row)
-                if raw_init_kind == .Move(_) || raw_init_kind == .Clone(_, _) || raw_init_kind == .ExplicitCopy(_) { break false }
+                if checked.functions[slot].tree.nodes[raw_init_row].kind == .Move(_) || checked.functions[slot].tree.nodes[raw_init_row].kind == .Clone(_, _) || checked.functions[slot].tree.nodes[raw_init_row].kind == .ExplicitCopy(_) { break false }
                 init_row: splice_unwrap_target_row(checked.functions[slot].tree, raw_init_row, source.span, source.expected_type)
                 if init_row < 0 || patched_nodes.has_key(init_row) { break false }
                 if init_row == raw_init_row && let_local_ty != source.expected_type { break false }
-                init_kind: body_mod.kind_at(checked.functions[slot].tree, init_row)
-                if init_kind == .Move(_) || init_kind == .Clone(_, _) || init_kind == .ExplicitCopy(_) { break false }
+                if checked.functions[slot].tree.nodes[init_row].kind == .Move(_) || checked.functions[slot].tree.nodes[init_row].kind == .Clone(_, _) || checked.functions[slot].tree.nodes[init_row].kind == .ExplicitCopy(_) { break false }
                 ^children: [Int]{}
                 if !splice_collect_pure_children(checked.functions[slot].tree, init_row, ^children) { break false }
                 patched_stmts[at] = true
@@ -1941,8 +1950,7 @@ landed_splice_sites: fn(
                 ^matched_ids: [Int:Bool]{}
                 ^conflict: false
                 loop nr in 0..<checked.functions[slot].tree.nodes.len() {
-                    kind: body_mod.kind_at(checked.functions[slot].tree, nr)
-                    if kind == .Local(local) {
+                    if checked.functions[slot].tree.nodes[nr].kind == .Wide(wide) && checked.functions[slot].tree.wide_nodes[wide] == .Local(local) {
                         if local.span == source.site_span && local.name == source.name {
                             if local.generated || local.mutable || local.ty != source.expected_type || patched_nodes.has_key(nr) {
                                 conflict = true
@@ -1963,20 +1971,19 @@ landed_splice_sites: fn(
                 if matched_ids.len() > 0 {
                     ^place_use: false
                     loop nr in 0..<checked.functions[slot].tree.nodes.len() {
-                        kind: body_mod.kind_at(checked.functions[slot].tree, nr)
-                        if kind == .Move(inner) {
+                        if checked.functions[slot].tree.nodes[nr].kind == .Move(inner) {
                             if matched_ids.has_key(inner) { place_use = true; break }
-                        } else if kind == .Borrow(inner, _) {
+                        } else if checked.functions[slot].tree.nodes[nr].kind == .Borrow(inner, _) {
                             if matched_ids.has_key(inner) { place_use = true; break }
-                        } else if kind == .RawAddressOf(place) {
+                        } else if checked.functions[slot].tree.nodes[nr].kind == .Wide(wide) && checked.functions[slot].tree.wide_nodes[wide] == .RawAddressOf(place) {
                             if place == .Expr(inner) {
                                 if matched_ids.has_key(inner) { place_use = true; break }
                             } else if place == .Local(local) {
                                 if local.span == source.site_span && local.name == source.name { place_use = true; break }
                             }
-                        } else if kind == .ExplicitCopy(inner) {
+                        } else if checked.functions[slot].tree.nodes[nr].kind == .ExplicitCopy(inner) {
                             if matched_ids.has_key(inner) { place_use = true; break }
-                        } else if kind == .Clone(inner, _) {
+                        } else if checked.functions[slot].tree.nodes[nr].kind == .Clone(inner, _) {
                             if matched_ids.has_key(inner) { place_use = true; break }
                         }
                     }
@@ -2385,10 +2392,41 @@ priv dirty_bounds_allow_no_prior: fn(bounds: [DirtySlotBounds], owned: [Int:Bool
     true
 }
 
+// A failed top-level check still published all of its keyed facts and
+// a stub with the original key and declaration span. Only the trap census
+// row lacks an owner key. Accept exactly the successful push_stub form,
+// with a unique top-level owner. Any other census needs the old check.
+priv landed_owned_traps: fn(result: shared3.GraphModuleResult, keys: [String], slots: shared3.ComptimeKeyRows) -> Bool {
+    if result.complete || result.incomplete_reasons.len() == 0 || result.incomplete_reasons.len() > keys.len() { return false }
+    // Recover each census row's exact slot from the same name used by
+    // push_stub. A wave can replace several traps and healthy siblings.
+    ^claimed: [Int:Bool]{}
+    loop reason in result.incomplete_reasons {
+        ^owner: -1
+        loop key in keys {
+            slot: shared3.comptime_key_row(slots, key) ?? return false
+            if result.functions[slot].kind != foundation.TFuncKind.TopLevel || result.functions[slot].stand_in { skip }
+            name: result.functions[slot].name
+            if !reason.starts_with("function `{name}`: lowered as a keep-going trap: ") { skip }
+            if owner >= 0 || claimed.has_key(slot) { return false }
+            owner = slot
+        }
+        if owner < 0 { return false }
+        loop (index, body) in result.functions {
+            if index != owner && body.kind == foundation.TFuncKind.TopLevel && body.name == result.functions[owner].name { return false }
+        }
+        claimed[owner] = true
+    }
+    true
+}
+
 priv landed_keyed: fn(result: shared3.GraphModuleResult, keys: [String], reasons_planned: Bool{false}, host_held: Bool{false}) -> Bool {
     if !reasons_planned && (!result.complete || result.incomplete_reasons.len() > 0) { return false }
     if result.faults.len() > 0 || result.eval_answers.len() > 0 {
         return false
+    }
+    if result.injected_function_keys.len() == 0 && result.tests.len() == 0 && result.diagnostics.len() == 0 && result.comptime_requests.len() == 0 && result.copy_events.len() == 0 {
+        return true
     }
     ^dirty_keys: [String:Bool]{}
     loop key in keys { dirty_keys[key.copy()] = true }
@@ -2437,12 +2475,7 @@ priv landed_keyed: fn(result: shared3.GraphModuleResult, keys: [String], reasons
     // A host request can use the ordinary splice only when its source
     // unambiguously identifies a function. DSL and foreign evaluations
     // can point into another source even when their offsets happen to fit.
-    if host_held && result.comptime_requests.len() > 0 {
-        if !span_map.disjoint || has_foreign_eval { return false }
-        loop request in result.comptime_requests {
-            if request.dsl != None || shared3.sema_request_owner_slot(span_map, request) < 0 { return false }
-        }
-    }
+    if host_held && result.comptime_requests.len() > 0 && has_foreign_eval { return false }
     if !span_map.disjoint {
         // Unrelated generated codec/derive methods often share a struct span
         // (`span_map.disjoint == false`) while the dirty owners themselves are
@@ -2458,6 +2491,7 @@ priv landed_keyed: fn(result: shared3.GraphModuleResult, keys: [String], reasons
         }
         if owned.len() != dirty_keys.len() { return false }
         entries: dirty_owner_span_entries(result, owned) ?? return false
+        if host_held && result.comptime_requests.len() > 0 && entries.len() != result.functions.len() { return false }
         if result.diagnostics.len() > 0 {
             ^diag_bounds: [DirtySlotBounds]{}
             diag_bounds.try_reserve(result.diagnostics.len()) !! ()
@@ -2473,9 +2507,12 @@ priv landed_keyed: fn(result: shared3.GraphModuleResult, keys: [String], reasons
             ^req_bounds: [DirtySlotBounds]{}
             req_bounds.try_reserve(result.comptime_requests.len()) !! ()
             loop r in result.comptime_requests {
-                if has_foreign_eval && r.dsl != None { return false }
+                if (host_held || has_foreign_eval) && r.dsl != None { return false }
                 b: dirty_span_bounds(entries, if r.dsl == .Val(d) && d.source_file != "" { Val(d.source_file.copy()) } else { None }, Val(r.span))
                 if !b.valid || (has_foreign_eval && b.outside) { return false }
+                // Overlaps elsewhere do not invalidate a unique host
+                // request. Require one actual slot across all source files.
+                if host_held && (b.outside || b.min_slot != b.max_slot) { return false }
                 req_bounds.push(b)
             }
             if !dirty_bounds_allow_no_prior(req_bounds, owned, false) { return false }
@@ -2515,10 +2552,10 @@ priv landed_keyed: fn(result: shared3.GraphModuleResult, keys: [String], reasons
     }
     prev = -1
     loop r in result.comptime_requests {
-        if has_foreign_eval && r.dsl != None { return false }
+        if (host_held || has_foreign_eval) && r.dsl != None { return false }
         slot: shared3.sema_request_owner_slot(span_map, r)
         if slot < 0 {
-            if has_foreign_eval { return false }
+            if host_held || has_foreign_eval { return false }
             rfile: if r.dsl == .Val(d) && d.source_file != "" { d.source_file.copy() } else { result.source_file.copy() }
             loop di in 0..<dirty_spans.len() {
                 if dirty_files[di] == rfile && splice_spans_overlap(dirty_spans[di], r.span) {
@@ -3293,6 +3330,27 @@ priv try_merge_keyed_owner_rows: fn(
     true
 }
 
+// Replay emits only the selected owners' copies. Recover their keys
+// from unique source slots before comparing with the module-wide stream.
+// An unresolved or out-of-order event cannot prove an unchanged group.
+priv replay_copies_match: fn(result: shared3.GraphModuleResult, owned: [Int:Bool], held: [shared3.Event], prior: [shared3.Event]) -> Bool {
+    if dirty_slice_eq<shared3.Event>(held, prior, dirty_copy_event_eq) { return true }
+    if held.len() <= prior.len() { return false }
+    spans: shared3.sema_span_owner_map(result)
+    if !spans.disjoint { return false }
+    ^cursor: 0
+    ^previous: -1
+    loop event in held {
+        slot: shared3.sema_span_owner_slot(spans, event.span)
+        if slot < 0 || slot < previous { return false }
+        previous = slot
+        if !owned.has_key(slot) { skip }
+        if cursor >= prior.len() || !dirty_copy_event_eq(event, prior[cursor]) { return false }
+        cursor += 1
+    }
+    cursor == prior.len()
+}
+
 priv try_merge_with_dirty_span_unkeyed: fn(
     result: ^shared3.GraphModuleResult,
     keys: [String],
@@ -3431,10 +3489,6 @@ priv try_merge_with_dirty_span_unkeyed: fn(
     // so `sema_merge_body_owners` and `try_merge_keyed_owner_rows` merge all
     // keyed owner facts without failing on unrelated overlapping spans.
     unkeyed_changed: !diag_same || !req_same || !copy_same
-    replay_lists_match: has_prior &&
-        (!diag_same || dirty_slice_eq<foundation.Diagnostic>(result.diagnostics, prior_rows[prior].diagnostics, dirty_diag_eq)) &&
-        (!req_same || dirty_slice_eq<shared3.ComptimeRequest>(result.comptime_requests, prior_rows[prior].comptime_requests, comptime_request_equal)) &&
-        (!copy_same || dirty_slice_eq<shared3.Event>(result.copy_events, prior_rows[prior].copy_events, dirty_copy_event_eq))
     ^saved_res_diags: [foundation.Diagnostic]{}
     ^saved_res_reqs: [shared3.ComptimeRequest]{}
     ^saved_res_copies: [shared3.Event]{}
@@ -3457,12 +3511,22 @@ priv try_merge_with_dirty_span_unkeyed: fn(
             saved_prior_copies = replace(^prior_rows[prior].copy_events, [shared3.Event]{})
         }
     }
-    ^merged: (unkeyed_changed && shared3.sema_merge_body_owners(^result, keys, prior_rows, prior, ^fresh, allow_failure_change: true)) || try_merge_keyed_owner_rows(^result, slots, owned, prior_rows, prior, ^fresh, ^rejection)
+    ^merged: (unkeyed_changed && shared3.sema_merge_body_owners_indexed(^result, keys, slots, prior_rows, prior, ^fresh, allow_failure_change: true)) || try_merge_keyed_owner_rows(^result, slots, owned, prior_rows, prior, ^fresh, ^rejection)
     // A local splice can change the held tree without changing the replay's
     // unkeyed rows. Retain the validated splice plans above for changed lists.
     // For unchanged lists require an exact held/replay match before replacing
     // all keyed groups directly from fresh, even replay-equal groups.
-    if !merged && has_prior && rejection == "prior_body" && replay_lists_match {
+    if !merged && has_prior && rejection == "prior_body" {
+        // A successful keyed merge never needs a second list comparison.
+        replay_lists_match: if unkeyed_changed {
+            (!diag_same || dirty_slice_eq<foundation.Diagnostic>(saved_res_diags, saved_prior_diags, dirty_diag_eq)) &&
+            (!req_same || dirty_slice_eq<shared3.ComptimeRequest>(saved_res_reqs, saved_prior_reqs, comptime_request_equal)) &&
+            (!copy_same || replay_copies_match(result, owned, saved_res_copies, saved_prior_copies))
+        } else {
+            dirty_slice_eq<foundation.Diagnostic>(result.diagnostics, prior_rows[prior].diagnostics, dirty_diag_eq) &&
+            dirty_slice_eq<shared3.ComptimeRequest>(result.comptime_requests, prior_rows[prior].comptime_requests, comptime_request_equal) &&
+            replay_copies_match(result, owned, result.copy_events, prior_rows[prior].copy_events)
+        }
         ^same_sources: true
         ^seen: [Int:Bool]{}
         loop body in prior_rows[prior].functions {
@@ -3473,7 +3537,7 @@ priv try_merge_with_dirty_span_unkeyed: fn(
             }
             seen[slot] = true
         }
-        if same_sources && seen.len() == owned.len() {
+        if replay_lists_match && same_sources && seen.len() == owned.len() {
             merged = try_merge_keyed_owner_rows(^result, slots, owned, prior_rows, -1, ^fresh, ^rejection)
         }
     }
@@ -3509,7 +3573,7 @@ priv merge_body_owners_with_fallback: fn(
     fresh: ^shared3.ModuleBodyRows,
     rejection: ^String,
 ) -> Bool {
-    if shared3.sema_merge_body_owners(^result, keys, prior_rows, prior, ^fresh, allow_failure_change: true) {
+    if shared3.sema_merge_body_owners_indexed(^result, keys, slots, prior_rows, prior, ^fresh, allow_failure_change: true) {
         return true
     }
     if try_merge_with_dirty_span_unkeyed(^result, keys, slots, ^prior_rows, prior, ^fresh, ^rejection) { return true }
@@ -3555,6 +3619,7 @@ priv local_splice_merge_owners: fn(
     module_identity: String,
     result: ^shared3.GraphModuleResult,
     keys: [String],
+    slots: ^shared3.ComptimeKeyRows,
     prior_rows: ^[shared3.ModuleBodyRows],
     prior: Int,
     fresh: ^shared3.ModuleBodyRows,
@@ -3574,17 +3639,23 @@ priv local_splice_merge_owners: fn(
     ^next_incomplete_reasons: [String]{}
     ^splice_incomplete: false
     if !result.complete || result.incomplete_reasons.len() > 0 || (prior >= 0 && (!prior_rows[prior].complete || prior_rows[prior].incomplete_reasons.len() > 0)) {
-        if prior < 0 || fresh.incomplete_reasons.len() > 0 { return false }
-        prior_was_incomplete = !prior_rows[prior].complete
-        if prior_rows[prior].incomplete_reasons.len() == 0 {
-            next_incomplete_reasons = result.incomplete_reasons.copy()
+        if fresh.incomplete_reasons.len() > 0 { return false }
+        if prior < 0 {
+            // Commit removal only after all replacements succeed. The held
+            // row remains intact on a failed merge or full module fallback.
+            if !landed_owned_traps(result, keys, slots) { return false }
+            prior_was_incomplete = true
         } else {
-            spliced_reasons: splice_unkeyed_unique_subseq<String>(result.incomplete_reasons, prior_rows[prior].incomplete_reasons, fresh.incomplete_reasons, dirty_str_eq) ?? return false
-            next_incomplete_reasons = ^^spliced_reasons
+            prior_was_incomplete = !prior_rows[prior].complete
+            if prior_rows[prior].incomplete_reasons.len() == 0 {
+                next_incomplete_reasons = result.incomplete_reasons.copy()
+            } else {
+                spliced_reasons: splice_unkeyed_unique_subseq<String>(result.incomplete_reasons, prior_rows[prior].incomplete_reasons, fresh.incomplete_reasons, dirty_str_eq) ?? return false
+                next_incomplete_reasons = ^^spliced_reasons
+            }
         }
         splice_incomplete = true
     }
-    slots: shared3.slots2(result.functions)
     ^local_changed: [String]{}
     loop body in fresh.functions {
         slot: shared3.comptime_key_row(slots, body.key) ?? skip
@@ -3598,13 +3669,13 @@ priv local_splice_merge_owners: fn(
     if !has_fresh_injected && !has_prior_injected && !has_result_prelude_injected {
         ^saved_prior_complete: true
         ^saved_prior_reasons: [String]{}
-        if splice_incomplete {
+        if splice_incomplete && prior >= 0 {
             saved_prior_complete = prior_rows[prior].complete
             saved_prior_reasons = replace(^prior_rows[prior].incomplete_reasons, [String]{})
             prior_rows[prior].complete = true
         }
         ok: merge_body_owners_with_fallback(^result, keys, slots, ^prior_rows, prior, ^fresh, ^rejection)
-        if splice_incomplete {
+        if splice_incomplete && prior >= 0 {
             prior_rows[prior].complete = saved_prior_complete
             prior_rows[prior].incomplete_reasons = ^^saved_prior_reasons
         }
@@ -3708,13 +3779,13 @@ priv local_splice_merge_owners: fn(
     }
     ^saved_prior_complete: true
     ^saved_prior_reasons: [String]{}
-    if splice_incomplete {
+    if splice_incomplete && prior >= 0 {
         saved_prior_complete = prior_rows[prior].complete
         saved_prior_reasons = replace(^prior_rows[prior].incomplete_reasons, [String]{})
         prior_rows[prior].complete = true
     }
     merged: merge_body_owners_with_fallback(^result, keys, slots, ^prior_rows, prior, ^fresh, ^rejection)
-    if splice_incomplete {
+    if splice_incomplete && prior >= 0 {
         prior_rows[prior].complete = saved_prior_complete
         prior_rows[prior].incomplete_reasons = ^^saved_prior_reasons
     }
@@ -3844,10 +3915,14 @@ priv local_splice_merge_owners: fn(
             if new_key_set.has_key(fact.function_key) { result.recorded_calls.push(^^fact) }
         }
     }
+    // Injected conversions are the only structural edits after a checked merge.
+    if orphaned_keys.len() > 0 || new_indices.len() > 0 { slots = shared3.slots2(result.functions) }
     true
 }
 
 priv DirtyMergeJob: struct {
+    exact_row: Int,
+    slots: [shared3.ComptimeKeyRows],
     module_index: Int,
     module_identity: String,
     result: shared3.GraphModuleResult,
@@ -3863,7 +3938,7 @@ priv dirty_merge_chunk: fn(interner: foundation.Interner, jobs: ^^[DirtyMergeJob
     ^owned: ^^jobs
     loop i in 0..<owned.len() {
         prior_idx: if owned[i].prior_rows.len() > 0 { 0 } else { -1 }
-        owned[i].merged = local_splice_merge_owners(interner, owned[i].module_identity, ^owned[i].result, owned[i].keys, ^owned[i].prior_rows, prior_idx, ^owned[i].fresh, ^owned[i].changed_sigs, ^owned[i].rejection)
+        owned[i].merged = local_splice_merge_owners(interner, owned[i].module_identity, ^owned[i].result, owned[i].keys, ^owned[i].slots[0], ^owned[i].prior_rows, prior_idx, ^owned[i].fresh, ^owned[i].changed_sigs, ^owned[i].rejection)
     }
     owned
 }
@@ -3881,16 +3956,26 @@ priv dirty_merge_parts: fn(interner: foundation.Interner, buckets: ^[[DirtyMerge
     }
 }
 
-priv splice_weights: fn(held: [shared3.ModuleBodyRows], wave: names_mod.NameTable) -> [Int] {
-    ^weights: [Int]{}
-    loop row in held {
-        ^nodes: 0
-        loop body in row.functions {
-            if names_mod.name_find(wave, body.key) != None { nodes += body.tree.nodes.len() }
+// A stand-in has no tree and a trap retains only its stub. Use the
+// original source extent as a floor when scheduling those owners.
+priv splice_owner_nodes: fn(row: shared3.ModuleBodyRows, wave: names_mod.NameTable) -> Int {
+    ^nodes: 0
+    loop body in row.functions {
+        if names_mod.name_find(wave, body.key) == None { skip }
+        checked: body.tree.nodes.len()
+        if !row.complete || (body.stand_in && checked == 0) {
+            bytes: body.source_span.end - body.source_span.start
+            estimate: if bytes > 16 { bytes /% 16 } else { 1 }
+            nodes += if estimate > checked { estimate } else { checked }
+        } else {
+            nodes += checked
         }
-        weights.push(nodes)
     }
-    weights
+    nodes
+}
+
+priv splice_weights: fn(held: [shared3.ModuleBodyRows], wave: names_mod.NameTable) -> [Int] {
+    [loop row in held { splice_owner_nodes(row, wave) }]
 }
 
 priv LandedTemplate: struct {
@@ -3978,8 +4063,7 @@ landed_import_templates: fn(graph: ^shared3.RegistrationGraph, threads: threads_
 // guaranteed to fail merge. With single-pass parallel `before`+`after` checks
 // and zero declaration rechecks, staying on the owner path beats falling back
 // to `sema.bodies.dirty` (which rechecks declarations and evicts `core_kept`).
-priv owner_merge_viable: fn(result: shared3.GraphModuleResult, keys: [String]) -> Bool {
-    slots: shared3.slots2(result.functions)
+priv owner_merge_viable: fn(result: shared3.GraphModuleResult, keys: [String], slots: shared3.ComptimeKeyRows) -> Bool {
     loop key in keys {
         slot: shared3.comptime_key_row(slots, key) ?? -1
         if slot < 0 || result.functions[slot].stand_in { return false }
@@ -3991,10 +4075,9 @@ priv owner_merge_viable: fn(result: shared3.GraphModuleResult, keys: [String]) -
 // Incrementally scans only the dirty owner functions (and their call facts) of
 // a merged module for newly demanded deferred Core bodies, avoiding resetting
 // `read_functions[m] = 0` / `read_facts[m] = 0` for the entire module.
-priv local_splice_scan_owner_core_demand: fn(graph: shared3.RegistrationGraph, checked: shared3.GraphModuleResult, owner_keys: [String], names: ^core_demand.Names) -> Bool {
+priv local_splice_scan_owner_core_demand: fn(graph: shared3.RegistrationGraph, checked: shared3.GraphModuleResult, owner_keys: [String], slots: shared3.ComptimeKeyRows, names: ^core_demand.Names) -> Bool {
     if !shared3.any2(graph.core_demand) || owner_keys.len() == 0 { return false }
     before_count: names.keys.len() + names.values.len() + names.full.len()
-    slots: shared3.slots2(checked.functions)
     ^owner_set: [String:Bool]{}
     ^local_names: shared3.names_new()
     loop key in owner_keys {
@@ -4025,6 +4108,7 @@ priv local_splice_scan_owner_core_demand: fn(graph: shared3.RegistrationGraph, c
 }
 
 priv RecheckClassifyRow: struct {
+    slots: [shared3.ComptimeKeyRows]{[shared3.ComptimeKeyRows]{}},
     module_index: Int,
     pending_pos: Int,
     skip_replaced: Bool{false},
@@ -4043,7 +4127,6 @@ priv recheck_classify_range: fn(
     host_sites: shared3.ComptimeKeySet,
     post_demand: Bool,
     has_stood_in: Bool,
-    tracing: Bool,
     first: Int,
     last: Int,
 ) -> [RecheckClassifyRow] {
@@ -4071,7 +4154,9 @@ priv recheck_classify_range: fn(
                 skip
             }
         }
-        if tracing || modules[m].faults.len() > 0 || modules[m].eval_answers.len() > 0 {
+        // Function tracing serializes the selected Core wave in pass_modules.
+        // Keep the same owner census and merge proofs as an untraced run.
+        if modules[m].faults.len() > 0 || modules[m].eval_answers.len() > 0 {
             out.push(RecheckClassifyRow{module_index: m, pending_pos: i, fb_code: 0})
             skip
         }
@@ -4083,7 +4168,8 @@ priv recheck_classify_range: fn(
             out.push(RecheckClassifyRow{module_index: m, pending_pos: i, fb_code: 2})
             skip
         }
-        if !owner_merge_viable(modules[m], owners[i]) {
+        slots: shared3.slots2(modules[m].functions)
+        if !owner_merge_viable(modules[m], owners[i], slots) {
             out.push(RecheckClassifyRow{module_index: m, pending_pos: i, fb_code: 3})
             skip
         }
@@ -4103,10 +4189,14 @@ priv recheck_classify_range: fn(
                 if shared3.comptime_key_set_has(host_sites, source.module_identity, source.key) { break true }
             } ?? false
         }
-        needs_replay: is_incomplete || !landed_keyed(modules[m], owners[i], host_held: is_host_held)
+        // A trap proves only the census row. Apply the same independent
+        // ownership checks for diagnostics, requests, copies and host sites.
+        known_trap: is_incomplete && landed_owned_traps(modules[m], owners[i], slots)
+        needs_replay: !landed_keyed(modules[m], owners[i], reasons_planned: known_trap, host_held: is_host_held)
         out.push(RecheckClassifyRow{
             module_index: m,
             pending_pos: i,
+            slots: [shared3.ComptimeKeyRows]{^^slots},
             fb_code: -1,
             is_host_held: is_host_held,
             needs_replay: needs_replay,
@@ -4124,19 +4214,18 @@ priv recheck_classify_parts: fn(
     host_sites: shared3.ComptimeKeySet,
     post_demand: Bool,
     has_stood_in: Bool,
-    tracing: Bool,
     first: Int,
     ways: Int,
     parts: ^[[RecheckClassifyRow]],
 ) {
     end: first + (pending.len() - first + ways - 1) /% ways
     if ways <= 1 || end >= pending.len() {
-        parts.push(recheck_classify_range(graph, modules, pending, owners, replaced, host_sites, post_demand, has_stood_in, tracing, first, pending.len()))
+        parts.push(recheck_classify_range(graph, modules, pending, owners, replaced, host_sites, post_demand, has_stood_in, first, pending.len()))
         return
     }
     recheck_classify_group: #Task(.Group) {
-        head: #Task recheck_classify_range(graph, modules, pending, owners, replaced, host_sites, post_demand, has_stood_in, tracing, first, end)
-        recheck_classify_parts(graph, modules, pending, owners, replaced, host_sites, post_demand, has_stood_in, tracing, end, ways - 1, ^parts)
+        head: #Task recheck_classify_range(graph, modules, pending, owners, replaced, host_sites, post_demand, has_stood_in, first, end)
+        recheck_classify_parts(graph, modules, pending, owners, replaced, host_sites, post_demand, has_stood_in, end, ways - 1, ^parts)
         parts.push(threads_mod.compiler_threads_joined(^^head))
     }
 }
@@ -4148,7 +4237,6 @@ priv recheck_select_round: fn(
     replaced: [Int:Bool],
     host_sites: shared3.ComptimeKeySet,
     post_demand: Bool,
-    tracing: Bool,
     threads: threads_mod.CompilerThreads,
     core_cache: ^shared3.CoreBodiesCache,
     bodies: ^shared3.Bodies,
@@ -4156,6 +4244,7 @@ priv recheck_select_round: fn(
     exact: ^[Int],
     replay: ^[Int],
     positions: ^[Int],
+    exact_slots: ^[[shared3.ComptimeKeyRows]],
     wave: ^names_mod.NameTable,
     fb_counts: ^[Int],
     trace_sink: trace.CompilerTraceSink?,
@@ -4165,7 +4254,7 @@ priv recheck_select_round: fn(
         threads_mod.compiler_threads_admit(threads, pending.len(), pending.len(), 1, 0, 0)
     } else { 1 }
     ^parts: [[RecheckClassifyRow]]{}
-    recheck_classify_parts(graph, bodies.modules, pending, owners, replaced, host_sites, post_demand, has_stood_in, tracing, 0, ways, ^parts)
+    recheck_classify_parts(graph, bodies.modules, pending, owners, replaced, host_sites, post_demand, has_stood_in, 0, ways, ^parts)
     loop {
         part: parts.pop() ?? break
         loop row in ^^part {
@@ -4196,6 +4285,7 @@ priv recheck_select_round: fn(
                     sink.progress("counters.sema.splice.replay_rows.{reason}.{graph.modules[m].module_name}", 1, -1)
                 }
             }
+            exact_slots.push(^^row.slots)
             exact.push(m)
             positions.push(row.pending_pos)
             loop key in owners[row.pending_pos] { ^_: names_mod.name_intern(^wave, key) }
@@ -4208,6 +4298,7 @@ priv scan_owner_core_demand_range: fn(
     modules: [shared3.GraphModuleResult],
     scan_rows: [Int],
     exact: [Int],
+    exact_slots: [[shared3.ComptimeKeyRows]],
     positions: [Int],
     owners: [[String]],
     first: Int,
@@ -4217,7 +4308,7 @@ priv scan_owner_core_demand_range: fn(
     loop pos in first..<last {
         row: scan_rows[pos]
         m: exact[row]
-        ^_: local_splice_scan_owner_core_demand(graph, modules[m], owners[positions[row]], ^collected)
+        ^_: local_splice_scan_owner_core_demand(graph, modules[m], owners[positions[row]], exact_slots[row][0], ^collected)
     }
     collected
 }
@@ -4227,6 +4318,7 @@ priv scan_owner_core_demand_parts: fn(
     modules: [shared3.GraphModuleResult],
     scan_rows: [Int],
     exact: [Int],
+    exact_slots: [[shared3.ComptimeKeyRows]],
     positions: [Int],
     owners: [[String]],
     first: Int,
@@ -4235,12 +4327,12 @@ priv scan_owner_core_demand_parts: fn(
 ) {
     end: first + (scan_rows.len() - first + ways - 1) /% ways
     if ways <= 1 || end >= scan_rows.len() {
-        parts.push(scan_owner_core_demand_range(graph, modules, scan_rows, exact, positions, owners, first, scan_rows.len()))
+        parts.push(scan_owner_core_demand_range(graph, modules, scan_rows, exact, exact_slots, positions, owners, first, scan_rows.len()))
         return
     }
     scan_demand_group: #Task(.Group) {
-        head: #Task scan_owner_core_demand_range(graph, modules, scan_rows, exact, positions, owners, first, end)
-        scan_owner_core_demand_parts(graph, modules, scan_rows, exact, positions, owners, end, ways - 1, ^parts)
+        head: #Task scan_owner_core_demand_range(graph, modules, scan_rows, exact, exact_slots, positions, owners, first, end)
+        scan_owner_core_demand_parts(graph, modules, scan_rows, exact, exact_slots, positions, owners, end, ways - 1, ^parts)
         parts.push(threads_mod.compiler_threads_joined(^^head))
     }
 }
@@ -4250,6 +4342,7 @@ priv recheck_finish_post_demand: fn(
     post_demand: Bool,
     selected: [Int],
     exact: [Int],
+    exact_slots: [[shared3.ComptimeKeyRows]],
     positions: [Int],
     owners: [[String]],
     merged: [Int:Bool],
@@ -4284,13 +4377,13 @@ priv recheck_finish_post_demand: fn(
             if scan_ways <= 1 {
                 loop row in scan_rows {
                     m: exact[row]
-                    if local_splice_scan_owner_core_demand(graph, bodies.modules[m], owners[positions[row]], ^bodies.core_tally.names) {
+                    if local_splice_scan_owner_core_demand(graph, bodies.modules[m], owners[positions[row]], exact_slots[row][0], ^bodies.core_tally.names) {
                         rescan = true
                     }
                 }
             } else {
                 ^scan_parts: [core_demand.Names]{}
-                scan_owner_core_demand_parts(graph, bodies.modules, scan_rows, exact, positions, owners, 0, scan_ways, ^scan_parts)
+                scan_owner_core_demand_parts(graph, bodies.modules, scan_rows, exact, exact_slots, positions, owners, 0, scan_ways, ^scan_parts)
                 loop {
                     part: scan_parts.pop() ?? break
                     if part.keys.len() > 0 || part.values.len() > 0 || part.full.len() > 0 {
@@ -4372,13 +4465,14 @@ recheck_landed_owners: fn(
         ^exact: [Int]{}
         ^replay: [Int]{}
         ^positions: [Int]{}
+        ^exact_slots: [[shared3.ComptimeKeyRows]]{}
         ^wave: names_mod.name_table_sized(16)
         ^fb_counts: [Int]{0, 0, 0, 0, 0}
         if trace_sink == .Val(sink) { sink.begin("sema.splice.select", "", -1, -1) }
         if open_pass.len() > 0 {
-            recheck_select_round(^open_pass[0].program.registration_graph, pending, owners, replaced, host_sites, post_demand, tracing, threads, ^core_cache, ^bodies, ^selected, ^exact, ^replay, ^positions, ^wave, ^fb_counts, trace_sink)
+            recheck_select_round(^open_pass[0].program.registration_graph, pending, owners, replaced, host_sites, post_demand, threads, ^core_cache, ^bodies, ^selected, ^exact, ^replay, ^positions, ^exact_slots, ^wave, ^fb_counts, trace_sink)
         } else {
-            recheck_select_round(^graph_slot[0], pending, owners, replaced, host_sites, post_demand, tracing, threads, ^core_cache, ^bodies, ^selected, ^exact, ^replay, ^positions, ^wave, ^fb_counts, trace_sink)
+            recheck_select_round(^graph_slot[0], pending, owners, replaced, host_sites, post_demand, threads, ^core_cache, ^bodies, ^selected, ^exact, ^replay, ^positions, ^exact_slots, ^wave, ^fb_counts, trace_sink)
         }
         if trace_sink == .Val(sink) { sink.end("sema.splice.select", selected.len()) }
         if trace_sink == .Val(sink) { sink.progress("counters.comptime.dirty_recheck_modules", selected.len(), -1) }
@@ -4402,14 +4496,14 @@ recheck_landed_owners: fn(
                 previous = replace(^sep_graph.core_demand.active, ^^batches)
                 held = shared3.module_body_rows_take(^bodies.modules, exact)
                 weights: splice_weights(held, sep_graph.core_wave_rows)
-                seeded_all: shared3.extract_seeded_views(sep_graph, held, exact)
+                seeded_all: if tracing { [shared3.SeededModuleViews]{} } else { shared3.extract_seeded_views(sep_graph, held, exact) }
                 demand: shared3.demand_swap(^sep_graph, shared3.demand_empty())
                 ^old_weights: [Int]{}
                 ^old_seeded: [shared3.SeededModuleViews]{}
                 loop (row, m) in exact {
                     if old_weights.len() < replay.len() && replay[old_weights.len()] == m {
                         old_weights.push(weights[row])
-                        old_seeded.push(seeded_all[row].copy())
+                        if !tracing { old_seeded.push(seeded_all[row].copy()) }
                     }
                 }
                 before_unchanged: bodies.carried.len() > 0 && bodies.carried[0].values_carried && bodies.carried[0].body_values.item_frontier <= earlier_count
@@ -4437,20 +4531,12 @@ recheck_landed_owners: fn(
                 previous = replace(^open_pass[0].program.registration_graph.core_demand.active, ^^batches)
                 held = shared3.module_body_rows_take(^bodies.modules, exact)
                 weights: splice_weights(held, open_pass[0].program.registration_graph.core_wave_rows)
-                seeded_all: shared3.extract_seeded_views(open_pass[0].program.registration_graph, held, exact)
+                seeded_all: if tracing { [shared3.SeededModuleViews]{} } else { shared3.extract_seeded_views(open_pass[0].program.registration_graph, held, exact) }
                 if trace_sink == .Val(sink) { sink.end("sema.splice.prepare", exact.len()) }
                 if replay.len() > 0 {
-                    ^old_weights: [Int]{}
-                    ^old_seeded: [shared3.SeededModuleViews]{}
-                    loop (row, m) in exact {
-                        if old_weights.len() < replay.len() && replay[old_weights.len()] == m {
-                            old_weights.push(weights[row])
-                            old_seeded.push(seeded_all[row].copy())
-                        }
-                    }
                     ^unused_before_demand: shared3.demand_empty()
                     ^unused_after_demand: shared3.demand_empty()
-                    local_splice_check_both_in_pass(^type_delta, ^open_pass[0], values, added_body, replay, old_weights, exact, weights, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.modules, ^before, false, ^unused_before_demand, ^unused_after_demand, before_seeded: old_seeded, after_seeded: seeded_all)!
+                    local_splice_check_both_in_pass(^type_delta, ^open_pass[0], values, added_body, replay, exact, weights, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.modules, ^before, false, ^unused_before_demand, ^unused_after_demand, seeded: seeded_all)!
                 } else {
                     splice_check_pass_in_pass(^type_delta, ^open_pass[0], values, exact, weights, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.modules, seeded_views: seeded_all)!
                 }
@@ -4470,7 +4556,7 @@ recheck_landed_owners: fn(
                     prior: if cursor < replay.len() && replay[cursor] == m { cursor } else { -1 }
                     if prior >= 0 { cursor += 1 }
                     ^rejection: ""
-                    if local_splice_merge_owners(open_pass[0].program.registration_graph.interner, mod_identity, ^bodies.modules[m], selected_keys, ^before, prior, ^after[row], ^merged_changed_sigs, ^rejection) {
+                    if local_splice_merge_owners(open_pass[0].program.registration_graph.interner, mod_identity, ^bodies.modules[m], selected_keys, ^exact_slots[row][0], ^before, prior, ^after[row], ^merged_changed_sigs, ^rejection) {
                         merged[m] = true
                     } else if trace_sink == .Val(sink) {
                         sink.progress("counters.comptime.dirty_merge_rejected.{rejection}.{bodies.modules[m].module_name}", 1, -1)
@@ -4516,6 +4602,8 @@ recheck_landed_owners: fn(
                     mod_identity: names_mod.module_text(open_pass[0].program.registration_graph.module_table, bodies.modules[m].module_identity)
                     mod_row: replace(^bodies.modules[m], shared3.graph_module_result_empty())
                     buckets[bucket_for[row]].push(DirtyMergeJob{
+                        exact_row: row,
+                        slots: replace(^exact_slots[row], [shared3.ComptimeKeyRows]{}),
                         module_index: m,
                         module_identity: ^^mod_identity,
                         result: ^^mod_row,
@@ -4537,6 +4625,7 @@ recheck_landed_owners: fn(
                     loop {
                         ^job: chunk.pop() ?? break
                         m: job.module_index
+                        exact_slots[job.exact_row] = ^^job.slots
                         if job.merged {
                             merged[m] = true
                             if job.changed_sigs.len() > 0 { merged_changed_sigs.extend(^^job.changed_sigs) }
@@ -4568,9 +4657,9 @@ recheck_landed_owners: fn(
         ^fallback: [Int]{}
         if trace_sink == .Val(sink) { sink.begin("sema.splice.post_demand", "", -1, -1) }
         if open_pass.len() > 0 {
-            recheck_finish_post_demand(open_pass[0].program.registration_graph, post_demand, selected, exact, positions, owners, merged, threads, ^bodies, ^rescan, ^fallback)
+            recheck_finish_post_demand(open_pass[0].program.registration_graph, post_demand, selected, exact, exact_slots, positions, owners, merged, threads, ^bodies, ^rescan, ^fallback)
         } else {
-            recheck_finish_post_demand(graph_slot[0], post_demand, selected, exact, positions, owners, merged, threads, ^bodies, ^rescan, ^fallback)
+            recheck_finish_post_demand(graph_slot[0], post_demand, selected, exact, exact_slots, positions, owners, merged, threads, ^bodies, ^rescan, ^fallback)
         }
         if trace_sink == .Val(sink) {
             sink.end("sema.splice.post_demand", fallback.len())
@@ -4707,6 +4796,9 @@ priv LocalSpliceModuleJob: struct {
     timing: shared3.BodyCheckTiming{shared3.BodyCheckTiming{}},
     apply_ns: Int{0},
     scope_ns: Int{0},
+    scope_wall_ns: Int{0},
+    prepare_wall_ns: Int{0},
+    wall_ns: Int{0},
     summary_count: Int{0},
     applied_count: Int{0},
     pending_obligations: Bool{true},
@@ -4861,25 +4953,58 @@ priv local_splice_fn_worker: fn(
     first: Int,
     width: Int,
 ) -> [LocalSpliceFnDone] {
+    ^init_td: [foundation.InternerDelta]{}
+    ^worker: shared3.scope_light_copy(program.registration_graph.interner, ^init_td, light)
+    local_splice_fn_run(env, program, memory_plan, ^worker, services, module_index, jobs, queue, first, width)
+}
+
+priv local_splice_fn_inline: fn(
+    env: shared3.ScopeEnvironment,
+    program: shared3.ProgramTables,
+    memory_plan: shared3.Plan,
+    scopes: ^shared3.ScopeTable,
+    services: shared3.HostServices,
+    module_index: Int,
+    jobs: [LocalSpliceFnJob],
+    queue: shared3.CoreQueue,
+) -> [LocalSpliceFnDone] {
+    ^loan: shared3.ScopeLoan{}
+    ^worker: shared3.scope_lend_light(program.registration_graph.interner, ^scopes, ^loan)
+    done: local_splice_fn_run(env, program, memory_plan, ^worker, services, module_index, jobs, queue, 0, 1)
+    shared3.scope_return_light(^scopes, ^worker, loan)
+    done
+}
+
+priv local_splice_fn_run: fn(
+    env: shared3.ScopeEnvironment,
+    program: shared3.ProgramTables,
+    memory_plan: shared3.Plan,
+    worker_scopes: ^shared3.ScopeTable,
+    services: shared3.HostServices,
+    module_index: Int,
+    jobs: [LocalSpliceFnJob],
+    queue: shared3.CoreQueue,
+    first: Int,
+    width: Int,
+) -> [LocalSpliceFnDone] {
     ^done: [LocalSpliceFnDone]{}
     done.try_reserve((jobs.len() + width - 1) /% width) !! ()
     #Context(thread_demand: Val(shared3.thread_demand_new())) {
-        ^init_td: [foundation.InternerDelta]{}
-        ^worker_scopes: shared3.scope_light_copy(program.registration_graph.interner, ^init_td, light)
         tables: program.registration_graph.modules[env.module_row].program.tables
         module_text: program.registration_graph.module_table.identities.texts[names_mod.module_index(program.registration_graph.modules[module_index].module_identity)]
         ^rank: first
+        ^prep_td: [foundation.InternerDelta]{}
         loop rank < jobs.len() {
             fn_job: jobs[rank]
             started: if fn_job.timed { splice_tasks.cpu_ns() } else { 0 }
             prior: done.len()
             worker_scopes.type_delta.clear()
             worker_scopes.scratch.node_hint = fn_job.node_hint
-            ^prep_td: [foundation.InternerDelta]{}
+            if prep_td.len() > 0 { shared3.body_delta_reset(^prep_td[0]) }
             if !fn_job.is_method {
                 item_index: fn_job.job.owner
                 if program.registration_graph.modules[module_index].program.items[item_index] == .Func(declaration) {
-                    memory_position: shared3.position3(memory_plan, program.registration_graph.modules[module_index].module_identity, "", shared3.program_name_text(program, declaration.name), declaration.span)
+                    memory_position: if memory_plan.all_plain { Val(0) } else { shared3.position3(memory_plan, program.registration_graph.modules[module_index].module_identity, "", shared3.program_name_text(program, declaration.name), declaration.span) }
                     registered: shared3.check_registered_function_id(fn_job.job, declaration, module_index, env, program)
                     ^diagnostics: [foundation.Diagnostic]{}
                     ^call_facts: [shared3.CallSiteFact]{}
@@ -4925,7 +5050,7 @@ priv local_splice_fn_worker: fn(
                 done[prior].cpu_ns = splice_tasks.cpu_ns() - started
             }
             if width == jobs.len() { break }
-            rank = width + shared3.core_claim(queue)
+            if width == 1 { rank += 1 } else { rank = width + shared3.core_claim(queue) }
         }
     }
     ^^done
@@ -4955,6 +5080,13 @@ priv local_splice_fn_parts: fn(
     }
 }
 
+priv splice_node_hint: fn(bytes: Int, prior: Int) -> Int {
+    if prior > 0 { return prior }
+    if bytes > 98304 { return 4096 }
+    if bytes > 24 { return bytes /% 24 }
+    4
+}
+
 // Parallelizes individual dirty top-level functions and methods inside a single
 // module when spare threads exist, borrowing `program`, `memory_plan`, `env`,
 // and `light` by address (zero copy) and returning packets in `PreparedBodies`
@@ -4981,6 +5113,18 @@ priv local_splice_prepare_module_bodies: fn(
     total: active.tops.len() + active.methods.len()
     single_top: allow_single && active.tops.len() == 1 && active.methods.len() == 0
     if total == 0 || (program.registration_graph.keep_going && !single_top) || (!allow_single && (fn_workers <= 1 || total < 2)) {
+        return shared3.check_prepared_none()
+    }
+    // The indexed demand checker already visits exactly this one item.
+    // Let it check directly on the module scope, including its normal
+    // registration, cache, diagnostics and demand handling. Preparing a
+    // packet here would project every root binding, seed a second type
+    // delta and immediately drain the packet back onto the same thread.
+    if single_top {
+        item_index: active.tops[0]
+        if program.registration_graph.modules[module_index].program.items[item_index] == .Func(func) {
+            scopes.scratch.node_hint = splice_node_hint(func.span.end - func.span.start, scopes.scratch.node_hint)
+        }
         return shared3.check_prepared_none()
     }
     ^top_jobs: [shared3.BodyJob]{}
@@ -5027,6 +5171,26 @@ priv splice_apply_label: fn(program: shared3.ProgramTables, m: Int) -> String {
     label.copy()
 }
 
+// Seed each lane with a heavy owner. Remaining jobs are in descending
+// cost order after popping. The guard covers ownership transfer only.
+priv splice_schedule_module: fn(lanes: ^[[LocalSpliceModuleJob]], tail: ^[LocalSpliceModuleJob], workers: Int, job: ^^LocalSpliceModuleJob) {
+    if lanes.len() < workers {
+        lanes.push([LocalSpliceModuleJob]{^^job})
+    } else if workers == 1 {
+        lanes[0].push(^^job)
+    } else {
+        tail.push(^^job)
+    }
+}
+
+priv splice_claim_module: fn(pending: Shared<[LocalSpliceModuleJob]>?) -> LocalSpliceModuleJob? {
+    if pending == .Val(queue) {
+        ^guard: queue.guard_edit()
+        return guard.value.pop()
+    }
+    None
+}
+
 // Checks one worker partition of non-held owner modules inside an isolated
 // thread-local demand context (`sema_thread_demand`), draining its codec and
 // derive demands back to the lead thread for deterministic replay.
@@ -5035,10 +5199,10 @@ priv local_splice_check_worker: fn(
     program: shared3.ProgramTables,
     memory_plan: shared3.Plan,
     services: shared3.HostServices,
-    before_seeds: [shared3.SeededModuleViews],
-    after_seeds: [shared3.SeededModuleViews],
+    seeds: [shared3.SeededModuleViews],
     trace_sink: trace.CompilerTraceSink?,
     jobs: ^^[LocalSpliceModuleJob],
+    pending: Shared<[LocalSpliceModuleJob]>?,
 ) -> LocalSpliceWorkerOut {
     ^out: LocalSpliceWorkerOut{jobs: ^^jobs, checked_functions: 0, summary_checks: 0, replay_checks: 0}
     #Context(thread_demand: Val(shared3.thread_demand_new())) {
@@ -5047,44 +5211,56 @@ priv local_splice_check_worker: fn(
         base_body_limit: env.comptime_body_publication.length
         worker_hooks: shared3.RegistrationHostHooks{unit_conversion: services.unit_conversion}
         ^worker_cache: shared3.CoreBodiesCache{}
-        loop i in 0..<out.jobs.len() {
+        ^i: 0
+        loop {
+            if i == out.jobs.len() {
+                job: splice_claim_module(pending) ?? break
+                out.jobs.push(^^job)
+            }
             ^type_delta: [foundation.InternerDelta]{}
             ^summary_checked: 0
+            wall_start: if out.jobs[i].timing.enabled { splice_time.instant().start_ns } else { 0 }
             env.comptime_body_publication.length = if out.jobs[i].body_limit >= 0 { out.jobs[i].body_limit } else { base_body_limit }
             m: out.jobs[i].module_index
             if trace_sink == .Val(sink) { sink.begin("sema.splice.scopes", program.registration_graph.modules[m].module_name, m, program.registration_graph.modules.len()) }
             scope_start: if out.jobs[i].timing.enabled { splice_tasks.cpu_ns() } else { 0 }
-            // Both seed tables remain frozen until all owner workers join.
-            ^scopes: if out.jobs[i].before_slot >= 0 && out.jobs[i].before_slot < before_seeds.len() {
-                local_splice_build_scopes(^type_delta, ^env, program, services, memory_plan, out.jobs[i].module_index, before_seeds[out.jobs[i].before_slot], ^summary_checked)
-            } else if out.jobs[i].seed_slot >= 0 && out.jobs[i].seed_slot < after_seeds.len() {
-                local_splice_build_scopes(^type_delta, ^env, program, services, memory_plan, out.jobs[i].module_index, after_seeds[out.jobs[i].seed_slot], ^summary_checked)
+            // Both publication lengths borrow the same frozen owner seeds.
+            ^scopes: if out.jobs[i].seed_slot >= 0 && out.jobs[i].seed_slot < seeds.len() {
+                local_splice_build_scopes(^type_delta, ^env, program, services, memory_plan, out.jobs[i].module_index, seeds[out.jobs[i].seed_slot], ^summary_checked)
             } else {
                 local_splice_build_scopes(^type_delta, ^env, program, services, memory_plan, out.jobs[i].module_index, shared3.SeededModuleViews{}, ^summary_checked)
             }
-            if out.jobs[i].timing.enabled { out.jobs[i].scope_ns = splice_tasks.cpu_ns() - scope_start }
+            if out.jobs[i].timing.enabled {
+                out.jobs[i].scope_ns = splice_tasks.cpu_ns() - scope_start
+                out.jobs[i].scope_wall_ns = splice_time.instant().start_ns - wall_start
+            }
             if trace_sink == .Val(sink) {
                 sink.end("sema.splice.scopes", scopes.bindings.len())
                 sink.begin("sema.splice.prepare_bodies", splice_apply_label(program, m), m, program.registration_graph.modules.len())
+            }
+            // A single owner can use its prior node count in both the
+            // prepared check and any subsequent serial fallback.
+            if out.jobs[i].kind == shared3.WaveKind.Core && m >= 0 && m < program.registration_graph.core_demand.active.len() && program.registration_graph.core_demand.active[m].tops.len() + program.registration_graph.core_demand.active[m].methods.len() == 1 {
+                nodes: out.jobs[i].prior_nodes
+                scopes.scratch.node_hint = if nodes > 4096 { 4096 } else { nodes }
             }
             ^timing: shared3.BodyCheckTiming{enabled: out.jobs[i].timing.enabled}
             prepared: if out.jobs[i].kind == shared3.WaveKind.Core {
                 local_splice_prepare_module_bodies(type_delta, env, program, memory_plan, services, ^scopes, m, out.jobs[i].fn_workers, ^timing, true)
             } else { shared3.check_prepared_none() }
+            if timing.enabled {
+                out.jobs[i].prepare_wall_ns = splice_time.instant().start_ns - wall_start - out.jobs[i].scope_wall_ns
+            }
             out.jobs[i].timing = ^^timing
             if trace_sink == .Val(sink) {
                 sink.end("sema.splice.prepare_bodies", prepared.bodies.len() + prepared.methods.len())
                 sink.begin("sema.splice.apply", splice_apply_label(program, m), m, program.registration_graph.modules.len())
             }
-            // Size scratch for a single unprepared fallback
-            // from the previous check just as queued bodies use a node hint.
-            if out.jobs[i].kind == shared3.WaveKind.Core && m >= 0 && m < program.registration_graph.core_demand.active.len() && program.registration_graph.core_demand.active[m].tops.len() + program.registration_graph.core_demand.active[m].methods.len() == 1 {
-                nodes: out.jobs[i].prior_nodes
-                scopes.scratch.node_hint = if nodes > 4096 { 4096 } else { nodes }
-            }
             apply_start: if out.jobs[i].timing.enabled { splice_tasks.cpu_ns() } else { 0 }
-            count: shared3.check_demand_module_lent(^type_delta, program.registration_graph.modules[env.module_row].program.tables, ^env, program, worker_hooks, ^worker_cache, memory_plan, out.jobs[i].module_index, out.jobs[i].kind, ^^scopes, ^^prepared, out.jobs[i].pending_obligations, None, ^out.jobs[i].result)
+            count: shared3.check_demand_module_lent(^type_delta, program.registration_graph.modules[env.module_row].program.tables, ^env, program, worker_hooks, ^worker_cache, memory_plan, out.jobs[i].module_index, out.jobs[i].kind, ^^scopes, ^^prepared, out.jobs[i].pending_obligations, None, ^out.jobs[i].result, splice_sink: trace_sink)
+            if trace_sink == .Val(sink) { sink.begin("sema.splice.drain", "", m, program.registration_graph.modules.len()) }
             ^demand: shared3.demand_drain(program.registration_graph)
+            if trace_sink == .Val(sink) { sink.end("sema.splice.drain", demand.codecs.len() + demand.derived.len()) }
             if out.jobs[i].timing.enabled { out.jobs[i].apply_ns = splice_tasks.cpu_ns() - apply_start }
             if trace_sink == .Val(sink) { sink.end("sema.splice.apply", count) }
             out.jobs[i].summary_count = summary_checked
@@ -5097,35 +5273,55 @@ priv local_splice_check_worker: fn(
             }
             out.jobs[i].codec_demand = foundation.compiler_take_rows<shared3.CodecWant>(^demand.codecs)
             out.jobs[i].derive_demand = foundation.compiler_take_rows<String>(^demand.derived)
+            if out.jobs[i].timing.enabled { out.jobs[i].wall_ns = splice_time.instant().start_ns - wall_start }
+            i += 1
         }
     }
     ^^out
 }
 
-priv splice_worker_counts: fn(program: shared3.ProgramTables, parts: [LocalSpliceWorkerOut], pass_phase: String, trace_sink: trace.CompilerTraceSink?) {
+priv splice_worker_counts: fn(program: shared3.ProgramTables, parts: [LocalSpliceWorkerOut], pass_phase: String, trace_sink: trace.CompilerTraceSink?, started_ns: Int) {
     if trace_sink == .Val(sink) {
+        group_ns: splice_time.instant().start_ns - started_ns
         sink.end("sema.splice.workers", parts.len())
         ^summaries: 0
         ^replays: 0
         ^fresh: 0
+        // Only the inline lane emits child spans. Include concurrent jobs
+        // when estimating how much of the group wall time was spent checking.
+        ^longest_lane_ns: 0
         loop i in 0..<parts.len() {
+            ^lane_ns: 0
             loop job in parts[i].jobs {
+                lane_ns += job.wall_ns
                 shared3.report_body_timing(program, job.module_index, job.timing, "splice", trace_sink)
                 phase: if job.before_slot >= 0 { "replay" } else { "fresh" }
-                sink.progress("counters.sema.splice.{phase}.{splice_apply_label(program, job.module_index)}", 1, -1)
+                owner: splice_apply_label(program, job.module_index)
+                sink.progress("counters.sema.splice.{phase}.{owner}", 1, -1)
+                sink.progress("counters.sema.splice.wall_ns.{phase}.{owner}", job.wall_ns, -1)
+                if job.wall_ns >= 1000000 {
+                    sink.progress("counters.sema.splice.scope_wall_ns.{phase}.{owner}", job.scope_wall_ns, -1)
+                    sink.progress("counters.sema.splice.prepare_wall_ns.{phase}.{owner}", job.prepare_wall_ns, -1)
+                    sink.progress("counters.sema.splice.apply_wall_ns.{phase}.{owner}", job.wall_ns - job.scope_wall_ns - job.prepare_wall_ns, -1)
+                }
                 label: program.registration_graph.modules[job.module_index].module_name
                 if job.before_slot >= 0 { sink.progress("counters.{pass_phase}.replayed.{label}", 1, -1) }
                 sink.progress("counters.sema.splice.applied.{label}", job.applied_count, -1)
                 if job.scope_ns >= 1000000 { sink.progress("counters.sema.splice.scope_ns.{label}", job.scope_ns, -1) }
                 if job.summary_count > 0 { sink.progress("counters.sema.splice.summaries.{label}", job.summary_count, -1) }
                 if job.apply_ns >= 1000000 {
-                    sink.progress("counters.sema.splice.apply_ns.{splice_apply_label(program, job.module_index)}", job.apply_ns, -1)
+                    sink.progress("counters.sema.splice.apply_ns.{owner}", job.apply_ns, -1)
                 }
             }
+            if lane_ns > longest_lane_ns { longest_lane_ns = lane_ns }
             summaries += parts[i].summary_checks
             replays += parts[i].replay_checks
             fresh += parts[i].checked_functions
         }
+        sink.progress("counters.sema.splice.longest_lane_ns", longest_lane_ns, -1)
+        // Upper bound on setup, idle time and joining outside the busiest
+        // lane. Subtract within this group before the sink takes maxima.
+        sink.progress("counters.sema.splice.outside_longest_lane_ns", group_ns - longest_lane_ns, -1)
         sink.progress("counters.sema.splice.summary_checks", summaries, -1)
         sink.progress("counters.sema.splice.replay_checks", replays, -1)
         sink.progress("counters.sema.splice.fresh_checks", fresh, -1)
@@ -5137,21 +5333,21 @@ priv local_splice_check_parts: fn(
     program: shared3.ProgramTables,
     memory_plan: shared3.Plan,
     services: shared3.HostServices,
-    before_seeds: [shared3.SeededModuleViews],
-    after_seeds: [shared3.SeededModuleViews],
+    seeds: [shared3.SeededModuleViews],
     trace_sink: trace.CompilerTraceSink?,
     parts: ^[[LocalSpliceModuleJob]],
     done: ^[LocalSpliceWorkerOut],
+    pending: Shared<[LocalSpliceModuleJob]>?{None},
 ) {
     if parts.len() == 0 { return }
     part: parts.pop() ?? return
     if parts.len() == 0 {
-        done.push(local_splice_check_worker(base_env, program, memory_plan, services, before_seeds, after_seeds, trace_sink, ^^part))
+        done.push(local_splice_check_worker(base_env, program, memory_plan, services, seeds, trace_sink, ^^part, pending))
         return
     }
     sema_local_splice_check_threads: #Task(.Group) {
-        head: #Task local_splice_check_worker(base_env, program, memory_plan, services, before_seeds, after_seeds, None, ^^part)
-        local_splice_check_parts(base_env, program, memory_plan, services, before_seeds, after_seeds, trace_sink, ^parts, ^done)
+        head: #Task local_splice_check_worker(base_env, program, memory_plan, services, seeds, None, ^^part, pending)
+        local_splice_check_parts(base_env, program, memory_plan, services, seeds, trace_sink, ^parts, ^done, pending)
         done.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -5167,7 +5363,6 @@ priv local_splice_check_both_in_pass: fn(
     values: [shared3.ComptimeItemValue],
     added_body: Int,
     replay: [Int],
-    replay_nodes: [Int],
     exact: [Int],
     exact_nodes: [Int],
     host_hooks: shared3.RegistrationHostHooks,
@@ -5180,8 +5375,7 @@ priv local_splice_check_both_in_pass: fn(
     capture_before_demand: Bool,
     before_demand_out: ^Demand,
     after_demand_out: ^Demand,
-    before_seeded: [shared3.SeededModuleViews]{[shared3.SeededModuleViews]{}},
-    after_seeded: [shared3.SeededModuleViews]{[shared3.SeededModuleViews]{}},
+    seeded: [shared3.SeededModuleViews]{[shared3.SeededModuleViews]{}},
 ) Err! {
     #Context(reflection_root_names: Val(Shared{[Int:String]{}}), crossing_sendable: Val(Shared{[Int:Bool]{}})) {
     if trace_sink == .Val(sink) { sink.begin(phase, "", -1, -1) }
@@ -5205,14 +5399,21 @@ priv local_splice_check_both_in_pass: fn(
     ^lead_before: [Int]{}
     ^lead_after: [Int]{}
     ^total_weight: 0
+    // Replay is an ordered subset of exact. Keep its result slot separate
+    // from the owner slot so provenance and prior weights need no copies.
+    ^owner_slot: 0
     loop (replay_pos, mod_idx) in replay {
+        loop owner_slot < exact.len() && exact[owner_slot] != mod_idx { owner_slot += 1 }
+        if owner_slot == exact.len() { panic("splice replay owner missing from exact wave") }
+        seed_slot: owner_slot
+        owner_slot += 1
         if shared3.held5(pass.program.registration_graph, pass.program.registration_graph.modules[mod_idx]) || shared3.inc_bodies_held(pass.program.registration_graph, pass.program.registration_graph.modules[mod_idx]) {
             lead_before.push(replay_pos)
             skip
         }
-        weight: 1 + replay_nodes[replay_pos] + pass.program.registration_graph.modules[mod_idx].program.items.len() + pass.program.registration_graph.modules[mod_idx].impls.len() * 2 + pass.program.registration_graph.modules[mod_idx].nominals.len() * 2
+        weight: 1 + shared3.body_callback_weight(pass.program.registration_graph, mod_idx) + exact_nodes[seed_slot] + pass.program.registration_graph.modules[mod_idx].program.items.len() + pass.program.registration_graph.modules[mod_idx].impls.len() * 2 + pass.program.registration_graph.modules[mod_idx].nominals.len() * 2
         shell: replace(^before_results[replay_pos], shared3.graph_module_result_empty())
-        parallel_jobs.push(LocalSpliceModuleJob{module_index: mod_idx, result: ^^shell, before_slot: replay_pos, body_limit: earlier_body_len, prior_nodes: replay_nodes[replay_pos]})
+        parallel_jobs.push(LocalSpliceModuleJob{module_index: mod_idx, result: ^^shell, before_slot: replay_pos, seed_slot: seed_slot, body_limit: earlier_body_len, prior_nodes: exact_nodes[seed_slot]})
         parallel_weights.push(weight)
         total_weight += weight
     }
@@ -5221,7 +5422,7 @@ priv local_splice_check_both_in_pass: fn(
             lead_after.push(mod_idx)
             skip
         }
-        weight: 1 + exact_nodes[owner_pos] + pass.program.registration_graph.modules[mod_idx].program.items.len() + pass.program.registration_graph.modules[mod_idx].impls.len() * 2 + pass.program.registration_graph.modules[mod_idx].nominals.len() * 2
+        weight: 1 + shared3.body_callback_weight(pass.program.registration_graph, mod_idx) + exact_nodes[owner_pos] + pass.program.registration_graph.modules[mod_idx].program.items.len() + pass.program.registration_graph.modules[mod_idx].impls.len() * 2 + pass.program.registration_graph.modules[mod_idx].nominals.len() * 2
         mod_row: replace(^modules[mod_idx], shared3.graph_module_result_empty())
         parallel_jobs.push(LocalSpliceModuleJob{module_index: mod_idx, result: ^^mod_row, before_slot: -1, body_limit: full_body_len, seed_slot: owner_pos, prior_nodes: exact_nodes[owner_pos]})
         parallel_weights.push(weight)
@@ -5234,44 +5435,27 @@ priv local_splice_check_both_in_pass: fn(
     ^derives_by_exact: [loop _ in 0..<exact.len() { [String]{} }]
     if parallel_jobs.len() > 0 {
         admitted: if parallel_jobs.len() >= 2 && limit > 1 { threads_mod.compiler_threads_admit(threads, parallel_jobs.len(), total_weight, 1, 0, 0) } else { 1 }
-        job_modules: [loop job in parallel_jobs { job.module_index }]
+        job_modules: [loop i in 0..<parallel_jobs.len() { parallel_jobs[i].module_index }]
         plan: shared3.splice_body_plan(pass.program.registration_graph, job_modules, parallel_weights, limit, admitted)
         workers: plan.workers
         costs: shared3.body_partition_costs(parallel_weights, plan.widths)
         order: threads_mod.compiler_threads_heaviest_first(costs)
-        ^bucket_loads: [loop _ in 0..<workers { 0 }]
-        ^bucket_of: [loop _ in 0..<parallel_jobs.len() { -1 }]
-        loop pos in order {
-            ^best: 0
-            loop b in 1..<workers {
-                if bucket_loads[b] < bucket_loads[best] { best = b }
-            }
-            bucket_of[pos] = best
-            bucket_loads[best] += costs[pos]
-        }
-        ^buckets: [[LocalSpliceModuleJob]]{}
-        loop _ in 0..<workers { buckets.push([LocalSpliceModuleJob]{}) }
-        // Start each lane's heaviest work first. Results and demand are
-        // restored by original slot after the join.
+        ^non_empty: [[LocalSpliceModuleJob]]{}
+        ^tail: [LocalSpliceModuleJob]{}
         loop pos in order {
             ^job: replace(^parallel_jobs[pos], LocalSpliceModuleJob{module_index: -1, result: shared3.graph_module_result_empty()})
             job.fn_workers = plan.widths[pos]
             job.timing.enabled = trace_sink != None
-            buckets[bucket_of[pos]].push(^^job)
+            splice_schedule_module(^non_empty, ^tail, workers, ^^job)
         }
-        parallel_jobs.clear()
-        ^non_empty: [[LocalSpliceModuleJob]]{}
-        buckets.reverse()
-        loop buckets.len() > 0 {
-            bucket: buckets.pop() ?? break
-            if bucket.len() > 0 { non_empty.push(^^bucket) }
-        }
+        parallel_jobs = [LocalSpliceModuleJob]{}
+        tail.reverse()
+        pending: Shared<[LocalSpliceModuleJob]>?{if tail.len() > 0 { Val(Shared{^^tail}) } else { None }}
         ^done_parts: [LocalSpliceWorkerOut]{}
+        started_ns: if trace_sink != None { splice_time.instant().start_ns } else { 0 }
         if trace_sink == .Val(sink) { sink.begin("sema.splice.workers", "", -1, -1) }
-        local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, shared3.host_services(host_hooks), before_seeded, after_seeded, trace_sink, ^non_empty, ^done_parts)
-        splice_worker_counts(pass.program, done_parts, phase, trace_sink)
-        ^exact_pos: [Int:Int]{}
-        loop (ep, mod_idx) in exact { exact_pos[mod_idx] = ep }
+        local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, shared3.host_services(host_hooks), seeded, trace_sink, ^non_empty, ^done_parts, pending)
+        splice_worker_counts(pass.program, done_parts, phase, trace_sink, started_ns)
         loop done_parts.len() > 0 {
             ^part: done_parts.pop() ?? break
             checked_functions += part.checked_functions
@@ -5286,10 +5470,8 @@ priv local_splice_check_both_in_pass: fn(
                 } else {
                     idx: row.module_index
                     ^_: replace(^modules[idx], ^^row.result)
-                    if exact_pos.get(idx) == .Val(ep) {
-                        codecs_by_exact[ep] = ^^row.codec_demand
-                        derives_by_exact[ep] = ^^row.derive_demand
-                    }
+                    codecs_by_exact[row.seed_slot] = ^^row.codec_demand
+                    derives_by_exact[row.seed_slot] = ^^row.derive_demand
                 }
             }
         }
@@ -5384,7 +5566,7 @@ priv splice_check_pass_in_pass: fn(
                 skip
             }
             node_w: if owner_pos < owner_nodes.len() { owner_nodes[owner_pos] } else { 0 }
-            weight: 1 + node_w + pass.program.registration_graph.modules[mod_idx].program.items.len() + pass.program.registration_graph.modules[mod_idx].impls.len() * 2 + pass.program.registration_graph.modules[mod_idx].nominals.len() * 2
+            weight: 1 + shared3.body_callback_weight(pass.program.registration_graph, mod_idx) + node_w + pass.program.registration_graph.modules[mod_idx].program.items.len() + pass.program.registration_graph.modules[mod_idx].impls.len() * 2 + pass.program.registration_graph.modules[mod_idx].nominals.len() * 2
             parallel_indices.push(mod_idx)
             parallel_owner_pos.push(owner_pos)
             parallel_weights.push(weight)
@@ -5397,23 +5579,13 @@ priv splice_check_pass_in_pass: fn(
             workers: plan.workers
             costs: shared3.body_partition_costs(parallel_weights, plan.widths)
             order: threads_mod.compiler_threads_heaviest_first(costs)
-            ^bucket_loads: [loop _ in 0..<workers { 0 }]
-            ^bucket_of: [loop _ in parallel_indices { -1 }]
-            loop pos in order {
-                ^best: 0
-                loop b in 1..<workers {
-                    if bucket_loads[b] < bucket_loads[best] { best = b }
-                }
-                bucket_of[pos] = best
-                bucket_loads[best] += costs[pos]
-            }
-            ^buckets: [[LocalSpliceModuleJob]]{}
-            loop _ in 0..<workers { buckets.push([LocalSpliceModuleJob]{}) }
+            ^non_empty: [[LocalSpliceModuleJob]]{}
+            ^tail: [LocalSpliceModuleJob]{}
             loop pos in order {
                 i: parallel_indices[pos]
                 mod_row: replace(^modules[i], shared3.graph_module_result_empty())
                 op: parallel_owner_pos[pos]
-                buckets[bucket_of[pos]].push(LocalSpliceModuleJob{
+                job: LocalSpliceModuleJob{
                     module_index: i,
                     result: ^^mod_row,
                     seed_slot: op,
@@ -5421,20 +5593,16 @@ priv splice_check_pass_in_pass: fn(
                     timing: shared3.BodyCheckTiming{enabled: trace_sink != None},
                     prior_nodes: if op < owner_nodes.len() { owner_nodes[op] } else { 0 },
                     pending_obligations: pending_obligations,
-                })
+                }
+                splice_schedule_module(^non_empty, ^tail, workers, ^^job)
             }
-            ^non_empty: [[LocalSpliceModuleJob]]{}
-            buckets.reverse()
-            loop buckets.len() > 0 {
-                bucket: buckets.pop() ?? break
-                if bucket.len() > 0 { non_empty.push(^^bucket) }
-            }
+            tail.reverse()
+            pending: Shared<[LocalSpliceModuleJob]>?{if tail.len() > 0 { Val(Shared{^^tail}) } else { None }}
             ^done_parts: [LocalSpliceWorkerOut]{}
+            started_ns: if trace_sink != None { splice_time.instant().start_ns } else { 0 }
             if trace_sink == .Val(sink) { sink.begin("sema.splice.workers", "", -1, -1) }
-            local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, shared3.host_services(host_hooks), [shared3.SeededModuleViews]{}, seeded_views, trace_sink, ^non_empty, ^done_parts)
-            splice_worker_counts(pass.program, done_parts, phase, trace_sink)
-            ^owner_pos_map: [Int:Int]{}
-            loop (op, mod_idx) in owner_modules { owner_pos_map[mod_idx] = op }
+            local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, shared3.host_services(host_hooks), seeded_views, trace_sink, ^non_empty, ^done_parts, pending)
+            splice_worker_counts(pass.program, done_parts, phase, trace_sink, started_ns)
             ^codecs_by_owner: [loop _ in 0..<owner_modules.len() { [shared3.CodecWant]{} }]
             ^derives_by_owner: [loop _ in 0..<owner_modules.len() { [String]{} }]
             loop done_parts.len() > 0 {
@@ -5444,10 +5612,8 @@ priv splice_check_pass_in_pass: fn(
                     row: part.jobs.pop() ?? break
                     idx: row.module_index
                     ^_: replace(^modules[idx], ^^row.result)
-                    if owner_pos_map.get(idx) == .Val(op) {
-                        codecs_by_owner[op] = ^^row.codec_demand
-                        derives_by_owner[op] = ^^row.derive_demand
-                    }
+                    codecs_by_owner[row.seed_slot] = ^^row.codec_demand
+                    derives_by_owner[row.seed_slot] = ^^row.derive_demand
                 }
             }
             loop op in 0..<owner_modules.len() {
@@ -5545,13 +5711,15 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
     // Both checks revisit the same owners. Charge their actual body sizes
     // in addition to the module's scope setup, not every unrelated body.
     owner_nodes: splice_weights(held, graph.core_wave_rows)
-    seeded_views: shared3.extract_seeded_views(graph, held, owner_modules)
+    // Function tracing uses pass_modules for both checks. Only the parallel
+    // splice workers consume the prior return-view seeds.
+    trace_functions: if trace_sink == .Val(sink) { sink.functions() } else { false }
+    seeded_views: if trace_functions { [shared3.SeededModuleViews]{} } else { shared3.extract_seeded_views(graph, held, owner_modules) }
     // Each check records the codecs and derived methods it demands afresh:
     // a generated body stands only on demand, so the two checks must demand
     // the same ones, or the full recheck generates other bodies than the
     // finalization did (the earlier check's demand includes what an owner
     // the pass's result replaces demanded as a body).
-    trace_functions: if trace_sink == .Val(sink) { sink.functions() } else { false }
     ^body_only_delta: !trace_functions && values.len() >= earlier_count
     ^added_body: 0
     if body_only_delta {
@@ -5571,7 +5739,7 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
         // prefix) and `after` (full values) in parallel without popping `values`
         // (preserving carried `body_values` incremental reuse).
         ^pass: shared3.pass_open(^type_delta, ^^graph, values, index.checked_types, threads, trace_sink, ^facts, values_unchanged: true)
-        local_splice_check_both_in_pass(^type_delta, ^pass, values, added_body, owner_modules, owner_nodes, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^modules, ^before, true, ^earlier_demand, ^pass_demand, before_seeded: seeded_views, after_seeded: seeded_views)!
+        local_splice_check_both_in_pass(^type_delta, ^pass, values, added_body, owner_modules, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^modules, ^before, true, ^earlier_demand, ^pass_demand, seeded: seeded_views)!
         graph = shared3.pass_close(^^pass, "sema.local_values", trace_sink, ^facts)
     } else {
         earlier_start: shared3.demand_empty()
@@ -5583,14 +5751,14 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
             added: values.pop() ?? break
             suffix.push(^^added)
         }
-        earlier_graph: local_splice_check_pass(^type_delta, graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules, values_unchanged: true, seeded_views: seeded_views)!
+        earlier_graph: local_splice_check_pass(^type_delta, ^^graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules, values_unchanged: true, seeded_views: seeded_views)!
         suffix.reverse()
         values.extend(^^suffix)
         graph = ^^earlier_graph
         before = shared3.module_body_rows_take(^modules, owner_modules)
         pass_start: shared3.demand_empty()
         earlier_demand = shared3.demand_swap(^graph, pass_start)
-        pass_graph: local_splice_check_pass(^type_delta, graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules, values_unchanged: true, seeded_views: seeded_views)!
+        pass_graph: local_splice_check_pass(^type_delta, ^^graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules, values_unchanged: true, seeded_views: seeded_views)!
         graph = ^^pass_graph
         pass_demand = shared3.demand_swap(^graph, finalized_demand)
     }
@@ -5747,7 +5915,7 @@ priv(package) check_generated_modules: fn(pass: CheckPass, selected: [Int], kind
         parts[pos % ways].push(LocalSpliceModuleJob{kind: kind, module_index: m, result: ^^row, seed_slot: pos, pending_obligations: pending})
     }
     ^done: [LocalSpliceWorkerOut]{}
-    local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, host_services(hooks), [SeededModuleViews]{}, [SeededModuleViews]{}, None, ^parts, ^done)
+    local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, host_services(hooks), [SeededModuleViews]{}, None, ^parts, ^done)
     ^codecs: [loop _ in selected { [CodecWant]{} }]
     ^derives: [loop _ in selected { [String]{} }]
     ^checked: 0
@@ -5797,7 +5965,7 @@ priv(package) prepare_borrowed_bodies: fn(
     if total == 0 || (total == 1 && !allow_single) { return check_prepared_none() }
     scope_share_types(program.registration_graph.interner, type_delta, ^scopes)
     ways: if total < fn_workers { total } else { fn_workers }
-    order: threads_mod.compiler_threads_heaviest_first(fn_weights)
+    order: if total == 1 { [Int]{0} } else { threads_mod.compiler_threads_heaviest_first(fn_weights) }
     // Give each lane one heavy body, then let the first free lane claim
     // the next. Source size is a poor predictor of generic checking time.
     ^jobs: [LocalSpliceFnJob]{}
@@ -5807,7 +5975,7 @@ priv(package) prepare_borrowed_bodies: fn(
         // Match the ordinary body stream's expression reservation. Generated
         // spans can be synthetic, so bound the speculative allocation.
         bytes: fn_weights[pos] - 1
-        hint: if bytes > 98304 { 4096 } else if bytes > 24 { bytes /% 24 } else { 4 }
+        hint: splice_node_hint(bytes, if total == 1 { scopes.scratch.node_hint } else { 0 })
         if pos < top_count {
             jobs.push(LocalSpliceFnJob{is_method: false, slot: pos, job: top_jobs[pos], node_hint: hint, timed: timing.enabled})
         } else {
@@ -5818,15 +5986,14 @@ priv(package) prepare_borrowed_bodies: fn(
     queue: CoreQueue{next: 0}
     ^done_parts: [[LocalSpliceFnDone]]{}
     if ways == 1 {
-        // The inline worker makes its own light copy directly from the
-        // seeded scope. Only parallel workers need a shared projection.
-        done_parts.push(local_splice_fn_worker(env, program, memory_plan, scopes, services, module_index, jobs, queue, 0, ways))
+        // No concurrent reader needs the module binding buffer.
+        done_parts.push(local_splice_fn_inline(env, program, memory_plan, ^scopes, services, module_index, jobs, queue))
         scopes.type_seed = None
     } else {
-        ^light_td: [foundation.InternerDelta]{}
-        light: scope_light_copy(program.registration_graph.interner, ^light_td, scopes)
+        frozen: scope_freeze_body_root(program.registration_graph.interner, type_delta, ^scopes)
+        local_splice_fn_parts(env, program, memory_plan, scopes, services, module_index, jobs, queue, 0, ways, ^done_parts)
+        if frozen { scope_thaw_body_root(^scopes) }
         scopes.type_seed = None
-        local_splice_fn_parts(env, program, memory_plan, light, services, module_index, jobs, queue, 0, ways, ^done_parts)
     }
     ^ready_bodies: [loop _ in 0..<top_count { QueuedBody{job_index: -1} }]
     ^ready_deltas: [loop _ in 0..<top_count { foundation.InternerDelta?{None} }]
@@ -6091,12 +6258,9 @@ check_owners_in_pass_seeded: fn(
     ^h_pos: 0
     loop m in owner_modules {
         loop h_pos < held.len() && held[h_pos].module_index < m { h_pos += 1 }
-        ^nodes: 0
-        if h_pos < held.len() && held[h_pos].module_index == m {
-            loop body in held[h_pos].functions {
-                if names_mod.name_find(wave, body.key) != None { nodes += body.tree.nodes.len() }
-            }
-        }
+        nodes: if h_pos < held.len() && held[h_pos].module_index == m {
+            splice_owner_nodes(held[h_pos], wave)
+        } else { 0 }
         weights.push(nodes)
     }
     seeded: extract_seeded_views(pass.program.registration_graph, held, owner_modules)

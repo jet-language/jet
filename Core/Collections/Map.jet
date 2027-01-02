@@ -1,8 +1,7 @@
 // core.collections.map — the ambient map type that `[K: V]` names.
 //
 // One store: `HashMapTable<K, V>` below, a single `mem.TableSlots` block with a
-// tombstone-free open-addressing trailer (the hash words and probe helpers
-// are core.mem's, beside `TableSlots`). Lookups, `add` and `remove` are O(1)
+// tombstone-free trailer of packed entry positions and control bytes. Lookups, `add` and `remove` are O(1)
 // expected; removal is swap-pop plus backward shift, so it never scans the
 // entries. Every ordered read (iteration, `keys`, `values`, `to_list`, `items`,
 // display, `first`, `pop_first`, the entry walks of `each`, `any`, `all`,
@@ -139,10 +138,15 @@ Map: struct<K, V> {
     /// ages.len() // => 2
     /// ```
     try_insert: fn(^self, key: ^^K, value: ^^V) -> V? mem.AllocError! {
-        if !self.table.try_room(key) {
+        h: mem.table_hash<K>(key)
+        found: self.table.probe(key, h)
+        if found.entry >= 0 { return Ok(self.table.replace_found(^^key, ^^value, h, found.entry)) }
+        bucket: self.table.try_room(h, found.insert_bucket)
+        if bucket < 0 {
             return Err(mem.AllocError{requested_bytes: mem.__type_size<HashMapEntry<K, V>>(), allocator: "Map"})
         }
-        Ok(self.table.insert(^^key, ^^value))
+        self.table.place_at(^^key, ^^value, h, bucket)
+        Ok(None)
     }
 
     /// Removes `key`; the value it held, or `None` when it was missing.
@@ -532,6 +536,7 @@ priv map_missing_key: fn<K>(key: K) -> Never {
 
 // A lookup lends its slot. Only callers that need an owned value copy it.
 #Builtin.Role(.MapFind) priv __map_find: fn<K, V>(map: Map<K, V>, key: K) -> I64 {
+    if map.table.is_empty() { return I64{-1} }
     I64{map.table.probe(key, mem.table_hash<K>(key)).entry}
 }
 
@@ -571,13 +576,15 @@ priv map_missing_key: fn<K>(key: K) -> Never {
     loop {
         value: pending_values.pop() ?? break
         key: pending_keys.pop() ?? panic("map literal missing key")
-        first: out.table.probe(key, mem.table_hash<K>(key)).entry
+        h: mem.table_hash<K>(key)
+        found: out.table.probe(key, h)
+        first: found.entry
         if first >= 0 {
             index: out.table.len()
             shown: mem.__key_debug<K>(key)
             panic("the map literal has the key {shown} twice: in entry {first + 1} and in entry {index + 1}")
         }
-        _: out.table.insert(^^key, ^^value)
+        out.table.place(^^key, ^^value, h, found.insert_bucket)
     }
     out
 }
@@ -604,9 +611,10 @@ priv map_missing_key: fn<K>(key: K) -> Never {
 // the group never leaves the table); a new key takes `carry` itself as its
 // group. `carry` is the caller's reused buffer and is empty again after.
 priv append_group: fn<K, T>(map: ^Map<K, [T]>, key: ^^K, carry: ^[T]) {
-    found: map.table.probe(key, mem.table_hash<K>(key))
+    h: mem.table_hash<K>(key)
+    found: map.table.probe(key, h)
     if found.entry < 0 {
-        _: map.table.insert(^^key, mem.replace(^carry, [T]{}))
+        map.table.place(^^key, mem.replace(^carry, [T]{}), h, found.insert_bucket)
         return
     }
     map.table.slots.edit_at(found.entry, fn(^carry, entry: ^HashMapEntry<K, [T]>) {
@@ -713,6 +721,92 @@ priv count_borrowed: fn<K>(table: ^HashMapTable<K, Int>, key: K, bump: fn(^HashM
 // HashMapTable<K, V> — single-block open-addressing map (zero tombstones)
 // ---------------------------------------------------------------------------
 
+// Shared by Map and Set. The trailer holds two 32-bit positions per word,
+// then eight tags per word and a mirror of the first group. Zero position
+// means absent. Backward shift leaves no tombstones, so only EMPTY has bit 7.
+// Keep the dense slot layout unchanged for Core copies and comptime reads.
+priv SWISS_HIGH: U64{0x8080808080808080}
+priv SWISS_ONES: U64{0x0101010101010101}
+
+priv swiss_init: fn<E>(slots: ^mem.TableSlots<E>, cap: Int) -> Bool {
+    // Position zero is reserved. Reject a growth that could truncate
+    // a later position before changing the live table.
+    if mem.table_slot_cap(cap) > 0xffffffff { return false }
+    start: cap >> 1
+    words: start + (cap >> 3) + 1
+    if !slots.grow(mem.table_slot_cap(cap), words) { return false }
+    loop i in start..<words { slots.trailer_set(i, SWISS_HIGH) }
+    true
+}
+
+// Read the unaligned group as two aligned words, including at wraparound.
+// The split left shift avoids a shift by 64 for aligned groups.
+#Inline(Always)
+priv swiss_group: fn<E>(slots: mem.TableSlots<E>, cap: Int, at: Int) -> U64 {
+    word: (cap >> 1) + (at >> 3)
+    shift: wrapping(U64{(at & 7) << 3})
+    (slots.trailer_get(word) >> shift) | ((slots.trailer_get(word + 1) << wrapping(U64{56} - shift)) << U64{8})
+}
+
+#Inline(Always)
+priv swiss_pos: fn<E>(slots: mem.TableSlots<E>, at: Int) -> Int {
+    shift: wrapping(U64{(at & 1) << 5})
+    Int{(slots.trailer_get(at >> 1) >> shift) & U64{0xffffffff}} - 1
+}
+
+priv swiss_write: fn<E>(slots: ^mem.TableSlots<E>, cap: Int, at: Int, pos: Int, h: Int) {
+    shift: U64{(at & 1) << 5}
+    rest: slots.trailer_get(at >> 1) & (~(U64{0xffffffff} << shift))
+    slots.trailer_set(at >> 1, rest | (U64{pos + 1} << shift))
+    tag: if pos < 0 { U64{128} } else { U64{h >> 24} }
+    word: (cap >> 1) + (at >> 3)
+    bit: U64{(at & 7) << 3}
+    updated: (slots.trailer_get(word) & (~(U64{255} << bit))) | (tag << bit)
+    slots.trailer_set(word, updated)
+    if at < 8 { slots.trailer_set((cap >> 1) + (cap >> 3), updated) }
+}
+
+// Only the first zero lane is used. Subtraction can borrow into a later
+// lane, so resume after a rejected candidate with a fresh group.
+priv swiss_scan: fn<E>(slots: mem.TableSlots<E>, cap: Int, start: Int, h: Int) -> mem.HashProbe {
+    broadcast: wrapping(U64{h >> 24} * SWISS_ONES)
+    ^at: start
+    loop {
+        group: swiss_group(slots, cap, at)
+        diff: group ~ broadcast
+        matches: wrapping(diff - SWISS_ONES) & (~diff) & SWISS_HIGH
+        stops: matches | (group & SWISS_HIGH)
+        if stops != (U64{0}) {
+            bucket: (at + (stops.trailing_zeros() >> 3)) & (cap - 1)
+            first: stops & wrapping(U64{0} - stops)
+            if (first & group) != (U64{0}) {
+                return mem.HashProbe{bucket: -1, entry: -1, insert_bucket: bucket}
+            }
+            return mem.HashProbe{bucket: bucket, entry: swiss_pos(slots, bucket), insert_bucket: bucket}
+        }
+        at = (at + 8) & (cap - 1)
+    }
+}
+
+priv swiss_empty: fn<E>(slots: mem.TableSlots<E>, cap: Int, h: Int) -> Int {
+    ^at: h & (cap - 1)
+    loop {
+        empty: swiss_group(slots, cap, at) & SWISS_HIGH
+        if empty != (U64{0}) { return (at + (empty.trailing_zeros() >> 3)) & (cap - 1) }
+        at = (at + 8) & (cap - 1)
+    }
+}
+
+// Taking the front half by index leaves the back half reversed. Taking
+// those remaining slots from the end restores the original dense order.
+priv swiss_move: fn<E>(old: ^mem.TableSlots<E>, fresh: ^mem.TableSlots<E>) {
+    count: old.len()
+    loop i in 0..<count {
+        last: old.len() - 1
+        _: fresh.push(old.swap_pop(if i < last { i } else { last }))
+    }
+}
+
 priv HashMapEntry: struct<K, V> {
     key: K,
     value: V,
@@ -737,7 +831,8 @@ priv HashMapTable: struct<K, V> {
 
     len: fn(self) -> Int { self.slots.len() }
 
-    capacity: fn(self) -> Int { self.slots.index_len() }
+    // Five words per eight buckets, plus one mirror word.
+    capacity: fn(self) -> Int { (self.slots.index_len() /% 5) << 3 }
 
     is_empty: fn(self) -> Bool { self.slots.len() == 0 }
 
@@ -751,19 +846,19 @@ priv HashMapTable: struct<K, V> {
     // and use. Writers keep only the position and open a new write window.
     #Inline(Always)
     priv probe_view: fn(self, key: K, h: Int, found: ^mem.HashProbe) -> View<HashMapEntry<K, V>> from self {
-        cap: self.slots.index_len()
+        cap: self.capacity()
         if cap == 0 { return self.slots.view_at(-1) }
         mask: cap - 1
         ^idx: h & mask
         loop {
-            hit: self.slots.scan_hash(h, idx)
+            hit: swiss_scan(self.slots, cap, idx, h)
             candidate: self.slots.view_at(hit.entry)
             if hit.entry < 0 {
                 found = hit
                 return candidate
             }
             loop held in candidate {
-                if mem.__key_equal<K>(held.key, key) {
+                if held.hash == h && mem.__key_equal<K>(held.key, key) {
                     found = hit
                     return candidate
                 }
@@ -781,54 +876,62 @@ priv HashMapTable: struct<K, V> {
     priv try_rehash: fn(^self, requested: Int) -> Bool {
         min_idx: (self.slots.len() + 1) * 2
         new_idx: mem.table_next_pow2(if requested > min_idx { requested } else { min_idx })
-        self.slots.grow(mem.table_slot_cap(new_idx), new_idx)
+        ^fresh: mem.table_slots_empty<HashMapEntry<K, V>>()
+        if !swiss_init(^fresh, new_idx) { return false }
+        loop pos in 0..<self.slots.len() {
+            h: self.slots.with_at(pos)[0].hash
+            at: swiss_empty(fresh, new_idx, h)
+            swiss_write(^fresh, new_idx, at, pos, h)
+        }
+        // Once the first entry moves, cancellation must wait for the
+        // new index and the dense storage to become visible together.
+        #Shield {
+            swiss_move(^self.slots, ^fresh)
+            self.slots = ^^fresh
+        }
+        true
     }
 
-    // Whether inserting `key` needs no block or its growth's block was
-    // given (Map.try_insert).
-    try_room: fn(^self, key: K) -> Bool {
-        if self.probe(key, mem.table_hash<K>(key)).entry >= 0 { return true }
-        cap: self.slots.index_len()
-        if cap != 0 && self.slots.len() < self.slots.capacity() { return true }
-        self.try_rehash(if cap == 0 { 8 } else { cap * 2 })
+    // Reuse a miss unless growth invalidates its bucket. A refused block
+    // leaves the table untouched and has no bucket to return.
+    #Inline(Always)
+    try_room: fn(^self, h: Int, bucket: Int) -> Int {
+        if self.slots.len() < self.slots.capacity() { return bucket }
+        if !self.try_rehash(self.capacity() * 2) { return -1 }
+        swiss_empty(self.slots, self.capacity(), h)
     }
 
     priv remove_at: fn(^self, bucket: Int, pos: Int) -> HashMapEntry<K, V> {
-        cap: self.slots.index_len()
+        cap: self.capacity()
         mask: cap - 1
         ^empty: bucket
         ^scan: (empty + 1) & mask
         loop {
-            w: self.slots.trailer_get(scan)
-            if w == U64{0} { break }
-            home: Int{w >> U64{32}} & mask
+            current: swiss_pos(self.slots, scan)
+            if current < 0 { break }
+            hash: self.slots.with_at(current)[0].hash
+            home: hash & mask
             if ((empty - home + cap) & mask) < ((scan - home + cap) & mask) {
-                self.slots.trailer_set(empty, w)
+                swiss_write(^self.slots, cap, empty, current, hash)
                 empty = scan
             }
             scan = (scan + 1) & mask
         }
-        self.slots.trailer_set(empty, U64{0})
+        swiss_write(^self.slots, cap, empty, -1, 0)
 
         last: self.slots.len() - 1
         removed: self.slots.swap_pop(pos)
         if pos < last {
             moved_h: self.slots.with_at(pos)[0].hash
-            old_word: (U64{moved_h} << U64{32}) | U64{last + 1}
-            new_word: (U64{moved_h} << U64{32}) | U64{pos + 1}
             ^b: moved_h & mask
-            loop {
-                if self.slots.trailer_get(b) == old_word {
-                    self.slots.trailer_set(b, new_word)
-                    break
-                }
-                b = (b + 1) & mask
-            }
+            loop swiss_pos(self.slots, b) != last { b = (b + 1) & mask }
+            swiss_write(^self.slots, cap, b, pos, moved_h)
         }
         removed
     }
 
     has_key: fn(self, key: K) -> Bool {
+        if self.is_empty() { return false }
         h: mem.table_hash<K>(key)
         self.probe(key, h).entry >= 0
     }
@@ -837,30 +940,36 @@ priv HashMapTable: struct<K, V> {
         h: mem.table_hash<K>(key)
         found: self.probe(key, h)
         if found.entry >= 0 {
-            old: self.slots.replace_at(found.entry, HashMapEntry<K, V>{key: ^^key, value: ^^value, hash: h})
-            return Val(^^old.value)
+            return self.replace_found(^^key, ^^value, h, found.entry)
         }
         self.place(^^key, ^^value, h, found.insert_bucket)
         None
     }
 
+    #Inline(Always)
+    priv replace_found: fn(^self, key: ^^K, value: ^^V, h: Int, pos: Int) -> V? {
+        old: self.slots.replace_at(pos, HashMapEntry<K, V>{key: ^^key, value: ^^value, hash: h})
+        Val(^^old.value)
+    }
+
     // Puts a key the table doesn't hold into the empty `bucket` its probe
     // found, or, when the table (or its first block) must grow, a new one.
     priv place: fn(^self, key: ^^K, value: ^^V, h: Int, bucket: Int) {
-        ^at: bucket
-        if self.slots.len() >= self.slots.capacity() {
-            self.rehash(self.slots.index_len() * 2)
-            mask: self.slots.index_len() - 1
-            at = self.slots.find_empty_bucket(h & mask)
-        }
+        at: self.try_room(h, bucket)
+        if at < 0 { panic("HashMapTable.rehash: allocation failed") }
+        self.place_at(^^key, ^^value, h, at)
+    }
+
+    #Inline(Always)
+    priv place_at: fn(^self, key: ^^K, value: ^^V, h: Int, at: Int) {
         pos: self.slots.push(HashMapEntry<K, V>{key: ^^key, value: ^^value, hash: h})
-        self.slots.trailer_set(at, (U64{h} << U64{32}) | U64{pos + 1})
+        cap_now: self.capacity()
+        swiss_write(^self.slots, cap_now, at, pos, h)
     }
 
     // `place` for a key a probe outside the table missed.
     place_new: fn(^self, key: ^^K, value: ^^V, h: Int) {
-        cap: self.slots.index_len()
-        bucket: if self.slots.len() >= self.slots.capacity() { -1 } else { self.slots.find_empty_bucket(h & (cap - 1)) }
+        bucket: if self.slots.len() >= self.slots.capacity() { -1 } else { swiss_empty(self.slots, self.capacity(), h) }
         self.place(^^key, ^^value, h, bucket)
     }
 
@@ -881,6 +990,7 @@ priv HashMapTable: struct<K, V> {
     }
 
     remove: fn(^self, key: K) -> V? {
+        if self.is_empty() { return None }
         h: mem.table_hash<K>(key)
         found: self.probe(key, h)
         if found.entry < 0 { return None }
@@ -895,11 +1005,10 @@ priv HashMapTable: struct<K, V> {
     pop_first: fn(^self) -> {key: K, value: V}? {
         if self.slots.len() == 0 { return None }
         h0: self.slots.with_at(0)[0].hash
-        mask: self.slots.index_len() - 1
-        target: mem.table_word(h0, 0)
+        mask: self.capacity() - 1
         ^b: h0 & mask
         loop {
-            if self.slots.trailer_get(b) == target {
+            if swiss_pos(self.slots, b) == 0 {
                 old: self.remove_at(b, 0)
                 return Val({key: ^^old.key, value: ^^old.value})
             }
@@ -913,6 +1022,7 @@ priv HashMapTable: struct<K, V> {
     }
 
     edit_value: fn<R>(^self, key: K, f: fn(^V) -> R) -> R? {
+        if self.is_empty() { return None }
         h: mem.table_hash<K>(key)
         found: self.probe(key, h)
         if found.entry < 0 { return None }
@@ -927,12 +1037,20 @@ priv HashMapTable: struct<K, V> {
     // The entry under `key` where the table keeps it, or no entry: a walk
     // that only reads copies no value, so a value that closes stays the map's.
     view_of: fn(self, key: K) -> View<HashMapEntry<K, V>> from self {
+        if self.is_empty() { return self.slots.view_at(-1) }
         ^found: mem.HashProbe{bucket: -1, entry: -1, insert_bucket: -1}
         self.probe_view(key, mem.table_hash<K>(key), ^found)
     }
 
     clear: fn(^self) {
-        self.slots.clear()
+        // Repair the index before each destructor, even if it unwinds.
+        mask: self.capacity() - 1
+        loop self.slots.len() > 0 {
+            last: self.slots.len() - 1
+            ^at: self.slots.with_at(last)[0].hash & mask
+            loop swiss_pos(self.slots, at) != last { at = (at + 1) & mask }
+            _: self.remove_at(at, last)
+        }
     }
 
     each_entry: fn(self, visit: fn(K, V)) {
@@ -1039,6 +1157,22 @@ priv TableCloseItem: struct {
     }
     // The original 64 items and exactly four owned keys must be closed.
     assert_eq(table_close_read(5), 68)
+}
+
+#Test("try_insert replaces a full table entry and relocates a miss after growth") {
+    ^items: [Int:Int]{}
+    loop i in 0..<7 { assert((items.try_insert(i, i) !! panic("insert")) == None) }
+    assert_eq(items.capacity(), 8)
+    assert_eq(items.try_insert(3, 33) !! panic("replace"), Val(3))
+    assert_eq(items.capacity(), 8)
+    assert((items.try_insert(7, 77) !! panic("grow")) == None)
+    assert_eq(items.capacity(), 16)
+    assert_eq(items.get(3), Val(33))
+    assert_eq(items.get(7), Val(77))
+    items.clear()
+    assert(!items.has_key(3))
+    assert((items.try_insert(3, 99) !! panic("reuse")) == None)
+    assert_eq(items.get(3), Val(99))
 }
 
 #Test("a matching hash still checks every key before returning its view") {
@@ -1413,4 +1547,39 @@ priv table_test_next: fn(seed: Int) -> Int { (seed * 1103515245 + 12345) & 21474
             loop i in 0..<keys.len() { assert_eq(map.get(keys[i]), Val(values[i])) }
         }
     }
+}
+
+#Test("control groups wrap at every lane and reject colliding keys") {
+    ^table: HashMapTable<Int, Int>.with_capacity(24)
+    cap: table.capacity()
+    h: 0x5affffff
+    loop key in 0..<24 {
+        miss: table.probe(key, h)
+        assert_eq(miss.entry, -1)
+        assert_eq(miss.insert_bucket, (cap - 1 + key) & (cap - 1))
+        table.place_at(key, key, h, miss.insert_bucket)
+    }
+    loop key in 0..<24 { assert_eq(table.probe(key, h).entry, key) }
+    loop key in 0..<12 {
+        found: table.probe(key, h)
+        _: table.remove_at(found.bucket, found.entry)
+    }
+    loop key in 0..<24 { assert_eq(table.probe(key, h).entry >= 0, key >= 12) }
+}
+
+#Test("map growth and repeated removal preserve ascending reads") {
+    ^table: HashMapTable<Int, Int>.new()
+    loop i in 0..<10000 {
+        assert_eq(table.len(), i)
+        assert(table.insert(9999 - i, i) == None)
+    }
+    loop _ in 0..<3 {
+        loop i in 0..<5000 { assert_eq(table.remove(i * 2), Val(9999 - i * 2)) }
+        loop i in 0..<5000 { assert(table.insert(i * 2, 9999 - i * 2) == None) }
+    }
+    assert_eq(table.keys_sorted(), [loop i in 0..<10000 { i }])
+    table.clear()
+    assert(table.is_empty())
+    assert(table.insert(1, 2) == None)
+    assert_eq(table.get(1), Val(2))
 }

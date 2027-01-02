@@ -102,6 +102,7 @@
 // caller that inlines a callee whose loop was versioned gets both copies;
 // copying them again behind the same guards only grows the code (the copy
 // of the loop as it was runs only after those guards failed).
+use call_ranges: "OptRange.jet"
 use foundation: jet_foundation.common
 use {
     names_mod: jet_foundation.names
@@ -347,10 +348,11 @@ version_guarded_copy: fn(f: ^shared3.Function, code: ^shared3.OptCode, facts: sh
 
 // A function without loops behind IntBig guards on its Int parameters;
 // returns 1 when it is copied, else 0.
-version_entry: fn(m: shared3.Module, f: ^shared3.Function, bool_row: Int) -> Int {
+version_entry: fn(m: shared3.Module, f: ^shared3.Function, bool_row: Int, bounds: call_ranges.CallBounds) -> Int {
     count: f.op.len()
     if bool_row < 0 || count == 0 || count > shared3.VERSION_BODY { return 0 }
     if f.op[count - 1] != .Return && f.op[count - 1] != .Unreachable { return 0 }
+    id: shared3.named_function(m, f.key) ?? -1
     ^params: [Int]{}
     ^reads: [Int]{}
     loop k in 0..<count {
@@ -360,6 +362,9 @@ version_entry: fn(m: shared3.Module, f: ^shared3.Function, bool_row: Int) -> Int
             if slot < 0 || slot >= f.param_count || m.types[f.slot_type[slot]].kind != .Int || params.contains(slot) || params.len() >= VERSION_GUARDS {
                 skip
             }
+            // The entry guard tests 61 bits. A 63-bit proof alone does
+            // not imply it, even though it excludes heap integers.
+            if id >= 0 && id < bounds.start.len() && call_ranges.range_within(bounds.values[bounds.start[id] + 1 + slot], VERSION_GUARD_BITS) { skip }
             params.push(slot)
         }
     }
@@ -1774,13 +1779,13 @@ function5: fn(m: Module, f: ^Function, facts: Facts, body: Int, options: Options
 
 // Versions `f` at its entry when it has no loops (the header comment's
 // third form); returns 1 when it is copied, else 0.
-entry2: fn(m: Module, f: ^Function) -> Int {
+entry2: fn(m: Module, f: ^Function, bounds: call_ranges.CallBounds{call_ranges.CallBounds{}}) -> Int {
     loop op in f.op {
         if op == .Loop { return 0 }
     }
     compact(^f)
     bool_row: version_bool_row(m, f)
-    version_entry(m, ^f, bool_row)
+    version_entry(m, ^f, bool_row, bounds)
 }
 
 // Whether the loop `at` (its End `end`) writes `slot`.

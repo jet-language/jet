@@ -20,9 +20,13 @@ use {
     names: jet_foundation.names
 }
 
-// Whether ir_opt_fold_identical may fold `f`: a body the build made itself.
-candidate2: fn(f: shared3.Function) -> Bool {
-    f.source_file == names.name_empty() && !f.asm && f.op.len() > 0
+// Source instances keep their symbols and address uses. Redirect direct
+// calls only in builds without debug frames. Exclude entry points, raw
+// code, provider substitution and bodies with separate stack contracts.
+candidate2: fn(m: shared3.Module, f: shared3.Function) -> Bool {
+    if f.asm || f.op.len() == 0 { return false }
+    if f.source_file == names.name_empty() { return true }
+    !f.retained_walk && shared3.generic_share_candidate(m, f)
 }
 
 // Each body's shape (ir_opt_fold_shape; none for a body that is no
@@ -40,7 +44,7 @@ shapes2: fn(m: shared3.Module, functions: [shared3.Function], threads: threads_m
     weights.try_reserve(count) !! ()
     ^total: 0
     loop f in functions {
-        weight: if candidate2(f) { 1 + f.op.len() } else { 1 }
+        weight: if candidate2(m, f) { 1 + f.op.len() } else { 1 }
         weights.push(weight)
         total += weight
     }
@@ -62,12 +66,12 @@ shapes2: fn(m: shared3.Module, functions: [shared3.Function], threads: threads_m
 
 // Body `f`'s shape when it is a candidate, else an empty one.
 shape_of: fn(m: shared3.Module, f: shared3.Function, rows: [Int]) -> Shape {
-    if !candidate2(f) { return Shape{text: "", reached: [Int]{}, spread: 0} }
+    if !candidate2(m, f) { return Shape{text: "", reached: [Int]{}, spread: 0} }
     shape2(m, f, rows)
 }
 
 priv opt_fold_shape_of_with: fn(m: shared3.Module, f: shared3.Function, rows: [Int], drop_fn: [Int], buf: ^[U8]) -> Shape {
-    if !candidate2(f) { return Shape{text: "", reached: [Int]{}, spread: 0} }
+    if !candidate2(m, f) { return Shape{text: "", reached: [Int]{}, spread: 0} }
     opt_fold_shape_with(m, f, rows, drop_fn, ^buf)
 }
 
@@ -217,7 +221,7 @@ name3: fn(m: shared3.Module, functions: [shared3.Function], name: names.Name, fi
     if name == names.name_empty() { return name.copy() }
     id: shared3.named_function(m, name) ?? return name.copy()
     target: callee2(first, id)
-    if target == id || target >= functions.len() { return name.copy() }
+    if target == id || target >= functions.len() || functions[id].source_file != names.name_empty() { return name.copy() }
     functions[target].key
 }
 
@@ -317,7 +321,7 @@ row2: fn(m: shared3.Module, ty: shared3.Type2) -> String {
         .Float -> "f"
         .Memory -> "m"
     }
-    "{shared3.kind_name(ty.kind)} {ty.size} {ty.align} {class} {ty.signed} {ty.bits} {runtime2(m, ty.drop)} {runtime2(m, ty.clone)}"
+    "{shared3.kind_name(ty.kind)} {ty.size} {ty.align} {class} {ty.signed} {ty.bits} {ty.option_word} {ty.option_null} {runtime2(m, ty.drop)} {runtime2(m, ty.clone)}"
 }
 
 // A routine symbol as a row names it: a runtime routine by its name, a
@@ -374,8 +378,38 @@ shape2: fn(m: shared3.Module, f: shared3.Function, rows: [Int]) -> Shape {
     opt_fold_shape_with(m, f, rows, drop_fn, ^buf)
 }
 
+// Generated glue can be compared recursively. Source instances require
+// identical ownership routines even for a result or an untouched parameter.
+priv opt_fold_routines: fn(buf: ^[U8], ty: shared3.Type2) {
+    opt_fold_put_int(^buf, names.name_index(ty.drop))
+    buf.push(U8{32})
+    opt_fold_put_int(^buf, names.name_index(ty.clone))
+    buf.push(U8{124})
+}
+
 priv opt_fold_shape_with: fn(m: shared3.Module, f: shared3.Function, rows: [Int], drop_fn: [Int], buf: ^[U8]) -> Shape {
     buf.clear()
+    source: f.source_file != names.name_empty()
+    if source {
+        buf.push(U8{71})
+        opt_fold_put_int(^buf, names.name_index(f.source_file))
+        buf.push(U8{124})
+        opt_fold_put_int(^buf, names.name_index(f.name))
+        buf.push(U8{124})
+        opt_fold_put_int(^buf, f.line)
+        buf.push(U8{124})
+        buf.push(if f.result < 0 { U8{45} } else { U8{43} })
+        if f.result >= 0 { opt_fold_routines(^buf, m.types[f.result]) }
+        loop site in f.call_sites {
+            opt_fold_put_int(^buf, site)
+            buf.push(U8{32})
+        }
+        buf.push(U8{124})
+        loop moved in f.param_moved { buf.push(if moved { U8{49} } else { U8{48} }) }
+        buf.push(U8{124})
+        loop marked in f.slot_fixed { buf.push(if marked { U8{49} } else { U8{48} }) }
+        buf.push(U8{124})
+    }
     slot_count: f.slot_type.len()
     op_count: f.op.len()
     arg_count: f.args.len()
@@ -394,6 +428,7 @@ priv opt_fold_shape_with: fn(m: shared3.Module, f: shared3.Function, rows: [Int]
             .Temp -> U8{116}
         }
         buf.push(tag)
+        if source { opt_fold_routines(^buf, m.types[f.slot_type[slot]]) }
         opt_fold_put_int(^buf, rows[f.slot_type[slot]])
         buf.push(U8{124})
     }
@@ -406,7 +441,11 @@ priv opt_fold_shape_with: fn(m: shared3.Module, f: shared3.Function, rows: [Int]
         buf.push(U8{32})
         opt_fold_put_int(^buf, f.dst[at])
         buf.push(U8{32})
-        if op == .Call {
+        if source {
+            opt_fold_put_int(^buf, f.code_line[at])
+            buf.push(U8{32})
+        }
+        if op == .Call && !source {
             buf.push(U8{35})
             reached.push(a)
         } else {
@@ -416,7 +455,7 @@ priv opt_fold_shape_with: fn(m: shared3.Module, f: shared3.Function, rows: [Int]
         opt_fold_put_int(^buf, f.b[at])
         buf.push(U8{32})
         opt_fold_put_int(^buf, f.c[at])
-        if op == .Drop && a >= 0 {
+        if !source && op == .Drop && a >= 0 {
             trow: f.slot_type[a]
             df: drop_fn[trow]
             if df >= 0 {
@@ -469,6 +508,75 @@ priv opt_fold_key_into: fn(buf: ^[U8], first: [Int], id: Int, shape: Int, reache
     String.from_bytes(buf) !! ""
 }
 
+priv fold_identity: fn(m: ^shared3.Module, arg: String, row: Int) -> shared3.Function {
+    ^f: shared3.function_new(^m, "identity", "function:test.identity<{arg}>", "identity_{arg}", "test.jet", 7)
+    f.result = row
+    x: shared3.slot2(^f, row, shared3.SlotKind.Param, -1, 7)
+    _: shared3.emit2(^f, shared3.Op2.Return, -1, x, -1, -1, 7)
+    f
+}
+
+#Test("generic identities redirect direct calls while keeping both addressable symbols") {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    twin: m.types[word].copy()
+    other: m.types.len()
+    m.types.push(twin)
+    a: fold_identity(^m, "A", word)
+    b: fold_identity(^m, "B", other)
+    ^caller: shared3.function_new(^m, "caller", "function:test.caller", "caller", "test.jet", 10)
+    x: shared3.slot2(^caller, other, shared3.SlotKind.Param, -1, 10)
+    y: shared3.slot2(^caller, other, shared3.SlotKind.Temp, -1, 10)
+    args: shared3.args2(^caller, [Int]{x})
+    _: shared3.emit2(^caller, shared3.Op2.Call, y, 1, args, 1, 10)
+    _: shared3.emit2(^caller, shared3.Op2.Return, -1, y, -1, -1, 10)
+    caller.result = other
+    ^functions: [shared3.Function]{a, b, caller}
+    assert_eq(shared3.identical(^m, ^functions, threads_mod.compiler_threads_single()), 1)
+    assert_eq(functions[2].a[0], 0)
+    assert(functions[0].symbol != functions[1].symbol)
+    m.debug_level = 1
+    assert_eq(shared3.identical(^m, ^functions, threads_mod.compiler_threads_single()), 0)
+}
+
+#Test("generic shapes distinguish sign, drop, ownership, constants and dispatch targets") {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    other: shared3.scalar_type_row(^m, foundation.TYPE_ID_U64)
+    owner_row: m.types.len()
+    ^owned: m.types[word].copy()
+    owned.drop = shared3.name_of(^m, "drop_B")
+    m.types.push(owned)
+    a: fold_identity(^m, "A", word)
+    b: fold_identity(^m, "B", other)
+    c: fold_identity(^m, "C", owner_row)
+    rows: rows2(m)
+    shape: shape2(m, a, rows)
+    assert(shape.text != shape2(m, b, rows).text)
+    assert(shape.text != shape2(m, c, rows).text)
+    ^taken: fold_identity(^m, "Taken", word)
+    taken.param_moved.push(true)
+    assert(shape.text != shape2(m, taken, rows).text)
+    loop op in [shared3.Op2]{shared3.Op2.Const, shared3.Op2.Call} {
+        left: fold_operand(^m, word, op, 0)
+        right: fold_operand(^m, word, op, 1)
+        assert(shape2(m, left, rows).text != shape2(m, right, rows).text)
+    }
+}
+
+priv fold_operand: fn(m: ^shared3.Module, word: Int, op: shared3.Op2, operand: Int) -> shared3.Function {
+    ^f: shared3.function_new(^m, "get", "function:test.get<T{operand}>", "get_{operand}", "test.jet", 9)
+    f.result = word
+    value: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 9)
+    if op == .Call {
+        _: shared3.emit2(^f, shared3.Op2.Call, value, operand, 0, 0, 9)
+    } else {
+        _: shared3.emit2(^f, shared3.Op2.Const, value, operand, -1, -1, 9)
+    }
+    _: shared3.emit2(^f, shared3.Op2.Return, -1, value, -1, -1, 9)
+    f
+}
+
 #Test("Folding finds the same copies for any thread count") {
     ^one: shared3.opt_slot_test_wide(12, false)
     ^eight: shared3.opt_slot_test_wide(12, false)
@@ -509,6 +617,47 @@ priv opt_fold_key_into: fn(buf: ^[U8], first: [Int], id: Int, shape: Int, reache
 }
 
 shared3: module {
+// Source eligibility is shared by IR folding and post-selection folding.
+// Only the latter has code for a retained body.
+generic_share_candidate: fn(m: Module, f: Function) -> Bool {
+    if f.asm || f.source_file == names.name_empty() { return false }
+    if m.debug_level != 0 || f.toolchain_entry || f.effect_dispatch || f.host_symbol != names.name_empty() { return false }
+    if f.inline_sites.len() != 0 || f.loop_proofs.len() != 0 || f.call_move_masks.len() != 0 { return false }
+    if f.borrow_moves.len() != 0 || f.owned_loads.len() != 0 || f.transfer_copies.len() != 0 || f.prefill_copies.len() != 0 || f.borrow_copies.len() != 0 || f.retire_stores.len() != 0 { return false }
+    if f.unsafe_fn || f.unsafe_ranges.len() != 0 || f.stack_check || f.max_depth != 0 || f.frame_bound >= 0 || f.masked.len() != 0 { return false }
+    key: m.names.texts[names.name_index(f.key)]
+    if !key.starts_with("function:") || !key.ends_with(">") { return false }
+    // Only ordinary top-level declarations. A path with angle brackets
+    // (including <corelib>) cannot supply an unambiguous declaration key.
+    cut: key.split_once("<") ?? return false
+    cut.before.ends_with(".{name2(m, f.name)}")
+}
+
+priv generic_row_matches: fn(m: Module, a: Int, b: Int) -> Bool {
+    if a == b { return true }
+    if a < 0 || b < 0 { return false }
+    generic_layout_matches(m.types[a], m.types[b])
+}
+
+priv generic_layout_matches: fn(a: Type2, b: Type2) -> Bool {
+    a.kind == b.kind && a.size == b.size && a.align == b.align && a.class == b.class && a.signed == b.signed && a.bits == b.bits && a.option_word == b.option_word && a.option_null == b.option_null && a.drop == b.drop && a.clone == b.clone
+}
+
+generic_signature_matches: fn(m: Module, a: Function, b: Function) -> Bool {
+    if a.name != b.name || a.source_file != b.source_file || a.line != b.line || a.retained_walk != b.retained_walk { return false }
+    if a.param_count != b.param_count || a.param_moved.len() != b.param_moved.len() || a.slot_type.len() != b.slot_type.len() { return false }
+    if !generic_row_matches(m, a.result, b.result) { return false }
+    loop i in 0..<a.param_moved.len() {
+        if a.param_moved[i] != b.param_moved[i] { return false }
+    }
+    loop i in 0..<a.slot_type.len() {
+        if a.slot_kind[i] != b.slot_kind[i] || a.slot_fixed[i] != b.slot_fixed[i] || !generic_row_matches(m, a.slot_type[i], b.slot_type[i]) { return false }
+    }
+    left: m.names.texts[names.name_index(a.key)].split_once("<") ?? return false
+    right: m.names.texts[names.name_index(b.key)].split_once("<") ?? return false
+    left.before == right.before
+}
+
 // Folds the copies among `m.functions`' bodies `functions`; returns how many
 // functions nothing reaches any more.
 identical: fn(m: ^Module, functions: ^[Function], threads: threads_mod.CompilerThreads) -> Int {
@@ -525,7 +674,7 @@ identical: fn(m: ^Module, functions: ^[Function], threads: threads_mod.CompilerT
         weight: 1 + f.op.len()
         all_weights.push(weight)
         all_total += weight
-        candidate: candidate2(f)
+        candidate: candidate2(m, f)
         if candidate && lowest < 0 { lowest = id }
         if candidate {
             total += weight

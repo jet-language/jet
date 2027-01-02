@@ -116,16 +116,40 @@ check_registration_top_level_declared: fn(type_delta: ^[foundation.InternerDelta
     capturing: shared3.core_body_capturing(program, module_index_value)
     capture_prior: if capturing { shared3.core_body_capture_open(program) } else { shared3.DemandMark{} }
     scopes.type_delta = [foundation.InternerDelta]{}
-    loaded_body: shared3.core_body_loaded(program, host_hooks, ^core_cache, module_index_value, owner_id, ^scopes.type_delta, ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
-    if !shared3.core_body_module(program.registration_graph.modules[module_index_value]) {
+    // Mirrors core_body_load's non-Core miss. Dirty modules lose their
+    // incremental hold before rechecking, so they have no packet to read.
+    core_module: shared3.core_body_module(program.registration_graph.modules[module_index_value])
+    held: module_index_value >= 0 && module_index_value < program.registration_graph.inc_held_modules.len() && program.registration_graph.inc_held_modules[module_index_value]
+    loaded_body: if core_module || held {
+        shared3.core_body_loaded(program, host_hooks, ^core_cache, module_index_value, owner_id, ^scopes.type_delta, ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
+    } else { None }
+    if !core_module {
         if loaded_body != None { result.incremental_top_level += 1 }
         if result.module_identity == program.registration_graph.entry_module_identity && shared3.program_name_text(program, function_name) == "run" {
             if loaded_body != None { result.incremental_run += 1 } else { result.checked_run += 1 }
         }
     }
-    ^checked: loaded_body ?? shared3.check_module_function(^type_delta, tables, ^ready, ^ready_deltas, item_index, scopes_changed, job, declaration, module_index_value, memory_plan, memory_position, owner_id, foundation.TFuncKind.TopLevel, false, ^environment, program, ^scopes, shared3.host_services(host_hooks), ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references, count_work, ^functions_checked)
+    // Separate packet lookup from the body check. Publication and scope
+    // draining stay outside the existing per-function measurement.
+    trace_check: trace_functions && loaded_body == None
+    // A packet replay and a fresh body check enter the same dispatcher.
+    // Report the path so nested splice spans can be attributed precisely.
+    if trace_check && trace_sink == .Val(sink) {
+        if !count_work {
+            ^at: ready.len() - 1
+            loop at >= 0 && ready[at].job_index < item_index { at -= 1 }
+            queued: at >= 0 && ready[at].job_index == item_index
+            path: if !queued { "inline" } else if scopes_changed { "recheck" } else if ready[at].native.len() > 0 { "native" } else { "decode" }
+            sink.progress("counters.sema.function.{path}", item_index, item_count)
+        }
+        sink.begin("sema.function.check", shared3.program_name_text(program, function_name), item_index, item_count)
+    }
+    ^checked: ^^loaded_body ?? shared3.check_module_function(^type_delta, tables, ^ready, ^ready_deltas, item_index, scopes_changed, job, declaration, module_index_value, memory_plan, memory_position, owner_id, foundation.TFuncKind.TopLevel, false, ^environment, program, ^scopes, shared3.host_services(host_hooks), ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references, count_work, ^functions_checked)
     if trace_functions {
-        if trace_sink == .Val(sink) { sink.end("sema.function", 1) }
+        if trace_sink == .Val(sink) {
+            if trace_check { sink.end("sema.function.check", 1) }
+            sink.end("sema.function", 1)
+        }
     }
     shared3.drain_scope_delta(program, ^result.type_delta, ^scopes, ^checked, ^function_comptime_requests, 0)
     if capturing {
@@ -137,7 +161,6 @@ check_registration_top_level_declared: fn(type_delta: ^[foundation.InternerDelta
         }
     }
     result.comptime_body_sources.extend(replace(^checked.comptime_body_sources, [shared3.ComptimeBodySource]{}))
-    result.generic_crossing_facts.push(checked.generic_crossing_facts.copy())
     result.recorded_calls.extend(replace(^checked.recorded_calls, [shared3.RecordedCall]{}))
     if checked.value == .Val(function) {
         if shared3.function_publish_return_views(program.registration_graph.interner, ^type_delta, ^scopes, ^return_view_rows, function, owner_id) {
@@ -147,8 +170,8 @@ check_registration_top_level_declared: fn(type_delta: ^[foundation.InternerDelta
     result.exact_int_reachable = result.exact_int_reachable || checked.exact_int_reachable
     result.copy_events.extend(replace(^checked.copy_events, [shared3.Event]{}))
     result.eval_answers.extend(replace(^checked.eval_answers, [shared3.Answer]{}))
-    result.call_facts.extend(function_call_facts)
-    result.comptime_requests.extend(function_comptime_requests)
+    foundation.compiler_transfer_rows<shared3.CallSiteFact>(^result.call_facts, ^function_call_facts)
+    foundation.compiler_transfer_rows<shared3.ComptimeRequest>(^result.comptime_requests, ^function_comptime_requests)
     // A failed check lowers as its typed trap in either mode (or
     // records why the trap could not be built), never as the failed
     // body; a trapped function's references are keyed in its trap
@@ -162,7 +185,7 @@ check_registration_top_level_declared: fn(type_delta: ^[foundation.InternerDelta
         if trap.in_place() == .Val(trapped) {
             shared3.drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
         } else { scopes.type_delta = [foundation.InternerDelta]{} }
-        result.name_references.extend(function_name_references)
+        foundation.compiler_transfer_rows<shared3.NameReferenceFact>(^result.name_references, ^function_name_references)
         shared3.push_stub(trap, "function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`", cause, ^result.functions, ^result.incomplete_reasons)
     } else if shared3.check_function_failed(result.diagnostics, function_diagnostic_start, pending_obligations) {
         cause: shared3.cause2([String]{}, result.diagnostics, function_diagnostic_start)
@@ -171,11 +194,11 @@ check_registration_top_level_declared: fn(type_delta: ^[foundation.InternerDelta
         if trap.in_place() == .Val(trapped) {
             shared3.drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
         } else { scopes.type_delta = [foundation.InternerDelta]{} }
-        result.name_references.extend(function_name_references)
+        foundation.compiler_transfer_rows<shared3.NameReferenceFact>(^result.name_references, ^function_name_references)
         shared3.push_stub(trap, "function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`", cause, ^result.functions, ^result.incomplete_reasons)
         result.complete = false
     } else {
-        result.name_references.extend(function_name_references)
+        foundation.compiler_transfer_rows<shared3.NameReferenceFact>(^result.name_references, ^function_name_references)
         position: result.functions.len()
         if shared3.append_function(^result.functions, ^^checked.value) {
             if checked.prelude_demands == .Val(demands) {
@@ -186,6 +209,7 @@ check_registration_top_level_declared: fn(type_delta: ^[foundation.InternerDelta
             result.incomplete_reasons.push("function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`: checked function could not be recorded")
         }
     }
+    result.generic_crossing_facts.push(^^checked.generic_crossing_facts)
     check_push_failure(^result.failure_facts, ^^checked.failure)
 }
 
@@ -626,7 +650,8 @@ check_registration_module_program: fn(type_delta: ^[foundation.InternerDelta], t
         ^referenced_owners: [names_mod.Name]{}
         state_collect_module_targets(graph.modules[module_index_value].program.items, ^state_struct_names, ^referenced_owners)
         ^bundle_items: [foundation.Item]{}
-        loop registered_module_index in 0..<graph.modules.len() {
+        bundle_count: if state_struct_names.len() == 0 && referenced_owners.len() == 0 { 0 } else { graph.modules.len() }
+        loop registered_module_index in 0..<bundle_count {
             loop item_index in 0..<graph.modules[registered_module_index].program.items.len() {
                 if state_bundle_item_relevant(graph.modules[registered_module_index].program.items[item_index], state_struct_names, referenced_owners) {
                     bundle_items.push(graph.modules[registered_module_index].program.items[item_index].copy())
@@ -822,7 +847,11 @@ check_registered_item_is_jet_function: fn(environment: ScopeEnvironment, program
     // Both stay registered. A body that reaches an unusable declaration
     // (sema_checked_unusable_bodies) is not checked either.
     if graph.modules[module_index_value].program.items[item_index] == .Func(func) {
-        return func.inline_foreign == None && !function_is_guest_import(program.registration_graph.interner.names, graph.modules[module_index_value].program.tables, func) && check_top_level_function_registered(graph, module_index_value, program_name_text(program, func.name)) && !check_unusable_body(graph, check_top_level_key(names_mod.module_text(graph.module_table, graph.modules[module_index_value].module_identity), program_name_text(program, func.name)))
+        if func.inline_foreign != None || function_is_guest_import(graph.interner.names, graph.modules[module_index_value].program.tables, func) { return false }
+        name: program_name_text(program, func.name)
+        if name == "" { return false }
+        key: check_top_level_key(names_mod.module_text(graph.module_table, graph.modules[module_index_value].module_identity), name)
+        return types.symbol_find(graph.symbols, key) != None && !check_unusable_body(graph, key)
     }
     false
 }
@@ -855,7 +884,6 @@ check_registration_top_level: fn(type_delta: ^[foundation.InternerDelta], graph:
 // (sema_check_apply_method_job).
 check_registration_method: fn(tables: foundation.ASTTables, method: MethodJob, declaration: foundation.Func, module_index_value: Int, memory_plan: Plan, ready: ^[QueuedBody], ready_deltas: ^[foundation.InternerDelta?], ordinal: Int, scopes: ^ScopeTable, environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, diagnostics: ^[foundation.Diagnostic], functions: ^[foundation.FnBody], prelude_demands: ^[Int:[PreludeConversionDemand]], type_delta: ^[foundation.InternerDelta], call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], comptime_body_sources: ^[ComptimeBodySource], generic_crossing_facts: ^[GenericCrossingFacts], failure_facts: ^[FunctionFailureFacts], recorded_calls: ^[RecordedCall], exact_int_reachable: ^Bool, copy_events: ^[Event], eval_answers: ^[Answer], core_bodies: ^[CoreBody], reasons: ^[String], faults: ^[String], pending_obligations: Bool) -> Bool {
     job: method_body_job(method)
-    label: check_registered_method_label(method, module_index_value, environment, program)
     owner_id: check_registered_function_id(job, declaration, module_index_value, environment, program)
     raw_protocol_return: check_registered_raw_protocol_return(method, module_index_value, environment, program)
     function_diagnostic_start: diagnostics.len()
@@ -891,10 +919,10 @@ check_registration_method: fn(tables: foundation.ASTTables, method: MethodJob, d
         loop diagnostic in owned_input.diagnostics { diagnostics.push(diagnostic) }
     }
     if !owned_input.memory_found {
+        label: check_registered_method_label(method, module_index_value, environment, program)
         reasons.push("{label}: the memory plan has no row for its declaration at offset {declaration.span.start}")
     }
-    base_generic_params: environment.generic_params.copy()
-    environment.generic_params = ^^owned_input.generic_params
+    base_generic_params: replace(^environment.generic_params, ^^owned_input.generic_params)
     // copy: `previous_location` restores scopes.location_function after this method's check
     // overwrites it. Jet has no exchange on a field of the write-borrowed table.
     previous_location: scopes.location_function.copy()
@@ -938,29 +966,32 @@ check_registration_method: fn(tables: foundation.ASTTables, method: MethodJob, d
     exact_int_reachable = exact_int_reachable || checked.exact_int_reachable
     copy_events.extend(^^checked.copy_events)
     eval_answers.extend(^^checked.eval_answers)
-    call_facts.extend(function_call_facts)
-    comptime_requests.extend(function_comptime_requests)
+    foundation.compiler_transfer_rows<CallSiteFact>(^call_facts, ^function_call_facts)
+    foundation.compiler_transfer_rows<ComptimeRequest>(^comptime_requests, ^function_comptime_requests)
     comptime_body_sources.extend(^^checked.comptime_body_sources)
-    generic_crossing_facts.push(checked.generic_crossing_facts.copy())
+    generic_crossing_facts.push(^^checked.generic_crossing_facts)
     recorded_calls.extend(^^checked.recorded_calls)
     // A method's failure row joins the bundle failure solve, which infers
     // the contract of an inherent method as it does a top-level function's.
     check_push_failure(^failure_facts, ^^checked.failure)
-    name_references.extend(function_name_references)
+    foundation.compiler_transfer_rows<NameReferenceFact>(^name_references, ^function_name_references)
     if !memory_complete || !owner_generic_complete {
         ^causes: [String]{}
         if !memory_complete && owned_input.memory_found { causes.push("memory plan is incomplete") }
         if !owner_generic_complete {
             causes.push("generic owner `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, owned_input.normalized_owner_type))}` could not be resolved to a registered nominal")
         }
+        label: check_registered_method_label(method, module_index_value, environment, program)
         push_stub(^^keep_going_stub, label, cause2(causes, diagnostics, function_diagnostic_start), ^functions, ^reasons)
         return false
     }
     if !checked.complete {
+        label: check_registered_method_label(method, module_index_value, environment, program)
         push_stub(^^keep_going_stub, label, cause2(checked.incomplete_reasons, diagnostics, function_diagnostic_start), ^functions, ^reasons)
         return false
     }
     if check_failed {
+        label: check_registered_method_label(method, module_index_value, environment, program)
         push_stub(^^keep_going_stub, label, cause2([String]{}, diagnostics, function_diagnostic_start), ^functions, ^reasons)
         return false
     }
@@ -975,6 +1006,7 @@ check_registration_method: fn(tables: foundation.ASTTables, method: MethodJob, d
         if checked.prelude_demands == .Val(demands) { prelude_demands[position] = demands }
         return true
     }
+    label: check_registered_method_label(method, module_index_value, environment, program)
     reasons.push("{label}: checked function could not be recorded")
     false
 }

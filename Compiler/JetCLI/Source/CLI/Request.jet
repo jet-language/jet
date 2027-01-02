@@ -2731,32 +2731,6 @@ snapshot_refused: fn(what: String, fix: String, color: Bool) -> shared5.Snapshot
     shared5.Snapshotted.Refused{output: shared5.prepare_refusal(what, fix, color)}
 }
 
-// CoreSources.jet already holds and compares every declared row, the
-// manifest and their assets. Keep only the remaining bytes here (including
-// compiler inputs outside the row list), plus the source tree's membership.
-// Like the toolchain source key, find and the walk leave dotfiles out.
-CoreInventory: struct {
-    paths: [String],
-    extra: [shared5.CoreAsset],
-}
-
-priv core_inventory: fn() -> CoreInventory {
-    ^covered: [String:Bool]{}
-    covered[shared5.CORE_MANIFEST_PATH] = true
-    loop row in foundation.ROWS { covered[row.path] = true }
-    loop path in shared5.CORE_ASSET_PATHS { covered[path] = true }
-    paths: find("toolchain:Core/**/*")
-    ^extra: [shared5.CoreAsset]{}
-    loop path in paths {
-        if covered.get(path) == None {
-            extra.push(shared5.CoreAsset{path: path.copy(), bytes: embed_bytes("toolchain:{path}")})
-        }
-    }
-    CoreInventory{paths: paths, extra: extra}
-}
-
-CORE_INVENTORY: #run core_inventory()
-
 priv CoreWalkPart: struct {
     paths: [String],
     problem: String?,
@@ -2829,7 +2803,7 @@ priv source_key_walk_parallel: fn(root: String, relative: String, paths: ^[Strin
 
 priv core_inventory_extra_chunk: fn(root: String, start: Int, end: Int) -[FS.Read]> Bool {
     loop index in start..<end {
-        file: CORE_INVENTORY.extra[index]
+        file: shared5.CORE_BUNDLE.extra[index]
         bytes: cli_files.read_bytes(shared5.authority_path(root, file.path)) !! return false
         if bytes != file.bytes { return false }
     }
@@ -2853,7 +2827,7 @@ priv core_inventory_extra_parallel: fn(root: String, bounds: [Int], at: Int) -[F
 }
 
 priv core_inventory_extra_check: fn(root: String, extra_parts: Int) -[FS.Read]> Bool {
-    extra_len: CORE_INVENTORY.extra.len()
+    extra_len: shared5.CORE_BUNDLE.extra.len()
     if extra_len == 0 { return true }
     parts: if extra_parts < extra_len { extra_parts } else { extra_len }
     if parts <= 1 {
@@ -2870,8 +2844,8 @@ priv core_inventory_matches: fn(root: String, max_threads: Int?{None}) -[FS.Read
     cores: max_threads ?? cli_sys.cpu_count()
     parts: if cores < 16 { cores } else { 16 }
     ^paths: [String]{}
-    paths.try_reserve(CORE_INVENTORY.paths.len()) !! ()
-    extra_len: CORE_INVENTORY.extra.len()
+    paths.try_reserve(shared5.CORE_BUNDLE.paths.len()) !! ()
+    extra_len: shared5.CORE_BUNDLE.extra.len()
     if extra_len > 0 && parts > 1 {
         walk_parts: if parts > 2 { parts - parts /% 2 } else { 1 }
         extra_parts: if parts > 2 { parts /% 2 } else { 1 }
@@ -2883,14 +2857,14 @@ priv core_inventory_matches: fn(root: String, max_threads: Int?{None}) -[FS.Read
             extra_ok = threads_mod.compiler_threads_joined(extra_task)
         }
         if walk_err != None || !extra_ok { return false }
-        if paths.len() != CORE_INVENTORY.paths.len() { return false }
+        if paths.len() != shared5.CORE_BUNDLE.paths.len() { return false }
         paths.sort()
-        return paths == CORE_INVENTORY.paths
+        return paths == shared5.CORE_BUNDLE.paths
     }
     if source_key_walk_parallel(root, "Core", ^paths, parts) != None { return false }
-    if paths.len() != CORE_INVENTORY.paths.len() { return false }
+    if paths.len() != shared5.CORE_BUNDLE.paths.len() { return false }
     paths.sort()
-    if paths != CORE_INVENTORY.paths { return false }
+    if paths != shared5.CORE_BUNDLE.paths { return false }
     core_inventory_extra_check(root, parts)
 }
 
@@ -3777,6 +3751,27 @@ package_name_problem: fn(root: String, required: Bool{false}) -[FS]> foundation.
     shared4.check_file_names(inventory.paths)
 }
 
+// Keep file order and first-error precedence. Charge a small fixed cost
+// for opening each file so empty files also share the workers.
+priv walk_read_bounds: fn(pending: [PendingSourceFile], parts: Int) -> [Int] {
+    ^weight: 0
+    loop item in pending { weight += item.stat.size + 4096 }
+    ^bounds: [Int]{0}
+    ^at: 0
+    ^used: 0
+    loop part in 1..<parts {
+        target: weight * part /% parts
+        stop: pending.len() - (parts - part)
+        loop at < stop && (at == bounds[part - 1] || used < target) {
+            used += pending[at].stat.size + 4096
+            at += 1
+        }
+        bounds.push(at)
+    }
+    bounds.push(pending.len())
+    ^^bounds
+}
+
 walk_sources: fn(root: String, relative: String, depth: Int, files: ^[shared4.AuthorizedSourceFile], directories: ^[identity_mod.AuthorizedDirectory], retain_directories: Bool, budget: ^SourceBudget, max_threads: Int{1}) -[FS]> String? {
     if relative != "" {
         if package_name_problem(root, budget.package_root) == .Val(problem) {
@@ -3838,10 +3833,7 @@ walk_sources: fn(root: String, relative: String, depth: Int, files: ^[shared4.Au
         if count >= 4 && max_threads > 1 {
             half: (count + 1) /% 2
             parts: if max_threads < half { max_threads } else { half }
-            ^bounds: [Int]{}
-            loop at in 0..<(parts + 1) {
-                bounds.push(count * at /% parts)
-            }
+            bounds: walk_read_bounds(collected.pending, parts)
             ^results: [WalkReadPart?]{}
             results.try_reserve(parts) !! ()
             loop _ in 0..<parts { results.push(None) }
@@ -4203,8 +4195,8 @@ BatchHostFacts: struct {
     keep_going_report: String?,
 }
 
-// Probes process-wide host facts once for `workspace_root` (resolving opt-in
-// incremental caching strictly OFF by default, and keep-going controls when
+// Probes process-wide host facts once for `workspace_root` (resolving
+// incremental caching for builds and checks, and keep-going controls when
 // `resolve_keep_going` is true for batched compiles).
 batch_host_facts_prepare: fn(workspace_root: String, resolve_keep_going: Bool{false}) -> BatchHostFacts {
     host_os: cli_sys.name()
@@ -4220,7 +4212,7 @@ batch_host_facts_prepare: fn(workspace_root: String, resolve_keep_going: Bool{fa
     settled_verify: control_on("opt_verify")
     tests_optional_env: cli_sys.get(TEST_SUITE_ENV) != None || cli_sys.get(ENV) != None || evidence_io.handoff_get(TEST_WORKSPACE_MEMBER_KEY) != None
     inc_session: session4(compiler_identity)
-    receipt_dir: session_dir(inc_session, workspace_root)
+    receipt_dir: writable_inc_dir(session_dir(inc_session, workspace_root))
     inc_dir: if parts_kept() { receipt_dir.copy() } else { "" }
     inc_cid: if receipt_dir != "" { "{inc_session.compiler_identity}" } else { "" }
     ^context: ""
@@ -4674,7 +4666,7 @@ compile_prepared: fn(prepared: ^^Prepared, trace_sink: TraceSink?, settings: [bu
                             ^b: ^^bodies
                             b.head.context = core_bodies_context(b.head.context, selected.profile)
                             selected.host_hooks.core_bodies = Val(^^b)
-                            selected.host_hooks.core_bodies_records = ^^lent_bodies.records
+                            selected.host_hooks.core_bodies_records = if lent_bodies.records_at == .Val(offset) { Val(CoreBodiesRecords{at: offset}) } else { None }
                         }
                     }
                 } else if core_bodies_lend(^selected) == .Val(problem) {
@@ -4727,7 +4719,8 @@ compile_executable_file: fn(file: String, entry: String?, color: Bool, threads: 
 // request would be copied, with the loaded program and the lent part in it.
 priv CoreBodiesLent: struct {
     bodies: shared3_mod.CoreBodies?,
-    records: shared3_mod.Records?,
+    // Construct the host reader on the receiving task.
+    records_at: Int?,
     problem: String?,
 }
 
@@ -4776,6 +4769,23 @@ priv core_exports_index_cached: fn() -> Shared<shared3.CoreExportsIndex>? {
     Val(CORE_EXPORTS_CACHE.copy())
 }
 
+// A cache hit needs no Core index. For uncached builds, construct the
+// immutable index beside source authorization. Binding still verifies the
+// selected toolchain before the request may use the index.
+build_snapshot: fn(file: String, color: Bool, threads: Int?, options: build_options.BuildOptions) -> Snapshotted {
+    width: threads ?? cli_sys.cpu_count()
+    if width < 3 || options.deep_checks.all || options.deep_checks.scopes.len() > 0 || !runtime_embedded() || core_exports_cache_ready() || session4(None).enabled {
+        return prepare_snapshot(file, file, [source_documents.SourceDocument]{}, color, threads: threads)
+    }
+    ^snapshots: [Snapshotted]{}
+    build_source_prep: #Task(.Group) {
+        indexing: #Task core_exports_index_cached()
+        snapshots.push(prepare_snapshot(file, file, [source_documents.SourceDocument]{}, color, threads: Val(width - 1)))
+        _: threads_mod.compiler_threads_joined(indexing)
+    }
+    threads_mod.compiler_threads_taken(^snapshots)
+}
+
 priv maybe_core_exports_index: fn(want: Bool) -> Shared<shared3.CoreExportsIndex>? {
     if !want { return None }
     core_exports_index_cached()
@@ -4789,12 +4799,12 @@ priv maybe_core_jci_lend: fn(want: Bool) -> CoreJCILent? {
 priv core_bodies_lend_prepare: fn() -> CoreBodiesLent {
     lent: runtime_part(CORE_BODIES_FILE)
     size: lent.len()
-    bodies: core_bodies.read3(^^lent) ?? return CoreBodiesLent{bodies: None, records: None, problem: Val("this jet's Core bodies part `{CORE_BODIES_FILE}` has no header a compile reads")}
+    bodies: core_bodies.read3(^^lent) ?? return CoreBodiesLent{bodies: None, records_at: None, problem: Val("this jet's Core bodies part `{CORE_BODIES_FILE}` has no header a compile reads")}
     part: loader_mod.x64_image_part_file("{RUNTIME_PART_PREFIX}{CORE_BODIES_FILE}")
     if part == .Val(found) && found.size == size {
-        return CoreBodiesLent{bodies: Val(^^bodies), records: Val(CoreBodiesRecords{at: found.at}), problem: None}
+        return CoreBodiesLent{bodies: Val(^^bodies), records_at: Val(found.at), problem: None}
     }
-    CoreBodiesLent{bodies: Val(^^bodies), records: None, problem: None}
+    CoreBodiesLent{bodies: Val(^^bodies), records_at: None, problem: None}
 }
 
 priv maybe_core_bodies_lend: fn(want: Bool) -> CoreBodiesLent? {
@@ -5381,7 +5391,7 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
     req_limit: threads_mod.compiler_threads_limit(selected.compiler_threads)
     verify_cap: if req_limit > 4 { req_limit - 2 } else { req_limit }
     verify_threads: Val(verify_cap)
-    scan_parts: if req_limit > 4 { 4 } else { req_limit }
+    scan_parts: if req_limit > 16 { 16 } else { req_limit }
     want_hooked: options.command == "build"
     want_moment: !options.compiler_events && known_moment_hooks == None
     ^hooked: false
@@ -5397,8 +5407,9 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
             verify_task: #Task maybe_verify_core(want_verify, tc, verify_threads)
             exports_task: #Task maybe_core_exports_index(want_exports)
             scan_task: #Task snapshot_scan_request_flags(snapshot, want_hooked, want_moment, scan_parts)
+            bodies_task: #Task maybe_core_bodies_lend(want_exports)
             pre_jci = maybe_core_jci_lend(want_jci)
-            pre_bodies = maybe_core_bodies_lend(want_exports)
+            pre_bodies = threads_mod.compiler_threads_joined(bodies_task)
             scanned: threads_mod.compiler_threads_joined(scan_task)
             hooked = scanned.hooked
             if want_moment { has_moment_hooks = scanned.has_moment }
@@ -5410,8 +5421,9 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
         req_prep_exports: #Task(.Group) {
             exports_task: #Task maybe_core_exports_index(true)
             scan_task: #Task snapshot_scan_request_flags(snapshot, want_hooked, want_moment, scan_parts)
+            bodies_task: #Task maybe_core_bodies_lend(true)
             pre_jci = maybe_core_jci_lend(want_jci)
-            pre_bodies = maybe_core_bodies_lend(true)
+            pre_bodies = threads_mod.compiler_threads_joined(bodies_task)
             scanned: threads_mod.compiler_threads_joined(scan_task)
             hooked = scanned.hooked
             if want_moment { has_moment_hooks = scanned.has_moment }
@@ -5557,8 +5569,18 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
         compiled_request.host_hooks.core_seal = Val(CoreSealRead{})
         keep_level: shared5.native_level(options)
         keep_opt: shared5.opt_options2(keep_level, options)
-        if compiled_request.incremental_dir == "" && keep_level <= 0 && !keep_opt.verify && !keep_opt.stress && keep_opt.dump == "" && build_options.options_value(options, "output_kind") == "executable" && build_options.options_value(options, "linkage") != "dynamic" {
+        if keep_level <= 0 && cli_sys.get(environment_names.ENV_JET_X64_EMIT_LOG_REPORT) == None && !keep_opt.verify && !keep_opt.stress && keep_opt.dump == "" && build_options.options_value(options, "output_kind") == "executable" && build_options.options_value(options, "linkage") != "dynamic" {
             compiled_request.allow_keep_direct = true
+            // Direct requires a fresh checked Walk tape. The driver's body
+            // receipts cannot supply it. Keep the host artifact cache, graph
+            // destination and native store independent of frontend replay.
+            if compiled_request.incremental_dir != "" && !parts_compared() {
+                compiled_request.incremental_dir = ""
+                compiled_request.receipt_dir = ""
+                compiled_request.receipt_context = ""
+                compiled_request.target_body_dir = ""
+                compiled_request.target_body_identity = ""
+            }
         }
     }
     ExecutableRequest{request: ^^compiled_request, logged: logged, hooked: hooked, change_log: change_log, changes: changes, built_in: built_in, stock: stock, pre_bodies: ^^pre_bodies}
@@ -5600,7 +5622,7 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
                             ^b: ^^bodies
                             b.head.context = core_bodies_context(b.head.context, compiled_request.profile)
                             compiled_request.host_hooks.core_bodies = Val(^^b)
-                            compiled_request.host_hooks.core_bodies_records = ^^lent_bodies.records
+                            compiled_request.host_hooks.core_bodies_records = if lent_bodies.records_at == .Val(offset) { Val(CoreBodiesRecords{at: offset}) } else { None }
                         }
                     }
                 } else if core_bodies_lend(^compiled_request) == .Val(problem) {
@@ -6451,7 +6473,7 @@ trace_adopt: fn(trace_sink: TraceSink?) {
 // `trace.flushes` (the blocks written, this last one included), the readable
 // stream's summary (jet_cli_trace_summary), then every waiting event. An
 // event after it is written at once.
-trace_finish: fn(sink: TraceSink) -[IO, Env, FS, Time, State.Replace]> {
+trace_finish: fn(sink: TraceSink, exiting: Bool{false}) -[IO, Env, FS, Time, State.Replace]> {
     totals: trace_totals(sink.state)
     sink.counter("counters.trace.bytes", totals.bytes)
     sink.counter("counters.trace.flushes", totals.flushes + 1)
@@ -6460,6 +6482,11 @@ trace_finish: fn(sink: TraceSink) -[IO, Env, FS, Time, State.Replace]> {
     if summary != "" { trace_write(sink.target, ^permit.value, summary) }
     permit.value.finished = true
     trace_drain(sink.target, ^permit.value)
+    if exiting {
+        // No late event may reopen the stream or redirect it to stderr.
+        permit.value.writing = false
+        permit.value.writer = None
+    }
 }
 
 // Appends `text` (each call opens, writes, flushes and closes, so every event

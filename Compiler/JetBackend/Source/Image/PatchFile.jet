@@ -785,40 +785,63 @@ priv patch_shift_jetline_rows: fn(rows: [U8], delta: Int) -> [U8] {
     out
 }
 
-// Check whether a record in a linked `.debug_jetline` block has an inline entry
-// in the block's appendix (bytes between the last record's rows and `strings`).
-priv patch_jetline_has_inline: fn(table: [U8], block_start: Int, target_pc: Int) -> Bool {
-    if block_start + 20 > table.len() { return false }
-    end: block_start + 4 + patch_u32(table, block_start)
-    if end > table.len() { return false }
-    count: patch_u32(table, block_start + 4)
-    strings: block_start + patch_u32(table, block_start + 8)
-    ^addr: patch_u64(table, block_start + 12)
-    ^cursor: block_start + 20
-    ^match_pos: -1
-    loop idx in 0..<count {
-        if cursor >= end { break }
-        low: addr + jetline.x64_jetline_sleb(table, ^cursor)
-        high: low + common.link_debug_uleb(table, ^cursor)
-        ^_: common.link_debug_uleb(table, ^cursor)
-        ^_: common.link_debug_uleb(table, ^cursor)
-        ^_: common.link_debug_uleb(table, ^cursor)
-        rlen: common.link_debug_uleb(table, ^cursor)
-        if target_pc >= low && target_pc < high && match_pos < 0 { match_pos = idx }
-        cursor += rlen
-        addr = high
+// Resolve only requested PCs. Block 0 can overlap later blocks, so retain
+// the first matching function globally and the first match per block for
+// inline refusal. Ranges are half-open and the table need not be sorted.
+priv PatchLineIndex: struct {
+    functions: [Int:Int],
+    inlined: [Int:Bool],
+}
+
+priv patch_line_index: fn(lines: jetline.X64Jetline, pcs: [Int]) -> PatchLineIndex? {
+    ^out: PatchLineIndex{functions: [Int:Int]{}, inlined: [Int:Bool]{}}
+    if pcs.len() == 0 { return Val(^^out) }
+    ^block: 0
+    ^first: 0
+    loop block + 20 <= lines.table.len() {
+        end: block + 4 + patch_u32(lines.table, block)
+        count: patch_u32(lines.table, block + 4)
+        strings: block + patch_u32(lines.table, block + 8)
+        if end < block + 20 || end > lines.table.len() || strings > end || first + count > lines.functions.len() { return None }
+        ^cursor: if count == 0 { block + 20 } else { lines.functions[first + count - 1].rows_end }
+        if cursor > strings { return None }
+        ^inline_rows: [Int:Bool]{}
+        loop cursor < strings {
+            row: common.link_debug_uleb(lines.table, ^cursor)
+            if row < 0 || row >= count { return None }
+            inline_rows[row] = true
+            sites: common.link_debug_uleb(lines.table, ^cursor)
+            if sites < 0 || sites * 5 > strings - cursor { return None }
+            loop _ in 0..<(sites * 5) { ^_: common.link_debug_uleb(lines.table, ^cursor) }
+            runs: common.link_debug_uleb(lines.table, ^cursor)
+            if runs < 0 || runs * 3 > strings - cursor { return None }
+            loop _ in 0..<(runs * 3) { ^_: common.link_debug_uleb(lines.table, ^cursor) }
+        }
+        if cursor != strings { return None }
+        ^seen: [Int:Bool]{}
+        loop row in 0..<count {
+            f: lines.functions[first + row]
+            if f.high <= pcs[0] || f.low > pcs[pcs.len() - 1] { skip }
+            ^lo: 0
+            ^hi: pcs.len()
+            loop lo < hi {
+                mid: (lo + hi) >> 1
+                if pcs[mid] < f.low { lo = mid + 1 } else { hi = mid }
+            }
+            loop lo < pcs.len() && pcs[lo] < f.high {
+                pc: pcs[lo]
+                if !seen.has_key(pc) {
+                    seen[pc] = true
+                    if !out.functions.has_key(pc) { out.functions[pc] = first + row }
+                    if inline_rows.has_key(row) { out.inlined[pc] = true }
+                }
+                lo += 1
+            }
+        }
+        first += count
+        block = end
     }
-    if match_pos < 0 || cursor >= strings { return false }
-    // Walk inline appendix entries: uleb(record_pos), uleb(sites), sites*5 ulebs, uleb(runs), runs*3 ulebs.
-    loop cursor < strings {
-        rec_pos: common.link_debug_uleb(table, ^cursor)
-        if rec_pos == match_pos { return true }
-        sites: common.link_debug_uleb(table, ^cursor)
-        loop _ in 0..<(sites * 5) { ^_: common.link_debug_uleb(table, ^cursor) }
-        runs: common.link_debug_uleb(table, ^cursor)
-        loop _ in 0..<(runs * 3) { ^_: common.link_debug_uleb(table, ^cursor) }
-    }
-    false
+    Val(^^out)
 }
 
 priv patch_file_index: fn(files: ^[String], seen: ^[String:Int], path: String) -> Int {
@@ -1122,11 +1145,8 @@ priv patch_zone_in_range: fn(zone_vas: [Int], start: Int, end: Int) -> Int {
     -1
 }
 
-// Patch an existing static x86-64 ELF dev executable in place (or via fresh
-// inode copy on ETXTBSY). Returns `patched: false` with `refused_reason` on
-// any condition it cannot prove safe. Pre-write validation refusals leave
-// `req.path` untouched; a failure during the staging/write phase can leave
-// `req.path` absent, so on any `patched: false` the caller must link in full.
+// Patch a private sibling copy. Every refusal leaves the published executable
+// in place, including failures while writing overflow arenas or ELF headers.
 x64_patch_executable: fn(req: X64PatchRequest) -[FS, Env, State.Read, State.Replace]> X64PatchResult {
     if req.path == "" { return patch_refuse("empty executable path") }
     if req.state_key == "" { return patch_refuse("empty state_key") }
@@ -1581,7 +1601,16 @@ x64_patch_executable: fn(req: X64PatchRequest) -[FS, Env, State.Read, State.Repl
         if req.line_shifts.len() > 0 {
             jl_hdr: view.headers[view.jl_shidx]
             old_jl_bytes: patch_files.read_at(req.path, jl_hdr.offset, jl_hdr.size) !! return patch_refuse("couldn't read .debug_jetline: {err:Debug}")
-            parsed_jl: jetline.x64_jetline_parse(old_jl_bytes.copy())
+            parsed_jl: jetline.x64_jetline_parse(^^old_jl_bytes)
+            ^pcs: [Int]{}
+            loop (si, shift) in req.line_shifts {
+                if shift.explicit { skip }
+                sym: shifted_syms[si]
+                ri: rec_by_idx.get(sym.index) ?? -1
+                pcs.push(if ri < 0 { sym.value } else { meta.records[ri].cur_va })
+            }
+            pcs.sort()
+            line_index: patch_line_index(parsed_jl, pcs) ?? return patch_refuse("invalid .debug_jetline appendix")
             loop (si_idx, shift) in req.line_shifts {
                 sym: shifted_syms[si_idx]
                 ^ri: rec_by_idx.get(sym.index) ?? -1
@@ -1619,18 +1648,12 @@ x64_patch_executable: fn(req: X64PatchRequest) -[FS, Env, State.Read, State.Repl
                                 }
                             }
                             else -> {
-                                ^b_at: 0
-                                loop b_at + 20 <= old_jl_bytes.len() {
-                                    if patch_jetline_has_inline(old_jl_bytes, b_at, meta.records[ri].cur_va) {
-                                        return patch_refuse("delta_lines refused on `{shift.symbol}` with inline entries; supply explicit lines")
-                                    }
-                                    b_len: patch_u32(old_jl_bytes, b_at)
-                                    if b_len < 16 { break }
-                                    b_at += 4 + b_len
+                                if line_index.inlined.has_key(meta.records[ri].cur_va) {
+                                    return patch_refuse("delta_lines refused on `{shift.symbol}` with inline entries; supply explicit lines")
                                 }
                             }
                         }
-                        found_idx: jetline.x64_jetline_find(parsed_jl, meta.records[ri].cur_va)
+                        found_idx: line_index.functions.get(meta.records[ri].cur_va) ?? -1
                         if found_idx < 0 { return patch_refuse("line-shifted function `{shift.symbol}` not found in .debug_jetline") }
                         jf: parsed_jl.functions[found_idx]
                         old_rows: parsed_jl.table[jf.rows..<jf.rows_end].copy()
@@ -1856,39 +1879,31 @@ x64_patch_executable: fn(req: X64PatchRequest) -[FS, Env, State.Read, State.Repl
     common.link_put16(^new_ehdr, 56, new_phnum)
     common.link_elf_sections(^new_ehdr, new_shoff, new_shnum)
 
-    // 17. Busy (ETXTBSY) probe & atomic staging write.
-    pid: patch_sys.pid()
-    ^staging: ""
-    ^copied_on_busy: false
-    if {
-        patch_files.write_at(req.path, 0, [U8]{}) == .Err(_) -> {
-            // Old binary is running (ETXTBSY) or unwritable: copy to a fresh inode.
-            staging = "{req.path}.{pid}.new"
-            patch_files.copy(req.path, staging) !! return patch_refuse("old executable is busy and copy failed: {err:Debug}")
-            copied_on_busy = true
-        }
-        else -> {
-            staging = "{req.path}.{pid}.patch"
-            patch_files.rename(req.path, staging) !! return patch_refuse("couldn't stage old executable: {err:Debug}")
-        }
+    // 17. Reserve staging exclusively. Never rename away the live image.
+    parent: patch_files.dirname(req.path)
+    folder: patch_files.open_directory(if parent == "" { "." } else { parent }) !! return patch_refuse("cannot open output directory")
+    stage_name: ".jet-patch-{patch_sys.pid()}"
+    stage_dir: folder.create_directory(stage_name, mode: Val(0o700)) !! return patch_refuse("cannot reserve patch staging directory")
+    staging: "{stage_dir.path}/image"
+    #Defer {
+        patch_files.remove(staging).drop("published or discarded patch")
+        folder.remove_directory(stage_name).drop("discard empty patch directory")
     }
-    stats.copied_on_busy = copied_on_busy
+    stats.copied_on_busy = patch_files.write_at(req.path, 0, [U8]{}) == .Err(_)
+    patch_files.copy(req.path, staging) !! return patch_refuse("couldn't stage old executable: {err:Debug}")
+    stats.bytes_written += st.size
+    if x64_patch_file_stamp(req.path) != cur_stamp { return patch_refuse("executable changed during staging") }
 
-    // On first patch, initialize P1/P3/P2 backing bytes and copy .debug_jetline & .debug_line once.
-    // On any failure after staging, remove `staging` so no half-written file stays behind;
-    // the caller sees `patched: false` (and absent `req.path` if not busy) and links in full.
     if first_patch {
         ^zeros_p13: [U8]{}
         common.link_pad_to(^zeros_p13, X64_PATCH_P1_SIZE + X64_PATCH_P3_SIZE, 0)
         if patch_files.write_at(staging, meta.p1_file_off, zeros_p13) == .Err(err) {
-            patch_files.remove(staging).drop("cleanup failed staging")
             return patch_refuse("couldn't allocate P1/P3 arenas: {err:Debug}")
         }
         stats.bytes_written += zeros_p13.len()
         if view.jl_shidx >= 0 {
             jl_copy_err: patch_copy_range(staging, view.headers[view.jl_shidx].offset, meta.jl_file_off + X64_PATCH_JL_BLOCK0_CAP, meta.jl_base_size)
             if jl_copy_err != "" {
-                patch_files.remove(staging).drop("cleanup failed staging")
                 return patch_refuse(jl_copy_err)
             }
             stats.bytes_written += meta.jl_base_size
@@ -1896,13 +1911,11 @@ x64_patch_executable: fn(req: X64PatchRequest) -[FS, Env, State.Read, State.Repl
         if view.dl_shidx >= 0 {
             dl_copy_err: patch_copy_range(staging, view.headers[view.dl_shidx].offset, meta.dl_file_off, meta.dl_base_size)
             if dl_copy_err != "" {
-                patch_files.remove(staging).drop("cleanup failed staging")
                 return patch_refuse(dl_copy_err)
             }
             ^dl_slack: [U8]{}
             common.link_pad_to(^dl_slack, X64_PATCH_DL_SLACK_CAP, 0)
             if patch_files.write_at(staging, meta.dl_file_off + meta.dl_base_size, dl_slack) == .Err(err) {
-                patch_files.remove(staging).drop("cleanup failed staging")
                 return patch_refuse("couldn't reserve .debug_line slack: {err:Debug}")
             }
             stats.bytes_written += meta.dl_base_size + dl_slack.len()
@@ -1915,7 +1928,6 @@ x64_patch_executable: fn(req: X64PatchRequest) -[FS, Env, State.Read, State.Repl
         if p2_map_size > pad_from {
             common.link_pad_to(^p2_pad, p2_map_size - pad_from, 0xcc)
             if patch_files.write_at(staging, meta.p2_file_off + pad_from, p2_pad) == .Err(err) {
-                patch_files.remove(staging).drop("cleanup failed staging")
                 return patch_refuse("couldn't pad P2: {err:Debug}")
             }
             stats.bytes_written += p2_pad.len()
@@ -1924,30 +1936,22 @@ x64_patch_executable: fn(req: X64PatchRequest) -[FS, Env, State.Read, State.Repl
 
     loop w in writes {
         if patch_files.write_at(staging, w.offset, w.bytes) == .Err(err) {
-            patch_files.remove(staging).drop("cleanup failed staging")
             return patch_refuse("couldn't apply patch at {w.offset}: {err:Debug}")
         }
         stats.bytes_written += w.bytes.len()
     }
     if patch_files.write_at(staging, eof_at, eof_bytes) == .Err(err) {
-        patch_files.remove(staging).drop("cleanup failed staging")
         return patch_refuse("couldn't write EOF metadata: {err:Debug}")
     }
     stats.bytes_written += eof_bytes.len()
     if patch_files.write_at(staging, 0, new_ehdr) == .Err(err) {
-        patch_files.remove(staging).drop("cleanup failed staging")
         return patch_refuse("couldn't update ELF header: {err:Debug}")
     }
     stats.bytes_written += new_ehdr.len()
 
-    if copied_on_busy {
-        if patch_files.set_mode(staging, 0o755) == .Err(err) {
-            patch_files.remove(staging).drop("cleanup failed copy")
-            return patch_refuse("couldn't chmod patched copy: {err:Debug}")
-        }
-    }
+    patch_files.set_mode(staging, st.mode & 0o777) !! return patch_refuse("couldn't chmod patched copy: {err:Debug}")
+    if x64_patch_file_stamp(req.path) != cur_stamp { return patch_refuse("executable changed before publication") }
     if patch_files.rename(staging, req.path) == .Err(err) {
-        patch_files.remove(staging).drop("cleanup failed staging")
         return patch_refuse("couldn't publish patched executable: {err:Debug}")
     }
     new_stamp: x64_patch_file_stamp(req.path)
@@ -2353,6 +2357,16 @@ priv _test_build_linked_exe: fn(worker_code: [U8], worker_relocs: [emission.X64R
         debug: emission.X64FunctionDebug{lines: base_lines, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
         source: emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
     }
+
+    // A staging collision must not remove the live executable or reuse
+    // another publisher's directory.
+    held_stage: "{scratch.path}/.jet-patch-{patch_sys.pid()}"
+    patch_files.create_dir_all(held_stage) !! panic("hold staging directory")
+    refused: x64_patch_executable(X64PatchRequest{path: exe_path.copy(), expected_stamp: stamp.copy(), state_key: "sk", runtime_key: "rk", changed_functions: [X64PatchFunction]{dummy_fn.copy()}, debug_files: [String]{"app.jet"}})
+    assert(!refused.patched && refused.refused_reason.contains("staging"))
+    assert_eq(x64_patch_file_stamp(exe_path), stamp)
+    assert_eq(patch_files.read_bytes(exe_path) !! panic("read original"), base_bytes)
+    patch_files.remove_dir(held_stage) !! panic("release staging directory")
 
     // Wrong identity stamp.
     ^bad_stamp: stamp.copy()

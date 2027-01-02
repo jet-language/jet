@@ -1,0 +1,329 @@
+#!/usr/bin/env jet
+// Run from the repository root with exclusive access to the compiler caches.
+// JET=/path/to/jet jet Tools/Perf/ColdSpeedRatchet.jet [--check | --ratchet] [--strict-10s] [--cli | --b40 | --all]
+use {
+    files: core.files
+    process: core.process
+    roots: "Roots"
+    term: core.term
+    time: core.time
+}
+
+RATCHET_PATH: "Tools/Perf/cold-speed-ratchet.tsv"
+
+EXPECTED_HEADER: "metric\tabs_ceiling_ms\tlast_measured_ms\tnotes"
+
+Row: struct {
+    metric: String,
+    ceiling_ms: Int,
+    last_measured_ms: Int,
+    notes: String,
+}
+
+fail: fn(message: String) -[IO]> Int {
+    term.eprint("cold speed ratchet: {message}")
+    1
+}
+
+parse_int: fn(text: String) -> Int? {
+    if Int.parse(text.trim()) == {
+        .Ok(value) -> Val(value)
+        .Err(_) -> None
+    }
+}
+
+split_lines: fn(text: String) -> [String] {
+    bytes: text.bytes()
+    ^lines: [String]{}
+    ^start: 0
+    loop index in 0..<bytes.len() {
+        if bytes[index] == U8{10} {
+            lines.push(String.from_bytes_lossy(bytes[start..<index]))
+            start = index + 1
+        }
+    }
+    if start < bytes.len() {
+        lines.push(String.from_bytes_lossy(bytes[start..<bytes.len()]))
+    }
+    lines
+}
+
+split_tabs: fn(line: String) -> [String] {
+    bytes: line.bytes()
+    ^cols: [String]{}
+    ^start: 0
+    loop index in 0..<bytes.len() {
+        if bytes[index] == U8{9} {
+            cols.push(String.from_bytes_lossy(bytes[start..<index]))
+            start = index + 1
+        }
+    }
+    cols.push(String.from_bytes_lossy(bytes[start..<bytes.len()]))
+    cols
+}
+
+ParseResult: struct {
+    rows: [Row],
+    error: String,
+}
+
+parse_ratchet: fn(text: String) -> ParseResult {
+    lines: split_lines(text)
+    ^header_seen: false
+    ^rows: [Row]{}
+    loop raw in lines {
+        line: raw.trim_end().copy()
+        if line == "" || line.starts_with("#") { skip }
+        if !header_seen {
+            if line != EXPECTED_HEADER {
+                return ParseResult{rows: [Row]{}, error: "schema drifted: expected `{EXPECTED_HEADER}`, got `{line}`"}
+            }
+            header_seen = true
+            skip
+        }
+        cols: split_tabs(line)
+        if cols.len() != 4 {
+            return ParseResult{rows: [Row]{}, error: "malformed ratchet row: `{line}`"}
+        }
+        ceiling: parse_int(cols[1]) ?? return ParseResult{rows: [Row]{}, error: "invalid ceiling in `{line}`"}
+        last: parse_int(cols[2]) ?? return ParseResult{rows: [Row]{}, error: "invalid last_measured in `{line}`"}
+        if ceiling <= 0 || last < -1 || row_ceiling(rows, cols[0]) != None {
+            return ParseResult{rows: [Row]{}, error: "invalid or duplicate metric in `{line}`"}
+        }
+        rows.push(Row{metric: cols[0].copy(), ceiling_ms: ceiling, last_measured_ms: last, notes: cols[3].copy()})
+    }
+    if !header_seen { return ParseResult{rows: [Row]{}, error: "missing header row"} }
+    ParseResult{rows: rows, error: ""}
+}
+
+row_ceiling: fn(rows: [Row], metric: String) -> Int? {
+    loop row in rows {
+        if row.metric == metric { return Val(row.ceiling_ms) }
+    }
+    None
+}
+
+// Monotonic ratchet update: lowers a ceiling only when `measured_ms + margin_ms`
+// is strictly below the existing ceiling; never raises any ceiling.
+ratchet_apply: fn(rows: ^[Row], metric: String, measured_ms: Int, margin_ms: Int) {
+    loop i in 0..<rows.len() {
+        if rows[i].metric == metric {
+            rows[i].last_measured_ms = measured_ms
+            candidate: measured_ms + margin_ms
+            if candidate < rows[i].ceiling_ms { rows[i].ceiling_ms = candidate }
+            return
+        }
+    }
+}
+
+format_ratchet: fn(rows: [Row]) -> String {
+    ^out: "{EXPECTED_HEADER}\n"
+    loop row in rows {
+        out = "{out}{row.metric}\t{row.ceiling_ms}\t{row.last_measured_ms}\t{row.notes}\n"
+    }
+    out
+}
+
+PHASES: [String]{"sema.finalize", "ir.opt.verify_own", "comptime", "ir.build", "register", "ir.x64", "load"}
+LABELS: [String]{"finalize", "verify_own", "comptime", "ir_build", "register", "x64", "load"}
+
+ColdTrace: struct {
+    internal_ms: Int,
+    phases_ms: [Int],
+    hit: Bool,
+    taken: Int,
+    left: Int,
+}
+
+// Jet's trace writer emits one compact event per line, sometimes without
+// a closing array bracket. Match the category to exclude same-name bodies.
+number_field: fn(line: String, key: String) -> Int {
+    pair: line.split_once(key) ?? return -1
+    bytes: pair.after.bytes()
+    ^i: 0
+    loop i < bytes.len() && (bytes[i] == U8{32} || bytes[i] == U8{9}) { i += 1 }
+    start: i
+    ^value: 0
+    loop i < bytes.len() && bytes[i] >= U8{48} && bytes[i] <= U8{57} {
+        value = value * 10 + (Int{bytes[i]} - 48)
+        i += 1
+    }
+    if i > start { value } else { -1 }
+}
+
+scan_trace: fn(text: String) -> ColdTrace {
+    ^starts: [loop _ in PHASES { -1 }]
+    ^elapsed: [loop _ in PHASES { -1 }]
+    ^end_us: 0
+    ^hit: false
+    ^taken: -1
+    ^left: -1
+    loop line in text.split("\n") {
+        ts: number_field(line, "\"ts\":")
+        complete: line.contains("\"ph\":\"X\"")
+        dur: if complete { number_field(line, "\"dur\":") } else { 0 }
+        if ts >= 0 && ts + dur > end_us { end_us = ts + dur }
+        if line.contains("\"ph\":\"C\"") {
+            if line.contains("\"name\":\"inc.build_hit\"") || line.contains("\"name\":\"devworld.hit\"") || line.contains("\"name\":\"ir.x64.inc_hits\"") || line.contains("\"name\":\"devpatch.in_place\"") || line.contains("\"name\":\"devpatch.moved\"") {
+                if number_field(line, "\"value\":") != 0 { hit = true }
+            }
+            if line.contains("\"name\":\"walk.taken_bodies\"") { taken = number_field(line, "\"value\":") }
+            if line.contains("\"name\":\"walk.left_bodies\"") { left = number_field(line, "\"value\":") }
+            skip
+        }
+        if ts < 0 { skip }
+        category: line.split_once("\"cat\":\"") ?? skip
+        loop (i, phase) in PHASES {
+            if !category.after.starts_with("{phase}\"") { skip }
+            if line.contains("\"ph\":\"B\"") {
+                starts[i] = ts
+            } else if line.contains("\"ph\":\"E\"") && starts[i] >= 0 && ts >= starts[i] {
+                elapsed[i] = ts - starts[i]
+                starts[i] = -1
+            } else if complete && dur >= 0 {
+                elapsed[i] = dur
+            }
+            break
+        }
+    }
+    phases_ms: [loop (i, us) in elapsed { if us < 0 || starts[i] >= 0 { -1 } else { (us + 500) /% 1000 } }]
+    ColdTrace{internal_ms: end_us /% 1000, phases_ms: ^^phases_ms, hit: hit, taken: taken, left: left}
+}
+
+check_metric: fn(rows: ^[Row], metric: String, measured: Int, strict: Bool) -[IO]> Int {
+    ceiling: row_ceiling(rows, metric) ?? return fail("missing budget for {metric}")
+    limit: if strict && metric == "cli_o0_cold_wall_ms" && ceiling > 9999 { 9999 } else { ceiling }
+    if measured < 0 { return fail("missing trace phase for {metric}") }
+    print("{metric} {measured} ms (limit {limit} ms)")
+    if measured > limit { return fail("{metric} exceeded {limit} ms by {measured - limit} ms") }
+    // Stage updates in memory. Publish only after all workloads pass.
+    margin: if measured < 1000 { 100 } else { measured /% 10 }
+    ratchet_apply(^rows, metric, measured, margin)
+    0
+}
+
+clear_cache: fn(path: String) -[FS, IO]> Int {
+    if files.exists(path) {
+        files.rmtree(path) !! return fail("cannot clear {path}: {err:Debug}")
+    }
+    0
+}
+
+measure: fn(jet: String, repo: String, scratch: String, workload: String, target: String, threads: String, strict: Bool, rows: ^[Row]) -[Exec, FS, IO, Time]> Int {
+    out: "{scratch}/{workload}-out"
+    trace_path: "{scratch}/{workload}.trace"
+    files.create_dir_all(out) !! return fail("cannot create {out}")
+    if workload == "cli" {
+        if clear_cache("{repo}/Compiler/.jet") != 0 { return 1 }
+    }
+    if clear_cache("{target}/.jet") != 0 { return 1 }
+    if files.exists(trace_path) { files.remove(trace_path) !! return fail("cannot clear stale trace for {workload}") }
+    argv: [String]{jet.copy(), "build", "--no-incremental", "-O0", "--debug-info", "false", target.copy(), "--threads", threads.copy(), "--output-dir", out.copy(), "--output-name", workload.copy()}
+    cmd: process.cmd(argv).cwd(repo).env_remove("JET_INCREMENTAL_DIR").env("JET_INCREMENTAL", "0").env("JET_TRACE_FILE", trace_path.copy())
+    sw: time.start()
+    res: cmd.run() !! return fail("cannot start {jet}: {err:Debug}")
+    wall: time.duration_as_ms(time.elapsed(sw))
+    if res.code != 0 || res.signal != None { return fail("{workload} build failed: {process.combined_output(res)}") }
+    text: files.read(trace_path) !! return fail("missing trace for {workload}")
+    trace: scan_trace(text)
+    if trace.internal_ms <= 0 { return fail("empty or invalid trace for {workload}") }
+    if trace.hit { return fail("{workload} had an incremental cache hit") }
+    print("{workload} threads={threads} wall={wall} ms internal={trace.internal_ms} ms")
+    if trace.taken >= 0 && trace.left >= 0 && trace.taken + trace.left > 0 {
+        tenths: trace.taken * 1000 /% (trace.taken + trace.left)
+        print("Direct O0 coverage {tenths /% 10}.{tenths - (tenths /% 10) * 10}% ({trace.taken} taken, {trace.left} left)")
+    } else {
+        print("Direct O0 coverage unavailable (missing walk counters)")
+    }
+    prefix: "{workload}_o0_cold"
+    ^failures: check_metric(^rows, "{prefix}_wall_ms", wall, strict)
+    failures += check_metric(^rows, "{prefix}_internal_ms", trace.internal_ms, strict)
+    loop (i, label) in LABELS {
+        failures += check_metric(^rows, "{prefix}_{label}_ms", trace.phases_ms[i], strict)
+    }
+    failures
+}
+
+check_all: fn(args: [String]) -[Exec, Env, FS, IO, Time]> Int {
+    ^update: false
+    ^strict: false
+    ^cli: false
+    ^b40: false
+    loop arg in args {
+        if arg == {
+            "--check" -> update = false
+            "--ratchet" -> update = true
+            "--strict-10s" -> strict = true
+            "--cli" -> cli = true
+            "--b40" -> b40 = true
+            "--all" -> { cli = true; b40 = true }
+            else -> return fail("unknown flag `{arg}`")
+        }
+    }
+    if !b40 { cli = true }
+    if strict && !cli { return fail("--strict-10s requires the CLI workload") }
+    repo: files.cwd() !! return fail("cannot read working directory")
+    text: files.read(RATCHET_PATH) !! return fail("missing {RATCHET_PATH}")
+    parsed: parse_ratchet(text)
+    if parsed.error != "" { return fail(parsed.error) }
+    ^rows: ^^parsed.rows
+    jet: process.env_nonempty("JET") ?? (process.which("jet") ?? "jet")
+    version: process.cmd([String]{jet.copy(), "--version"}).run() !! return fail("cannot identify {jet}")
+    if version.code != 0 || version.signal != None { return fail("cannot identify {jet}") }
+    threads: process.env_nonempty("JET_THREADS") ?? "20"
+    print("compiler {jet} {process.combined_output(version).trim()} threads={threads}")
+    root: process.env_nonempty("JET_SCRATCH_ROOT") ?? (process.env_nonempty("TMPDIR") ?? roots.value("JET_SCRATCH_ROOT"))
+    if root == "" { return fail("missing JET_SCRATCH_ROOT") }
+    scratch: "{root}/cold-ratchet-{process.current_pid()}"
+    if files.exists(scratch) { return fail("scratch already exists at {scratch}") }
+    files.create_dir_all(scratch) !! return fail("cannot create {scratch}")
+    #Defer { files.rmtree(scratch).drop("cold ratchet cleanup") }
+    ^failures: 0
+    if cli {
+        failures += measure(jet, repo, scratch, "cli", "{repo}/Compiler/JetCLI", threads, strict, ^rows)
+    }
+    if b40 {
+        corpus: "{root}/bench300k-40mod-src"
+        src: process.env_nonempty("JET_B40_SRC") ?? (if files.is_dir(corpus) { corpus } else { "/dev/shm/jet-1000/bench300k-40mod-src" })
+        work: "{scratch}/b40"
+        files.copy_dir(src, work) !! return fail("cannot copy b40 corpus from {src}: {err:Debug}")
+        failures += measure(jet, repo, scratch, "b40", work, threads, strict, ^rows)
+    }
+    if failures != 0 { return fail("{failures} cold build checks failed") }
+    if update {
+        files.write(RATCHET_PATH, format_ratchet(rows)) !! return fail("cannot update {RATCHET_PATH}")
+    }
+    print("cold speed ratchet passed")
+    0
+}
+
+run: fn() {
+    code: check_all(process.args())
+    if code != 0 { process.exit(code) }
+}
+
+#Test("cold budgets reject duplicates and never rise") {
+    line: "cli_o0_cold_wall_ms\t25000\t24205\tWave 29\n"
+    parsed: parse_ratchet("{EXPECTED_HEADER}\n{line}")
+    assert_eq(parsed.error, "")
+    assert(parse_ratchet("{EXPECTED_HEADER}\n{line}{line}").error != "")
+    ^rows: ^^parsed.rows
+    ratchet_apply(^rows, "cli_o0_cold_wall_ms", 24000, 2000)
+    assert_eq(rows[0].ceiling_ms, 25000)
+    ratchet_apply(^rows, "cli_o0_cold_wall_ms", 9000, 900)
+    assert_eq(rows[0].ceiling_ms, 9900)
+    assert_eq(parse_ratchet(format_ratchet(rows)).error, "")
+}
+
+#Test("trace matches phase categories and remembers any hit") {
+    trace: scan_trace("{{\"cat\":\"register\",\"ph\":\"B\",\"ts\":1000}}\n{{\"name\":\"register\",\"cat\":\"comptime.check\",\"ph\":\"E\",\"ts\":2000}}\n{{\"cat\":\"register\",\"ph\":\"E\",\"ts\":4100}}\n{{\"name\":\"inc.build_hit\",\"ph\":\"C\",\"ts\":4500,\"args\":{{\"value\":1}}}}\n{{\"name\":\"inc.build_hit\",\"ph\":\"C\",\"ts\":4600,\"args\":{{\"value\":0}}}}\n{{\"cat\":\"load\",\"ph\":\"X\",\"ts\":5000,\"dur\":4000}}")
+    assert(trace.hit)
+    assert_eq(trace.phases_ms[4], 3)
+    assert_eq(trace.phases_ms[6], 4)
+    assert_eq(trace.phases_ms[0], -1)
+    assert_eq(trace.internal_ms, 9)
+}
+
+#Test("cold trace rejects DevWorld reuse even if a later counter is zero") {
+    assert(scan_trace("{{\"name\":\"devworld.hit\",\"ph\":\"C\",\"args\":{{\"value\":2}}}}\n{{\"name\":\"devworld.hit\",\"ph\":\"C\",\"args\":{{\"value\":0}}}}").hit)
+}

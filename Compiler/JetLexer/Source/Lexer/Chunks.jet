@@ -201,14 +201,29 @@ chunk_head_at: fn(source: [U8], cut: Int) -> Bool {
 // The first chunk cut offset (immediately after `}\n` or `}\r\n`) at or past
 // `target`, or -1.
 chunk_cut: fn(source: [U8], target: Int) -> Int {
-    ^at: if target < 3 { 3 } else { target }
     count: source.len()
+    if target >= count { return -1 }
+    // A closing brace can start three bytes before a CRLF cut. Test
+    // candidates in byte order, including braces crossing word boundaries.
+    ^at: if target > 3 { target - 3 } else { 1 }
+    loop at + 8 <= count {
+        word: scan.swar_load64(source, at)
+        ^braces: scan.swar_is_zero_byte(word ~ scan.SWAR_RBRACE)
+        loop braces != (U64{0}) {
+            pos: at + (braces.trailing_zeros() >> 3)
+            if source[pos - 1] == (U8{10}) && pos + 1 < count {
+                cut: pos + (if source[pos + 1] == (U8{13}) { 3 } else { 2 })
+                if cut >= target && cut < count && chunk_head_at(source, cut) { return cut }
+            }
+            braces = braces & wrapping(braces - U64{1})
+        }
+        at += 8
+    }
     loop at < count {
-        nl: shared.skip_to_newline_range(source, at - 1, count)
-        at = nl + 1
-        if at >= count { break }
-        prev: source[at - 2]
-        if (prev == (U8{125}) || prev == (U8{13})) && chunk_head_at(source, at) { return at }
+        if source[at] == (U8{125}) && at + 1 < count {
+            cut: at + (if source[at + 1] == (U8{13}) { 3 } else { 2 })
+            if cut >= target && cut < count && chunk_head_at(source, cut) { return cut }
+        }
         at += 1
     }
     -1
@@ -239,16 +254,13 @@ lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_identif
     ^lexed: [ChunkOutput]{}
     lexed.try_reserve(chunk_count) !! ()
     lex_chunk_parts(source, config_surface, allow_reserved_identifiers, bounds, 0, ^lexed)!
+    // A chunk stays at its reverse index until chunk_taken pops it.
     ^all_clean: true
-    ^clean_flags: [Bool]{}
-    ^bodies_flags: [Bool]{}
-    clean_flags.try_reserve(chunk_count) !! ()
-    bodies_flags.try_reserve(chunk_count) !! ()
-    loop chunk in 0..<chunk_count {
-        at: chunk_count - 1 - chunk
-        if !lexed[at].clean { all_clean = false }
-        clean_flags.push(lexed[at].clean)
-        bodies_flags.push(lexed[at].bodies_local)
+    loop output in lexed {
+        if !output.clean {
+            all_clean = false
+            break
+        }
     }
     if all_clean {
         lexed.reverse()
@@ -261,9 +273,10 @@ lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_identif
     // depth-0 `}` boundary or covers `[0, source.len()]`. Clean chunks outside
     // the failing run stay completely untouched.
     ^accepted: [ChunkOutput]{}
+    accepted.try_reserve(chunk_count) !! ()
     ^k: 0
     loop k < chunk_count {
-        if clean_flags[k] {
+        if lexed[chunk_count - 1 - k].clean {
             accepted.push(chunk_taken(^lexed, k, chunk_count))
             k += 1
             skip
@@ -271,7 +284,7 @@ lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_identif
         ^run_start: bounds[k]
         ^run_end_idx: k + 1
         if {
-            !bodies_flags[k] && accepted.pop() == .Val(prev) -> { run_start = prev.start }
+            !lexed[chunk_count - 1 - k].bodies_local && accepted.pop() == .Val(prev) -> { run_start = prev.start }
             run_end_idx < chunk_count -> { run_end_idx += 1 }
         }
         loop {
@@ -452,11 +465,14 @@ chunk_delimiters_nest: fn(facts: [shared.RawFact], first: Int, closed: Bool) -> 
 lex_chunk_range: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, from: Int, to: Int) -> ChunkOutput {
     last: to >= source.len()
     ^facts: [shared.RawFact]{}
-    if to > from { facts.try_reserve(((to - from) >> 2) + 16) !! () }
     seed: from > 0
     seed_rbrace: if seed { chunk_rbrace_before(source, from) } else { -1 }
     previous_code: if seed { shared.TOKEN_RBRACE } else { -1 }
-    if seed && seed_rbrace >= 0 { scan.emit(^facts, shared.TOKEN_RBRACE, seed_rbrace, seed_rbrace + 1, false) }
+    if seed && seed_rbrace >= 0 {
+        // Reserve before the seed push so it shares the scan allocation.
+        facts.try_reserve(((to - from) >> 2) + 17) !! ()
+        scan.emit(^facts, shared.TOKEN_RBRACE, seed_rbrace, seed_rbrace + 1, false)
+    }
     ^line_starts: [Int]{}
     scanned: shared.raw_token_facts_range_with_overrides_lines(source, config_surface, from, to, previous_code, [foundation.Span]{}, true, ^line_starts, ^facts)
     ^clean: true

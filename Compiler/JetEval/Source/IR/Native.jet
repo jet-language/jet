@@ -208,6 +208,9 @@ Child: struct {
     generation: Int,
     failure: String,
     residents: Residents{Residents{}},
+    code_window: session_host.X64ComptimeWindow{session_host.X64ComptimeWindow{}},
+    // Stable encoded machine code and relocations survive staging resets.
+    helper_rows: [String:[U8]]{[String:[U8]]{}},
     // Only immutable image exports, never batch or resident symbols.
     image_exports: [String:Bool]{[String:Bool]{}},
     consts: ConstStore{ConstStore{}},
@@ -435,6 +438,8 @@ home_close: fn(home: ^ChildHome) {
     ^held: home.child.pop() ?? return
     replicas_close(^held.replicas)
     session_host.x64_comptime_close(^held.child)
+    session_host.x64_comptime_code_close(^held.code_window)
+    held.helper_rows = [String:[U8]]{}
     held.residents = Residents{}
     held.consts = ConstStore{}
     held.child_id = 0
@@ -655,9 +660,9 @@ start2: fn(c: ^Child, session: shared.Session, stdout: Bool) -> Bool {
 }
 
 // Spawns a bare sealed replica with the stub entry program only. Resident and
-// batch images load in parallel across replicas afterwards (native_replica_catchup).
+// batch images load in parallel across replicas afterwards (native_load_wave).
 priv native_spawn_bare: fn(c: Child, session: shared.Session) -> session_host.X64ComptimeChild {
-    ^spawned: session_host.x64_comptime_spawn(c.stub, false, build_debug.debug_tracer())
+    ^spawned: session_host.x64_comptime_spawn(c.stub, false, build_debug.debug_tracer(), c.code_window.fd)
     if spawned.failure != "" {
         session_host.x64_comptime_close(^spawned)
         return spawned
@@ -671,7 +676,7 @@ priv native_spawn_bare: fn(c: Child, session: shared.Session) -> session_host.X6
 // Spawns `count` bare sealed replicas sharing one stub image mapping so all
 // `count` children boot concurrently before handshake and resident catchup.
 priv native_spawn_bare_many: fn(c: Child, session: shared.Session, count: Int) -> [session_host.X64ComptimeChild] {
-    ^spawned_list: session_host.x64_comptime_spawn_many(c.stub, count, false, build_debug.debug_tracer())
+    ^spawned_list: session_host.x64_comptime_spawn_many(c.stub, count, false, build_debug.debug_tracer(), c.code_window.fd)
     loop idx in 0..<spawned_list.len() {
         if spawned_list[idx].failure != "" || spawned_list[idx].pid <= 0 {
             session_host.x64_comptime_close(^spawned_list[idx])
@@ -1813,6 +1818,14 @@ priv native_collect_pending_residents: fn(m: shared3.Module, outputs: [shared3.I
             ei = caller_next[ei]
         }
     }
+    ^cand_rows: [Int]{}
+    loop row in 0..<count {
+        if !safe[row] || is_resident_hit[row] || resident_hashes[row] == "" { skip }
+        if outputs[row] == .Val(compiled) && compiled.function.code.len() > 14 {
+            cand_rows.push(row)
+        }
+    }
+    if cand_rows.len() == 0 { return }
     // Exclude functions that use open trait/effect dispatch (or transitively call one)
     // from cross-batch symbol export rows, since later waves may add trait impls.
     // Precompute `type_is_trait` once and skip rows outside the safe non-hit set
@@ -1850,14 +1863,6 @@ priv native_collect_pending_residents: fn(m: shared3.Module, outputs: [shared3.I
             ei = caller_next[ei]
         }
     }
-    ^cand_rows: [Int]{}
-    loop row in 0..<count {
-        if !safe[row] || is_resident_hit[row] || resident_hashes[row] == "" { skip }
-        if outputs[row] == .Val(compiled) && compiled.function.code.len() > 14 {
-            cand_rows.push(row)
-        }
-    }
-    if cand_rows.len() == 0 { return }
     meta_workers: if cand_rows.len() >= 64 {
         threads_mod.compiler_threads_admit(threads, cand_rows.len(), cand_rows.len(), 32, 0, 0)
     } else { 1 }
@@ -1890,22 +1895,52 @@ priv native_encode_range: fn(m: shared3.Module, fast: shared3.IRX64FastModule, o
     done
 }
 
-priv native_encode_parts: fn(m: shared3.Module, fast: shared3.IRX64FastModule, outputs: [shared3.IRX64FunctionResult?], keys: [incremental_x64.IRX64IncKey?], rows: [Int], start: Int, end: Int, workers: Int) -> [NativeEncoded] {
-    if workers <= 1 || end - start < 16 {
-        return native_encode_range(m, fast, outputs, keys, rows, start, end)
+priv native_encode_parts: fn(m: shared3.Module, fast: shared3.IRX64FastModule, outputs: [shared3.IRX64FunctionResult?], keys: [incremental_x64.IRX64IncKey?], rows: [Int], bounds: [Int], start: Int, end: Int) -> [NativeEncoded] {
+    if end - start == 1 {
+        return native_encode_range(m, fast, outputs, keys, rows, bounds[start], bounds[end])
     }
-    left: workers /% 2
-    mid: start + (end - start) * left /% workers
+    mid: start + (end - start) /% 2
     ^out: [NativeEncoded]{}
     jet_eval_encode_group: #Task(.Group) {
-        head: #Task native_encode_parts(m, fast, outputs, keys, rows, start, mid, left)
-        tail: native_encode_parts(m, fast, outputs, keys, rows, mid, end, workers - left)
+        head: #Task native_encode_parts(m, fast, outputs, keys, rows, bounds, start, mid)
+        tail: native_encode_parts(m, fast, outputs, keys, rows, bounds, mid, end)
         first: threads_mod.compiler_threads_joined(head)
         out.try_reserve(first.len() + tail.len()) !! ()
         out.extend(^^first)
         out.extend(^^tail)
     }
     out
+}
+
+// Both readers borrow the unpatched rows. Publish fragments and relocate
+// only after both complete. The two walks share the admitted worker budget.
+priv native_finish_fragments: fn(
+    m: shared3.Module, fast: shared3.IRX64FastModule, outputs: [shared3.IRX64FunctionResult?],
+    keys: [incremental_x64.IRX64IncKey?], rows: [Int], encode_weights: [Int], resident_hashes: [String],
+    is_resident_hit: [Bool], helper_end: Int, data_unsafe: [Bool],
+    threads: threads_mod.CompilerThreads, workers: Int,
+    pending: ^[{row: Int, hash: String, key: String, sig: String}],
+) -> [NativeEncoded] {
+    limit: threads_mod.compiler_threads_limit(threads)
+    if limit < 2 {
+        native_collect_pending_residents(m, outputs, resident_hashes, is_resident_hit, helper_end, data_unsafe, threads, ^pending)
+        return native_encode_range(m, fast, outputs, keys, rows, 0, rows.len())
+    }
+    // The relocation scan uses at most one lane per 64 functions.
+    // Give otherwise idle lanes to encoding, keeping at least one scanner.
+    scans: m.functions.len() /% 64
+    reserved: if scans < 1 { 1 } else if scans < limit /% 2 { scans } else { limit /% 2 }
+    writers: if workers < limit - reserved { workers } else { limit - reserved }
+    scan_threads: threads_mod.compiler_threads_beside(threads, writers)
+    ^encoded: [NativeEncoded]{}
+    // Preserve declaration order while balancing large encoded bodies.
+    bounds: threads_mod.compiler_threads_partition(encode_weights, writers)
+    native_finish_group: #Task(.Group) {
+        encoding: #Task native_encode_parts(m, fast, outputs, keys, rows, bounds, 0, bounds.len() - 1)
+        native_collect_pending_residents(m, outputs, resident_hashes, is_resident_hit, helper_end, data_unsafe, scan_threads, ^pending)
+        encoded = threads_mod.compiler_threads_joined(^^encoding)
+    }
+    encoded
 }
 
 priv NativeDecoded: struct {
@@ -2014,18 +2049,29 @@ priv native_bind_resident_calls: fn(code: ^shared3.Module, residents: Residents,
         return stub_slots
     }
     ^slot_to_fn: [Int:Int]{}
+    // Name rows are stable across stub insertion. Resolve each resident
+    // export once per image even when many wrappers call the same helper.
+    ^stub_by_name: [loop _ in code.names.texts { -1 }]
     loop site in sites {
         name_row: site.name_row
-        if name_row < 0 || name_row >= code.names.texts.len() {
+        if name_row < 0 || name_row >= stub_by_name.len() {
+            remaining.push(site)
+            skip
+        }
+        cached: stub_by_name[name_row]
+        if cached >= 0 {
+            code.functions[site.fn_id].op[site.op_at] = shared3.Op2.Call
+            code.functions[site.fn_id].a[site.op_at] = cached
+            skip
+        }
+        if cached == -2 || !code.names.texts[name_row].starts_with(RESIDENT_SYMBOL_PREFIX) {
+            stub_by_name[name_row] = -2
             remaining.push(site)
             skip
         }
         sym: code.names.texts[name_row]
-        if !sym.starts_with(RESIDENT_SYMBOL_PREFIX) {
-            remaining.push(site)
-            skip
-        }
         slot: residents.by_symbol.get(sym) ?? {
+            stub_by_name[name_row] = -2
             remaining.push(site)
             skip
         }
@@ -2041,6 +2087,7 @@ priv native_bind_resident_calls: fn(code: ^shared3.Module, residents: Residents,
             loop live.len() <= added { live.push(true) }
             added
         }
+        stub_by_name[name_row] = stub_id
         code.functions[site.fn_id].op[site.op_at] = shared3.Op2.Call
         code.functions[site.fn_id].a[site.op_at] = stub_id
     }
@@ -2123,13 +2170,51 @@ priv native_start_child_async: fn(owned: ^^Child, session: shared.Session, stdou
     {ok: ok, child: ^^c}
 }
 
+// Scan immutable operation columns by cost. Replay the sparse edges in
+// function order so first-reader selection is independent of worker count.
+priv PrimaryEdges: struct {
+    cells: [{row: Int, cell: Int}]{[{row: Int, cell: Int}]{}},
+    calls: [{row: Int, target: Int}]{[{row: Int, target: Int}]{}},
+}
+
+priv native_primary_range: fn(m: shared3.Module, live: [Bool], cells: [Bool], start: Int, end: Int) -> PrimaryEdges {
+    ^edges: PrimaryEdges{}
+    loop row in start..<end {
+        if live.len() == m.functions.len() && !live[row] { skip }
+        f: m.functions[row]
+        loop at in 0..<f.op.len() {
+            op: f.op[at]
+            if op == .DataAddress {
+                d: f.a[at]
+                if d >= 0 && d < cells.len() && cells[d] { edges.cells.push({row: row, cell: d}) }
+            } else if op == .Call || op == .FunctionAddress {
+                t: f.a[at]
+                if t >= 0 && t < m.functions.len() && t != row { edges.calls.push({row: row, target: t}) }
+            }
+        }
+    }
+    edges
+}
+
+priv native_primary_parts: fn(m: shared3.Module, live: [Bool], cells: [Bool], bounds: [Int], at: Int, parts: ^[PrimaryEdges]) {
+    if at + 2 >= bounds.len() {
+        parts.push(native_primary_range(m, live, cells, bounds[at], bounds[at + 1]))
+        return
+    }
+    jet_eval_primary_group: #Task(.Group) {
+        head: #Task native_primary_range(m, live, cells, bounds[at], bounds[at + 1])
+        native_primary_parts(m, live, cells, bounds, at + 1, ^parts)
+        parts.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
 // Marks batch items that transitively reference any shared `shared-site:computed:*`
 // cell in `.data` (referenced by a helper or by >= 2 functions in this batch).
 // Independent computed constants referenced only by their own item root still
 // fan out in parallel across replicas, while shared upstream constant chains
 // (e.g. Core.rows / Intrinsics.rows -> core_type_head) stay on the warm primary
 // child so they initialize once instead of once per cold replica.
-priv native_mark_primary_items: fn(m: shared3.Module, items: [Int], live: [Bool]) -> [Bool] {
+priv native_mark_primary_items: fn(m: shared3.Module, items: [Int], live: [Bool], threads: threads_mod.CompilerThreads) -> [Bool] {
     data_count: m.data_len.len()
     fn_count: m.functions.len()
     if data_count == 0 || fn_count == 0 || items.len() < 2 { return [Bool]{} }
@@ -2158,43 +2243,47 @@ priv native_mark_primary_items: fn(m: shared3.Module, items: [Int], live: [Bool]
     ^first_reader: [loop _ in 0..<data_count { -1 }]
     ^reaches: [loop _ in 0..<fn_count { false }]
     ^queue: [Int]{}
-    ^caller_head: [loop _ in 0..<fn_count { -1 }]
-    ^caller_to: [Int]{}
-    ^caller_next: [Int]{}
-    caller_to.try_reserve(fn_count * 2) !! ()
-    caller_next.try_reserve(fn_count * 2) !! ()
+    ^weights: [Int]{}
+    ^work: 0
     loop row in 0..<fn_count {
-        if has_live && !live[row] { skip }
-        f: m.functions[row]
-        loop at in 0..<f.op.len() {
-            op: f.op[at]
-            if op == .DataAddress {
-                d: f.a[at]
-                if d >= 0 && d < data_count && is_computed_cell[d] {
-                    first: first_reader[d]
-                    if first < 0 { first_reader[d] = row }
-                    if !is_item_root[row] || (first >= 0 && first != row) {
-                        if first >= 0 && !reaches[first] {
-                            reaches[first] = true
-                            queue.push(first)
-                        }
-                        if !reaches[row] {
-                            reaches[row] = true
-                            queue.push(row)
-                        }
-                    }
+        weight: if has_live && !live[row] { 0 } else { m.functions[row].op.len() }
+        weights.push(weight)
+        work += weight
+    }
+    ways: threads_mod.compiler_threads_admit(threads, fn_count, work, 4096, 0, work * 16)
+    bounds: threads_mod.compiler_threads_partition(weights, ways)
+    ^parts: [PrimaryEdges]{}
+    native_primary_parts(m, live, is_computed_cell, bounds, 0, ^parts)
+    loop i in 0..<parts.len() {
+        loop edge in parts[parts.len() - 1 - i].cells {
+            first: first_reader[edge.cell]
+            if first < 0 { first_reader[edge.cell] = edge.row }
+            if !is_item_root[edge.row] || (first >= 0 && first != edge.row) {
+                if first >= 0 && !reaches[first] {
+                    reaches[first] = true
+                    queue.push(first)
                 }
-            } else if op == .Call || op == .FunctionAddress {
-                t: f.a[at]
-                if t >= 0 && t < fn_count && t != row {
-                    caller_next.push(caller_head[t])
-                    caller_head[t] = caller_to.len()
-                    caller_to.push(row)
+                if !reaches[edge.row] {
+                    reaches[edge.row] = true
+                    queue.push(edge.row)
                 }
             }
         }
     }
     if queue.len() == 0 { return [Bool]{} }
+    ^caller_head: [loop _ in 0..<fn_count { -1 }]
+    ^caller_to: [Int]{}
+    ^caller_next: [Int]{}
+    caller_to.try_reserve(fn_count * 2) !! ()
+    caller_next.try_reserve(fn_count * 2) !! ()
+    loop parts.len() > 0 {
+        part: parts.pop() ?? break
+        loop edge in part.calls {
+            caller_next.push(caller_head[edge.target])
+            caller_head[edge.target] = caller_to.len()
+            caller_to.push(edge.row)
+        }
+    }
     loop queue.len() > 0 {
         u: queue.pop() ?? break
         ^ei: caller_head[u]
@@ -2230,9 +2319,10 @@ priv native_probe_prep_tables: fn(m: shared3.Module, live: [Bool]) -> {type_drop
             type_drop_fn.push(-1)
         }
     }
-    ^sym_table: names_mod.name_table_sized(count * 2)
+    // Symbols, keys and names are interned in the same module table.
+    // Count their existing IDs without copying every spelling into a second one.
     ^sym_row_ids: [Int]{}
-    ^sym_counts: [Int]{}
+    ^sym_counts: [Int:Int]{}
     sym_row_ids.try_reserve(count) !! ()
     loop (row, f) in m.functions {
         if !live[row] {
@@ -2244,10 +2334,8 @@ priv native_probe_prep_tables: fn(m: shared3.Module, live: [Bool]) -> {type_drop
             f.key.id != U32{0} -> Int{f.key.id}
             else -> Int{f.name.id}
         }
-        id: names_mod.name_index(names_mod.name_intern_hashed(^sym_table, m.names.texts[named_idx], m.names.hashes[named_idx]))
-        sym_row_ids.push(id)
-        loop sym_counts.len() <= id { sym_counts.push(0) }
-        sym_counts[id] += 1
+        sym_row_ids.push(named_idx)
+        sym_counts[named_idx] = (sym_counts.get(named_idx) ?? 0) + 1
     }
     ^symbol_unique: [Bool]{}
     symbol_unique.try_reserve(count) !! ()
@@ -2353,24 +2441,52 @@ priv native_probe_run_with_fast: fn(m: shared3.Module, threads: threads_mod.Comp
 }
 
 priv native_select_misses: fn(m: shared3.Module, threads: threads_mod.CompilerThreads, weights: [Int], live: [Bool], ops: Int, poll: Int, trap: Int, turn: Int, plot: Int, frame: Int, fast_box: ^[shared3.IRX64FastModule], outputs: ^[shared3.IRX64FunctionResult?], stops: ^[String], trace_sink: trace.CompilerTraceSink?) {
-    ^order: [Int]{}
-    loop row in x64_module.x64_fast_order(weights) { if live[row] && outputs[row] == None { order.push(row) } }
+    // Sort only misses. Cached heavy helpers otherwise enter the sort
+    // on every wave even though selection never visits them.
+    ^rows: [Int]{}
+    ^work: [Int]{}
+    loop row in 0..<weights.len() {
+        if live[row] && outputs[row] == None {
+            rows.push(row)
+            work.push(weights[row])
+        }
+    }
+    order: [loop slot in x64_module.x64_fast_order(work) { rows[slot] }]
     misses: order.len()
-    if trace_sink == .Val(sink) { sink.begin("comptime.select.rows", "", misses, -1) }
+    if trace_sink == .Val(sink) {
+        // Report the largest indivisible selection job separately from the
+        // total uncached work. A single large row can dominate all lanes.
+        ^largest: -1
+        ^largest_ops: 0
+        ^miss_ops: 0
+        loop row in order {
+            size: m.functions[row].op.len()
+            miss_ops += size
+            if size > largest_ops {
+                largest_ops = size
+                largest = row
+            }
+        }
+        sink.progress("counters.comptime.select_largest_ops", largest_ops, miss_ops)
+        label: if largest >= 0 { shared3.name2(m, m.functions[largest].key) } else { "" }
+        sink.begin("comptime.select.rows", label, misses, -1)
+    }
     if order.len() > 0 {
         workers: threads_mod.compiler_threads_admit(threads, order.len(), ops + order.len(), 1, 0, 0)
         if trace_sink == .Val(sink) { sink.progress("counters.comptime.select_workers", workers, order.len()) }
         ^seats: [x64_module.IRX64Seat]{}
         loop _ in 0..<workers { seats.push(x64_module.IRX64Seat{row: -1}) }
         fast_mod: fast_box.pop() ?? shared3.x64_fast_module_new(m, true)
-        ^inputs: x64_module.IRX64Inputs{fast: ^^fast_mod, order: ^^order, next: 0, seats: ^^seats, poll: poll, trap: trap, turn: turn, zone_plot: plot, zone_frame: frame}
+        peak: if trace_sink == .Val(_) { Val(Shared.new(shared3.FunctionPeak{})) } else { None }
+        ^inputs: x64_module.IRX64Inputs{peak: peak.copy(), fast: ^^fast_mod, order: ^^order, next: 0, seats: ^^seats, poll: poll, trap: trap, turn: turn, zone_plot: plot, zone_frame: frame}
         native_select_rows_no_debug(m, ^inputs, workers, ^outputs, ^stops, live)
+        if trace_sink == .Val(sink) && peak == .Val(record) { shared3.report_function_peak(record, sink, "comptime.select") }
         fast_box.push(^^inputs.fast)
     }
     if trace_sink == .Val(sink) { sink.end("comptime.select.rows", misses) }
 }
 
-priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.CompilerThreads, fragments: ^Fragments, residents: Residents, binding: ^NativeBinding, helper_end: Int, entries: [Int], trace_sink: trace.CompilerTraceSink?, pre_live: [Bool]?{None}, resident_stubs: [Int:Int]{[Int:Int]{}}, x64_inc: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -> x64_module.IRX64Result {
+priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.CompilerThreads, fragments: ^Fragments, residents: Residents, binding: ^NativeBinding, helper_end: Int, entries: [Int], trace_sink: trace.CompilerTraceSink?, pre_live: ^^[Bool]?, resident_stubs: [Int:Int]{[Int:Int]{}}, x64_inc: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -> x64_module.IRX64Result {
     ^m: ^^program
     if trace_sink == .Val(sink) { sink.begin("comptime.select.tail", "", -1, -1) }
     shared3.tail_calls(^m, threads)
@@ -2386,10 +2502,10 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     // Reuse the caller's precomputed liveness walk when provided (extending
     // for wrappers, the synthetic entry, and any tail-call variants appended
     // after `load_staged`) instead of recomputing `x64_program_live`.
-    live: if pre_live == .Val(known) {
-        ^extended: known.copy()
+    live: if ^^pre_live == .Val(known) {
+        ^extended: ^^known
         if extended.len() < count {
-            extended.try_reserve(count) !! ()
+            extended.try_reserve(count - extended.len()) !! ()
             loop extended.len() < count { extended.push(true) }
         }
         ^^extended
@@ -2574,29 +2690,26 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     ^errors: [String]{}
     ^log: [String]{}
     ^rows: [Int]{}
-    // Validate compiled closed-SCC resident candidates and encode fragment
-    // misses BEFORE scatter replaces local relocations with batch offsets.
-    ^pending_set: [Int:Bool]{}
-    if has_probe_helpers {
-        native_collect_pending_residents(m, outputs, resident_hashes, is_resident_hit, helper_end, data_unsafe, threads, ^binding.pending)
-        if !disk_opened && residents.bytes < 60000000 {
-            loop item in binding.pending { pending_set[item.row] = true }
-        }
-    }
+    // A pending resident may exceed the image budget or fail publication.
+    // Keep its relocatable form too, before scatter rewrites local offsets.
     ^encode_rows: [Int]{}
+    ^encode_weights: [Int]{}
+    ^encode_work: 0
     if has_probe_helpers && fast_box.len() > 0 {
         loop row in 0..<count {
-            if live[row] && keys[row] != None && outputs[row] != None && !pending_set.has_key(row) {
+            if live[row] && keys[row] != None && outputs[row] == .Val(fragment) {
                 encode_rows.push(row)
+                encode_weights.push(fragment.function.code.len() + 64)
+                encode_work += fragment.function.code.len() + 64
             }
         }
     }
-    enc_workers: if encode_rows.len() >= 16 {
-        threads_mod.compiler_threads_admit(threads, encode_rows.len(), encode_rows.len(), 16, 0, 0)
+    enc_workers: if encode_rows.len() > 1 {
+        threads_mod.compiler_threads_admit(threads, encode_rows.len(), encode_work, 1024, 0, 0)
     } else { 1 }
     encoded_parallel: enc_workers > 1
     if encoded_parallel {
-        ^encoded_list: native_encode_parts(m, fast_box[0], outputs, keys, encode_rows, 0, encode_rows.len(), enc_workers)
+        ^encoded_list: native_finish_fragments(m, fast_box[0], outputs, keys, encode_rows, encode_weights, resident_hashes, is_resident_hit, helper_end, data_unsafe, threads, enc_workers, ^binding.pending)
         encoded_list.reverse()
         loop encoded_list.len() > 0 {
             item: encoded_list.pop() ?? break
@@ -2605,6 +2718,8 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
             }
             fragments.rows[^^item.hash] = ^^item.bytes
         }
+    } else if has_probe_helpers {
+        native_collect_pending_residents(m, outputs, resident_hashes, is_resident_hit, helper_end, data_unsafe, threads, ^binding.pending)
     }
     // Scatter hits and misses together in declaration order.
     outputs.reverse()
@@ -2619,7 +2734,7 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
         if ^^taken == .Val(compiled) {
             ^selected: ^^compiled
             bytes += selected.function.code.len()
-            if !encoded_parallel && fast_box.len() > 0 && !pending_set.has_key(row) && ^^pending_key == .Val(key) && incremental_x64.x64_inc_encode(m, fast_box[0], selected, key) == .Val(encoded) {
+            if !encoded_parallel && fast_box.len() > 0 && ^^pending_key == .Val(key) && incremental_x64.x64_inc_encode(m, fast_box[0], selected, key) == .Val(encoded) {
                 if disk_opened {
                     incremental_x64.x64_inc_pack_add(^disk_pack, key.hash, encoded)
                 }
@@ -2659,6 +2774,13 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     if trace_sink == .Val(sink) {
         sink.end("comptime.select.finish", functions.len())
         sink.progress("counters.comptime.helper_hits", hits, helpers)
+        // Direct resident bindings bypass lowering, so they have no
+        // helper operations in this module to count as reused.
+        ^forwarded: 0
+        loop stub in binding.hit_from_stub {
+            if stub { forwarded += 1 }
+        }
+        sink.progress("counters.comptime.forwarded_helpers", forwarded, -1)
         sink.progress("counters.comptime.reused_ops", reused, ops)
         sink.progress("counters.comptime.fragments_bytes", fragments.rows.len(), bytes)
     }
@@ -2737,7 +2859,7 @@ priv native_publish: fn(program: ^Program, residents: ^Residents, binding: Nativ
 // (ir_x64_compile_module admits them by its instruction count): the code is
 // the same for any thread count.
 load2: fn(built: ^^shared.IRComptime, config: shared.Config, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, x64_inc: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -> Program {
-    ^fragments: Fragments{enabled: false}
+    ^fragments: Fragments{enabled: !config.runtime_execution}
     load_staged(built, config, ^fragments, threads, x64_inc, None)
 }
 
@@ -2755,7 +2877,10 @@ load_staged: fn(built: ^^shared.IRComptime, config: shared.Config, fragments: ^F
     trap: shared3.keyed_function(code, shared3.STOP_TRAP_KEY) ?? -1
     turn: shared3.keyed_function(code, shared3.STOP_TURN_KEY) ?? -1
     live: shared3.x64_program_live(code, [String]{}, poll, trap, turn, owned.items)
-    if trace_sink == .Val(sink) { sink.begin("comptime.load.ownership", "", -1, -1) }
+    if trace_sink == .Val(sink) {
+        sink.progress("counters.comptime.verified_helpers_cached", fragments.verified_own.len(), -1)
+        sink.begin("comptime.load.ownership", "", -1, -1)
+    }
     findings: if fragments.enabled {
         shared3.module_cached(^code, "ir.build", threads, live, owned.items, ^fragments.verified_own)
     } else {
@@ -2764,7 +2889,7 @@ load_staged: fn(built: ^^shared.IRComptime, config: shared.Config, fragments: ^F
     if trace_sink == .Val(sink) { sink.end("comptime.load.ownership", findings.len()) }
     if trace_sink == .Val(sink) { sink.begin("comptime.load.primary", "", -1, -1) }
     prefer_primary: if findings.len() == 0 && !config.runtime_execution {
-        native_mark_primary_items(code, owned.items, live)
+        native_mark_primary_items(code, owned.items, live, threads)
     } else { [Bool]{} }
     if trace_sink == .Val(sink) { sink.end("comptime.load.primary", prefer_primary.len()) }
     helper_end: code.functions.len()
@@ -2828,7 +2953,17 @@ load_staged: fn(built: ^^shared.IRComptime, config: shared.Config, fragments: ^F
         program.entries = ^^entries
         return program
     }
+    // Borrow the sealed session's relocatable cache for selection. Keep
+    // verification with the lowering pass, which runs before lending.
+    // x64_inc_decode rebinds module-local indices against the current IR.
+    cache_helpers: fragments.enabled && !config.runtime_execution
+    if cache_helpers {
+        fragments.rows = replace(^lent.helper_rows, [String:[U8]]{})
+    }
     load_on(^program, ^lent, session, code, names, entries, pointer, threads, x64_inc, ^fragments, helper_end, owned.items, live, trace_sink)
+    if cache_helpers {
+        lent.helper_rows = replace(^fragments.rows, [String:[U8]]{})
+    }
     give_back(session, config.runtime_execution, lent)
     program
 }
@@ -2982,7 +3117,7 @@ priv native_load_compile_body: fn(
     code.step_count = true
     owned_code: replace(^code, shared3.module_new())
     ^compiled: if fragments.enabled && !watched && !program.runtime_execution {
-        native_select_staged(owned_code, threads, ^fragments, residents, ^binding, helper_end, item_rows, trace_sink, pre_live: Val(if live_rows.len() > 0 { ^^live_rows } else { live.copy() }), resident_stubs: resident_stubs, x64_inc: x64_inc)
+        native_select_staged(owned_code, threads, ^fragments, residents, ^binding, helper_end, item_rows, trace_sink, Val(if live_rows.len() > 0 { ^^live_rows } else { live.copy() }), resident_stubs: resident_stubs, x64_inc: x64_inc)
     } else if x64_inc.cache_dir != "" && x64_inc.compiler_identity != "" {
         incremental_x64.x64_compile_module_incremental(owned_code, threads, [String]{}, None, x64_inc)
     } else {
@@ -3066,6 +3201,34 @@ priv native_load_compile_body: fn(
     prepared_box.push(^^prepared)
 }
 
+priv native_direct_ranges: fn(ranges: [direct_bind.X64DirectFunction], symbol_ids: [Int], symbols: names_mod.NameTable) -> [session_host.X64ComptimeFunction] {
+    ^direct_fns: [session_host.X64ComptimeFunction]{}
+    direct_fns.try_reserve(ranges.len()) !! ()
+    loop df in ranges {
+        sid: if df.id >= 0 && df.id < symbol_ids.len() {
+            symbol_ids[df.id]
+        } else if df.id == -1 && names_mod.name_find(symbols, "main") == .Val(sym) {
+            names_mod.name_index(sym)
+        } else {
+            -1
+        }
+        if sid >= 0 {
+            direct_fns.push(session_host.X64ComptimeFunction{start: df.start, end: df.end, name: sid})
+        }
+    }
+    direct_fns
+}
+
+// Borrow the immutable link inputs in the task. Capturing the mutable
+// name table and ID vector from load_on can copy the entire symbol index.
+priv native_link_direct: fn(bound: direct_bind.X64DirectBindResult, ids: [Int], table: names_mod.NameTable, base: Int, program: ^Program) {
+    link_ranges_group: #Task(.Group) {
+        ranges: #Task native_direct_ranges(bound.direct_functions, ids, table)
+        program.code = session_host.x64_comptime_code(bound.bound.executable, base)
+        program.functions = threads_mod.compiler_threads_joined(^^ranges)
+    }
+}
+
 load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^^shared3.Module, names: [String], items: ^^[Int], pointer: Int, threads: threads_mod.CompilerThreads, x64_inc: incremental_x64.IRX64IncrementalConfig, fragments: ^Fragments, helper_end: Int, item_rows: [Int], live: [Bool], trace_sink: trace.CompilerTraceSink?) {
     ^code: ^^batch_code
     ^entries: ^^items
@@ -3136,26 +3299,16 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
         program.entries = ^^entries
         return
     }
-    // On the direct comptime path (`!watched`), the binder returns sorted
-    // function ranges directly without serializing or re-parsing `.symtab`.
-    if bound_direct.has_direct_functions {
-        ^direct_fns: [session_host.X64ComptimeFunction]{}
-        direct_fns.try_reserve(bound_direct.direct_functions.len()) !! ()
-        loop df in bound_direct.direct_functions {
-            sid: if df.id >= 0 && df.id < symbol_ids.len() {
-                symbol_ids[df.id]
-            } else if df.id == -1 && names_mod.name_find(symbols, "main") == .Val(sym) {
-                names_mod.name_index(sym)
-            } else {
-                -1
-            }
-            if sid >= 0 {
-                direct_fns.push(session_host.X64ComptimeFunction{start: df.start, end: df.end, name: sid})
-            }
-        }
-        program.functions = ^^direct_fns
+    // Range resolution and segment extraction only read the bound image.
+    if bound_direct.has_direct_functions && threads_mod.compiler_threads_limit(threads) > 1 {
+        native_link_direct(bound_direct, symbol_ids, symbols, c.base, ^program)
     } else {
-        program.functions = session_host.x64_comptime_functions(backend.x64_executable_header(bound_direct.bound.executable), bound_direct.bound.executable.tail, bound_direct.bound.executable.tail_at, ^symbols)
+        if bound_direct.has_direct_functions {
+            program.functions = native_direct_ranges(bound_direct.direct_functions, symbol_ids, symbols)
+        } else {
+            program.functions = session_host.x64_comptime_functions(backend.x64_executable_header(bound_direct.bound.executable), bound_direct.bound.executable.tail, bound_direct.bound.executable.tail_at, ^symbols)
+        }
+        program.code = session_host.x64_comptime_code(bound_direct.bound.executable, c.base)
     }
     ^addresses: [loop _ in labels { 0 }]
     loop function in program.functions { addresses[function.name] = function.start }
@@ -3170,7 +3323,6 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
         }
     }
     program.entries = ^^entries
-    program.code = session_host.x64_comptime_code(bound_direct.bound.executable, c.base)
     if trace_sink == .Val(sink) { sink.end("comptime.load.link", program.code.bytes.len()) }
     if program.code.failure != "" {
         program.failure = "the bound batch is not an image: {program.code.failure}"
@@ -3448,6 +3600,7 @@ Flight: struct {
     stops: Int{0},
     cell: Int{0},
     reply: [U8]?{None},
+    decoded_text: foundation.TComptimeValue?{None},
     in_flight: Bool{false},
     column_pack: Column?{None},
 }
@@ -3483,7 +3636,7 @@ batch_close: fn(batch: ^Batch) {
                     child_id: lane.child_id,
                     residents_loaded: lane.residents_loaded,
                     last_batch_high: lane.last_batch_high,
-                    cells: Cells{},
+                    cells: ^^lane.cells,
                     stops: lane.stops,
                 })
             } else {
@@ -3531,7 +3684,15 @@ priv native_fly: fn(job: ^^Flight) -> Flight {
     ^arg_word: 0
     ^column_pack: replace(^flight.column_pack, None)
     if column_pack.in_place() == .Val(pack) {
-        arg_word = native_pack_commit(^flight.state, ^pack) ?? return flight
+        // Reserve the first aggregate result slab in the same allocation
+        // as the frozen column. The column starts at an aligned offset and
+        // all relocations remain relative to that start.
+        prefix: if flight.size >= 0 && flight.cells.next == 0 && flight.cells.capacity >= flight.size { flight.cells.capacity } else { 0 }
+        arg_word = native_pack_commit(^flight.state, ^pack, prefix: prefix) ?? return flight
+        if prefix > 0 {
+            flight.cells.next = arg_word - prefix
+            flight.cells.remaining = prefix
+        }
     }
     column_pack = None
     if flight.size >= 0 {
@@ -3549,8 +3710,20 @@ priv native_fly: fn(job: ^^Flight) -> Flight {
     flight
 }
 
-// Pop in item order and join in reverse, leaving the first result on top.
-priv native_flights: fn(jobs: ^[Flight], done: ^[Flight]) {
+// Launch expensive commits first. Undo each swap as the group joins,
+// so the flight stack still matches the untouched input-adapter stack.
+priv native_flights: fn(jobs: ^[Flight], done: ^[Flight], costs: ^[Int]) {
+    last: jobs.len() - 1
+    ^pick: last
+    if last > 0 && costs.len() > 0 {
+        loop i in 0..<last {
+            if costs[i] > costs[pick] { pick = i }
+        }
+        if pick != last {
+            jobs.swap(pick, last)
+            costs.swap(pick, last)
+        }
+    }
     job: jobs.pop() ?? return
     if jobs.len() == 0 {
         done.push(native_fly(^^job))
@@ -3558,9 +3731,10 @@ priv native_flights: fn(jobs: ^[Flight], done: ^[Flight]) {
     }
     jet_eval_call_group: #Task(.Group) {
         head: #Task native_fly(^^job)
-        native_flights(^jobs, ^done)
+        native_flights(^jobs, ^done, ^costs)
         done.push(threads_mod.compiler_threads_joined(^^head))
     }
+    if pick != last { done.swap(pick, last) }
 }
 
 // native_publish prepends resident hits to the batch's functions
@@ -3639,7 +3813,7 @@ priv native_replica_images: fn(images: [session_host.X64ComptimeCode], functions
         m.entry = add(^m, root)
         ^binding: NativeBinding{}
         count: m.functions.len()
-        selected: native_select_staged(m, threads_mod.compiler_threads_single(), ^fragments, residents, ^binding, count, [Int]{}, None)
+        selected: native_select_staged(m, threads_mod.compiler_threads_single(), ^fragments, residents, ^binding, count, [Int]{}, None, None)
         assert(selected.errors.is_empty(), selected.errors.join("; "))
         assert_eq(selected.functions[batch.names.len()].relocs.len(), batch.names.len())
         assert_eq([loop item in binding.pending { item.row }], batch.pending)
@@ -3782,7 +3956,7 @@ priv native_replica_images: fn(images: [session_host.X64ComptimeCode], functions
     // item and calls_item (calls a batch item) are disqualified.
     {m: m1, helper_end: h1, items: items1}: build_batch(7, true)
     ^bind1: NativeBinding{}
-    sel1: native_select_staged(^^m1, threads_mod.compiler_threads_single(), ^fragments, residents, ^bind1, h1, items1, None)
+    sel1: native_select_staged(^^m1, threads_mod.compiler_threads_single(), ^fragments, residents, ^bind1, h1, items1, None, None)
     assert(sel1.errors.is_empty(), sel1.errors.join("; "))
     assert_eq([loop item in bind1.pending { item.row }], [Int]{0, 1, 2, 3})
     assert_eq(bind1.hits.len(), 0)
@@ -3791,7 +3965,7 @@ priv native_replica_images: fn(images: [session_host.X64ComptimeCode], functions
     // Batch 2: identical helpers hit residents directly (all 4 forwarded, 0 pending).
     {m: m2, helper_end: h2, items: items2}: build_batch(7, false)
     ^bind2: NativeBinding{}
-    sel2: native_select_staged(^^m2, threads_mod.compiler_threads_single(), ^fragments, residents, ^bind2, h2, items2, None)
+    sel2: native_select_staged(^^m2, threads_mod.compiler_threads_single(), ^fragments, residents, ^bind2, h2, items2, None, None)
     assert(sel2.errors.is_empty(), sel2.errors.join("; "))
     assert_eq([loop hit in bind2.hits { hit.row }], [Int]{0, 1, 2, 3})
     assert_eq(bind2.pending.len(), 0)
@@ -3800,7 +3974,7 @@ priv native_replica_images: fn(images: [session_host.X64ComptimeCode], functions
     // residents because their transitive SCC hashes depend on leaf's body.
     {m: m3, helper_end: h3, items: items3}: build_batch(9, false)
     ^bind3: NativeBinding{}
-    sel3: native_select_staged(^^m3, threads_mod.compiler_threads_single(), ^fragments, residents, ^bind3, h3, items3, None)
+    sel3: native_select_staged(^^m3, threads_mod.compiler_threads_single(), ^fragments, residents, ^bind3, h3, items3, None, None)
     assert(sel3.errors.is_empty(), sel3.errors.join("; "))
     assert_eq(bind3.hits.len(), 0)
     assert_eq([loop item in bind3.pending { item.row }], [Int]{0, 1, 2, 3})
@@ -3847,55 +4021,363 @@ priv native_replica_images: fn(images: [session_host.X64ComptimeCode], functions
     assert(f2.len() > 0)
 }
 
-// Catches one sealed replica up to every resident image of `c` and the
-// current non-resident batch `program`, so its address space matches the
-// primary child identically. Safe to run in parallel across distinct replicas.
-priv native_replica_catchup: fn(replica: ^^Replica, c: Child, program: Program, session: shared.Session) -> Lane {
-    rep: ^^replica
-    ^child: ^^rep.child
-    ^loaded_residents: rep.residents_loaded
-    ^last_batch_high: rep.last_batch_high
-    target_residents: c.residents.images.len()
-    loop loaded_residents < target_residents {
-        failure: session_host.x64_comptime_load(^child, c.residents.images[loaded_residents])
-        if failure != "" {
-            session_host.x64_comptime_reap(^child, true)
-            child.failure = ^^failure
-            return Lane{child: ^^child, cells: Cells{}}
+// Each worker owns one child through its broadcast reply or private load.
+priv native_finish_load: fn(owned: ^^session_host.X64ComptimeChild, code: session_host.X64ComptimeCode, images: [session_host.X64ComptimeCode], first: Int, broadcast: Bool) -> session_host.X64ComptimeChild {
+    ^child: ^^owned
+    ^error: ""
+    if broadcast {
+        error = session_host.x64_comptime_load_finish(^child)
+    } else if first < 0 {
+        error = session_host.x64_comptime_load(^child, code)
+    } else {
+        loop i in first..<images.len() {
+            error = session_host.x64_comptime_load(^child, images[i])
+            if error != "" { break }
         }
-        loaded2(session, child.pid, c.residents.listings[loaded_residents])
-        loaded_residents += 1
     }
-    if !program.resident_image && last_batch_high < program.code.high {
-        failure: session_host.x64_comptime_load(^child, program.code)
-        if failure != "" {
-            session_host.x64_comptime_reap(^child, true)
-            child.failure = ^^failure
-            return Lane{child: ^^child, cells: Cells{}}
-        }
-        loaded2(session, child.pid, program.listing)
-        last_batch_high = program.code.high
+    if error != "" {
+        session_host.x64_comptime_reap(^child, true)
+        child.failure = ^^error
     }
-    Lane{
-        child: ^^child,
-        child_id: rep.child_id,
-        cells: Cells{capacity: program.cells.capacity},
-        residents_loaded: loaded_residents,
-        last_batch_high: last_batch_high,
-        stops: rep.stops,
+    child
+}
+
+priv native_finish_loads: fn(replicas: ^[Replica], rows: [Int], at: Int, end: Int, code: session_host.X64ComptimeCode, images: [session_host.X64ComptimeCode], first: Int, broadcast: Bool) {
+    row: rows[at]
+    child: replace(^replicas[row].child, session_host.X64ComptimeChild{})
+    if at + 1 == end {
+        replicas[row].child = native_finish_load(^^child, code, images, first, broadcast)
+        return
+    }
+    private_load_group: #Task(.Group) {
+        head: #Task native_finish_load(^^child, code, images, first, broadcast)
+        native_finish_loads(^replicas, rows, at + 1, end, code, images, first, broadcast)
+        replicas[row].child = threads_mod.compiler_threads_joined(^^head)
     }
 }
 
-priv native_catchup_parts: fn(replicas: ^[Replica], c: Child, program: Program, session: shared.Session, out: ^[Lane]) {
-    rep: replicas.pop() ?? return
-    if replicas.len() == 0 {
-        out.push(native_replica_catchup(^^rep, c, program, session))
-        return
+// Stage once for the replicas missing this image. Always finish every
+// outstanding read before reusing the window, even if a sibling failed.
+priv native_broadcast_image: fn(replicas: ^[Replica], window: session_host.X64ComptimeWindow, code: session_host.X64ComptimeCode, listing: String, resident: Int, session: shared.Session, residents: Residents, budget: Int, segments: Int{0}) {
+    ^pending: [Int]{}
+    ^fallback: [Int]{}
+    ^staged: segments > 0
+    ^can_stage: window.address != 0
+    count: if staged { segments } else { code.segments.len() }
+    loop row in 0..<replicas.len() {
+        if replicas[row].child.pid <= 0 || replicas[row].child.failure != "" { skip }
+        if resident >= 0 {
+            if replicas[row].residents_loaded != resident { skip }
+        } else if replicas[row].last_batch_high >= code.high { skip }
+        if !can_stage || !replicas[row].child.shm_ready || replicas[row].child.code_capacity != comptime_wire.X64_COMPTIME_CODE_SIZE {
+            fallback.push(row)
+            skip
+        }
+        if !staged {
+            staged = session_host.x64_comptime_stage(window, code)
+            if !staged {
+                // Same image and window for every recipient.
+                can_stage = false
+                fallback.push(row)
+                skip
+            }
+        }
+        if session_host.x64_comptime_load_begin(^replicas[row].child, count, true) {
+            pending.push(row)
+        } else {
+            failure: session_host.x64_comptime_end_text(replicas[row].child, "while its code loaded")
+            replicas[row].child.failure = ^^failure
+        }
     }
-    jet_eval_catchup_group: #Task(.Group) {
-        head: #Task native_replica_catchup(^^rep, c, program, session)
-        native_catchup_parts(^replicas, c, program, session, ^out)
-        out.push(threads_mod.compiler_threads_joined(^^head))
+    // All SHM_LOAD requests are live. Run private loads first, then
+    // drain replies in bounded groups before publishing in send order.
+    sent: pending.len()
+    pending.extend(^^fallback)
+    ^at: sent
+    loop at < pending.len() {
+        end: if at + budget < pending.len() { at + budget } else { pending.len() }
+        native_finish_loads(^replicas, pending, at, end, code, residents.images, if segments > 0 { resident } else { -1 }, false)
+        at = end
+    }
+    at = 0
+    loop at < sent {
+        end: if at + budget < sent { at + budget } else { sent }
+        native_finish_loads(^replicas, pending, at, end, code, residents.images, resident, true)
+        at = end
+    }
+    loop row in pending {
+        if replicas[row].child.failure != "" { skip }
+        if segments > 0 {
+            loop i in resident..<residents.images.len() { loaded2(session, replicas[row].child.pid, residents.listings[i]) }
+            replicas[row].residents_loaded = residents.images.len()
+            skip
+        }
+        loaded2(session, replicas[row].child.pid, listing)
+        if resident >= 0 {
+            replicas[row].residents_loaded += 1
+        } else {
+            replicas[row].last_batch_high = code.high
+        }
+    }
+}
+
+priv native_load_wave: fn(owned: ^^[Replica], window: session_host.X64ComptimeWindow, residents: Residents, code: session_host.X64ComptimeCode, listing: String, resident_image: Bool, capacity: Int, session: shared.Session, budget: Int) -> [Lane] {
+    ^replicas: ^^owned
+    // A cold replica beside a nearly current one should not impose one
+    // round trip per intervening image. Stage a complete suffix for each
+    // distinct frontier, merging adjacent cohorts with a single image.
+    ^first: residents.images.len()
+    loop rep in replicas {
+        if rep.residents_loaded < first { first = rep.residents_loaded }
+    }
+    loop first < residents.images.len() {
+        ^next_frontier: residents.images.len()
+        loop rep in replicas {
+            if rep.residents_loaded > first && rep.residents_loaded < next_frontier {
+                next_frontier = rep.residents_loaded
+            }
+        }
+        segments: if first + 1 < next_frontier {
+            session_host.x64_comptime_stage_residents(window, residents.images, first)
+        } else { 0 }
+        if segments > 0 {
+            native_broadcast_image(^replicas, window, residents.images[first], residents.listings[first], first, session, residents, budget, segments)
+        } else {
+            loop row in first..<next_frontier {
+                native_broadcast_image(^replicas, window, residents.images[row], residents.listings[row], row, session, residents, budget)
+            }
+        }
+        first = next_frontier
+    }
+    if !resident_image {
+        native_broadcast_image(^replicas, window, code, listing, -1, session, residents, budget)
+    }
+    ^caught: [Lane]{}
+    replicas.reverse()
+    loop {
+        ^rep: replicas.pop() ?? break
+        if rep.cells.remaining == 0 {
+            rep.cells = Cells{capacity: capacity}
+        }
+        caught.push(Lane{
+            child: ^^rep.child,
+            child_id: rep.child_id,
+            cells: ^^rep.cells,
+            residents_loaded: rep.residents_loaded,
+            last_batch_high: rep.last_batch_high,
+            stops: rep.stops,
+        })
+    }
+    caught
+}
+
+// Spawn and load on one branch while the owner packs the admitted
+// prefix. Only successful spawns consume lane IDs, in spawn order.
+priv native_wave_replicas: fn(c: Child, owned: ^^[Replica], need: Int, code: session_host.X64ComptimeCode, listing: String, resident_image: Bool, capacity: Int, session: shared.Session, budget: Int, trace_sink: trace.CompilerTraceSink?{None}) -> [Lane] {
+    ^replicas: ^^owned
+    if need > 0 {
+        if trace_sink == .Val(sink) { sink.begin("comptime.wave.spawn", "", -1, -1) }
+        ^spawned: if need == 1 {
+            [session_host.X64ComptimeChild]{native_spawn_bare(c, session)}
+        } else {
+            native_spawn_bare_many(c, session, need)
+        }
+        ^seq: c.lane_seq
+        spawned.reverse()
+        loop {
+            ^child: spawned.pop() ?? break
+            if child.failure != "" || child.pid <= 0 {
+                session_host.x64_comptime_close(^child)
+                skip
+            }
+            seq += 1
+            replicas.push(Replica{child: ^^child, child_id: seq, residents_loaded: 0, last_batch_high: 0, cells: Cells{}, stops: 0})
+        }
+        if trace_sink == .Val(sink) { sink.end("comptime.wave.spawn", need) }
+    }
+    native_load_wave(^^replicas, c.code_window, c.residents, code, listing, resident_image, capacity, session, budget)
+}
+
+priv native_load_and_pack: fn(
+    c: Child, replicas: ^^[Replica], need: Int,
+    code: session_host.X64ComptimeCode, listing: String, resident_image: Bool, capacity: Int, session: shared.Session,
+    types: ^shared3.Module, layouts: shared3.Program, column_layouts: ^[Column], params: [[Int]],
+    calls: [{item: Int, span: foundation.Span, fuel: Int, column_slot: Int}], columns: [foundation.TComptimeValue],
+    max_wave: Int, col_count: Int, trace_sink: trace.CompilerTraceSink?, packs: ^[Column?], budget: Int, first_job: ^^Flight, issued: ^[Flight],
+) -> [Lane] {
+    // Shared loads have one sender. Reserve more workers only for
+    // private windows or oversized images.
+    ^private_count: if c.code_window.address == 0 { need } else { 0 }
+    loop rep in replicas {
+        if !rep.child.shm_ready || rep.child.code_capacity != comptime_wire.X64_COMPTIME_CODE_SIZE { private_count += 1 }
+    }
+    oversized: !resident_image && code.bytes.len() + 48 * code.segments.len() > comptime_wire.X64_COMPTIME_CODE_SIZE
+    load_budget: if oversized || private_count > budget /% 2 { budget /% 2 } else if private_count > 0 { private_count } else { 1 }
+    ^caught: [Lane]{}
+    jet_eval_load_pack: #Task(.Group) {
+        loading: #Task native_wave_replicas(c, ^^replicas, need, code, listing, resident_image, capacity, session, load_budget)
+        native_pack_wave(^types, layouts, ^column_layouts, params, calls, columns, max_wave, col_count, trace_sink, ^packs, budget - load_budget)
+        // Packing can stop at an unsupported column. Keep the primary
+        // unissued in that case so the scalar fallback still owns it.
+        ^first_ready: ^^first_job
+        if packs.len() > 0 {
+            first_ready.column_pack = replace(^packs[0], None)
+            issued.push(native_fly(^^first_ready))
+        } else {
+            issued.push(^^first_ready)
+        }
+        caught = threads_mod.compiler_threads_joined(^^loading)
+    }
+    caught
+}
+
+// Only the owner interns layout rows, including during schema retries.
+// The load task borrows the immutable code image for the whole pack.
+priv native_pack_wave: fn(
+    types: ^shared3.Module, layouts: shared3.Program, column_layouts: ^[Column], params: [[Int]],
+    calls: [{item: Int, span: foundation.Span, fuel: Int, column_slot: Int}], columns: [foundation.TComptimeValue],
+    max_wave: Int, col_count: Int, trace_sink: trace.CompilerTraceSink?, packs: ^[Column?], pack_limit: Int,
+) {
+    if col_count > 0 {
+        ^jobs_pack: [{offset: Int, row: Int, col_slot: Int}]{}
+        ^probe: column_layouts.pop() ?? native_pack_new()
+        ^dummy: native_column_state()
+        ^warmed: true
+        if trace_sink == .Val(sink) { sink.begin("comptime.wave.pack.warm", "", -1, -1) }
+        loop offset in 0..<max_wave {
+            call: calls[offset]
+            if call.column_slot < 0 { skip }
+            row: params[call.item][0]
+            native_seed_column(^types, layouts, ^probe, row)
+            if !probe.elements.has_key(row) { skip }
+            jobs_pack.push({offset: offset, row: row, col_slot: call.column_slot})
+        }
+        if trace_sink == .Val(sink) { sink.end("comptime.wave.pack.warm", col_count) }
+        if trace_sink == .Val(sink) {
+            ^longest: 0
+            ^total_items: 0
+            loop job in jobs_pack {
+                if columns[job.col_slot] == .List(items) {
+                    total_items += items.len()
+                    if items.len() > longest { longest = items.len() }
+                }
+            }
+            sink.progress("counters.comptime.pack_items", total_items, -1)
+            sink.progress("counters.comptime.pack_longest", longest, -1)
+            sink.progress("counters.comptime.pack_columns", col_count, -1)
+            sink.progress("counters.comptime.pack_limit", pack_limit, -1)
+        }
+        ^probed: [String:Int]{}
+        ^done_packs: [ColumnResult]{}
+        if jobs_pack.len() > 0 {
+            // Only value-dependent keys should need a sample. Bound retries
+            // and leave unsupported shapes to the full writer below.
+            loop pass in 0..<4 {
+                // Give long lists first claim on the shard budget. Keep
+                // layout discovery in original call order across retries.
+                if pack_limit > 1 && jobs_pack.len() > 1 {
+                    ^weights: [Int]{}
+                    loop job in jobs_pack {
+                        weights.push(if columns[job.col_slot] == .List(items) { items.len() } else { 0 })
+                    }
+                    order: threads_mod.compiler_threads_heaviest_first(weights)
+                    scheduled: [loop at in order { jobs_pack[at] }]
+                    jobs_pack = ^^scheduled
+                }
+                jobs_pack.reverse()
+                ^results: [ColumnResult]{}
+                if trace_sink == .Val(sink) { sink.begin("comptime.wave.pack.parallel", "", -1, -1) }
+                native_pack_columns_parts(types.types, probe, columns, ^jobs_pack, ^results, pack_limit)
+                if trace_sink == .Val(sink) { sink.end("comptime.wave.pack.parallel", results.len()) }
+                ^slots: [loop _ in 0..<max_wave { -1 }]
+                loop (at, result) in results { slots[result.offset] = at }
+                loop slot in slots {
+                    if slot < 0 { skip }
+                    result: replace(^results[slot], ColumnResult{offset: -1})
+                    if result.miss >= 0 && result.reason != "" && pass < 3 {
+                        call: calls[result.offset]
+                        row: params[call.item][0]
+                        // The reason includes the nested type row. Variant keys
+                        // also distinguish argument order and qualified tags.
+                        ^learned: true
+                        loop at in 0..<(result.other_misses.len() + 1) {
+                            sample: if at == 0 { result.miss } else { result.other_misses[at - 1].sample }
+                            reason: if at == 0 { result.reason.copy() } else { result.other_misses[at - 1].reason.copy() }
+                            variant: if at == 0 { result.boxed_key.copy() } else { result.other_misses[at - 1].boxed_key.copy() }
+                            key: "{reason}:{variant}"
+                            if probed.get(key) == .Val(learned_pass) {
+                                // Siblings share this pass's repair. A miss that
+                                // survived a previous pass needs the full writer.
+                                if learned_pass != pass { learned = false; break }
+                                skip
+                            }
+                            if trace_sink == .Val(sink) { sink.begin("comptime.wave.pack.reprobe", reason, sample, -1) }
+                            learned = native_probe_column(^types, layouts, ^dummy, ^probe, row, columns[call.column_slot], sample)
+                            if trace_sink == .Val(sink) { sink.end("comptime.wave.pack.reprobe", 1) }
+                            probed[^^key] = if learned { pass } else { -1 }
+                            if !learned { break }
+                        }
+                        if learned {
+                            jobs_pack.push({offset: result.offset, row: row, col_slot: call.column_slot})
+                            skip
+                        }
+                        // A failed probe may have populated only part of a layout.
+                        warmed = false
+                    }
+                    done_packs.push(^^result)
+                }
+                if jobs_pack.len() == 0 { break }
+            }
+        }
+        if warmed {
+            // Retain only schema. Object offsets, text deduplication, and host
+            // handles are relative to the scratch payload of this wave.
+            probe.data = shared3.StaticBuild{bytes: [[U8]]{}, relocs: [[build_static.StaticReloc]]{}}
+            probe.text_bytes = [U8]{}
+            probe.text_offsets = [String:Int]{}
+            probe.pending_type_keys = [String]{}
+            probe.pending_type_objs = [Int]{}
+            probe.pending_type_identities = [String]{}
+            probe.pending_type_map = [String:Int]{}
+            probe.pending_host_values = [foundation.TComptimeValue]{}
+            probe.saw_type_handle = false
+            column_layouts.push(^^probe)
+        }
+        ^by_offset: [loop _ in 0..<max_wave { -1 }]
+        loop (di, item) in done_packs { by_offset[item.offset] = di }
+        loop offset in 0..<max_wave {
+            call: calls[offset]
+            if call.column_slot < 0 {
+                packs.push(None)
+                skip
+            }
+            di: by_offset[offset]
+            ^ready_pack: if di >= 0 {
+                replace(^done_packs[di].pack, None)
+            } else { None }
+            if ready_pack == None {
+                at: call.item
+                if trace_sink == .Val(sink) {
+                    if di >= 0 {
+                        sink.begin("comptime.wave.pack.retry", done_packs[di].reason, done_packs[di].miss, -1)
+                    } else {
+                        sink.begin("comptime.wave.pack.retry", "warm failed", -1, -1)
+                    }
+                }
+                ready_pack = native_pack_column_only(^types, layouts, params[at][0], columns[call.column_slot])
+                // A full retry sees every variant, including those beyond
+                // the first missing element of each shard. Keep those layouts
+                // for subsequent waves without retaining any child addresses.
+                if warmed && ready_pack == .Val(retry) {
+                    native_merge_column_schema(^column_layouts[0], retry)
+                }
+                if trace_sink == .Val(sink) { sink.end("comptime.wave.pack.retry", 1) }
+            }
+            if ready_pack == None { break }
+            packs.push(^^ready_pack)
+        }
+    } else {
+        loop _ in 0..<max_wave { packs.push(None) }
     }
 }
 
@@ -4016,10 +4498,21 @@ priv native_advance_const_flights: fn(flights: ^[Flight], flight_inputs: ^[share
     ^pos: flights.len()
     loop pos > 0 {
         pos -= 1
-        if flights[pos].in_flight { skip }
+        if flights[pos].in_flight {
+            // Only consume complete pipe frames already waiting. A busy
+            // sibling must never hold up the next item or its input tap.
+            reply: session_host.x64_comptime_receive_bytes(^flights[pos].state.child, comptime_wire.X64_COMPTIME_FRAME_BYTES, wait: false)
+            if reply == None && flights[pos].state.child.pid > 0 { break }
+            flights[pos].in_flight = false
+            flights[pos].reply = ^^reply
+            if flights[pos].reply == None { shared.ended(^flights[pos].state) }
+        }
         pos_allow_input: pos < flight_inputs.len() && flight_inputs[pos] != None
-        if flights[pos].reply == .Val(reply) && native_is_pure_wave_host(reply, allow_method, pos_allow_input) {
+        ready: flights[pos].reply ?? break
+        if native_is_pure_wave_host(ready, allow_method, pos_allow_input) {
             paused_indices.push(pos)
+        } else if comptime_wire.x64_comptime_word(ready, 0) != comptime_wire.X64_COMPTIME_DONE {
+            break
         }
     }
     if paused_indices.len() == 0 { return }
@@ -4047,6 +4540,70 @@ priv native_advance_const_flights: fn(flights: ^[Flight], flight_inputs: ^[share
     }
 }
 
+// Strings and byte lists with an already interned element need only
+// child-local reads. Leave type creation and all other values on the owner.
+priv native_byte_result: fn(types: shared3.Module, layouts: shared3.Program, row: Int) -> Bool {
+    if types.types[row].kind != .Aggregate { return false }
+    checked: shared3.untag2(types, layouts, shared3.row_ty2(types, layouts, row))
+    if shared3.type_view2(types, layouts, checked) == .List(element) && element == foundation.TYPE_ID_U8 {
+        index: Int{element.id}
+        if index >= types.value_rows.len() { return false }
+        known: types.value_rows[index]
+        return known >= 0 && shared3.list_stride(types, known) == 1
+    }
+    false
+}
+
+priv native_read_bytes_result: fn(state: ^shared.IRState, cell: Int) -> foundation.TComptimeValue? {
+    length: shared.ir_read(^state, cell, 8) ?? return None
+    if length <= 0 { return Val(foundation.TComptimeValue.Bytes{value: [U8]{}}) }
+    buffer: shared.ir_read(^state, cell + 16, 8) ?? return None
+    bytes: shared.ir_bytes(^state, buffer, length) ?? return None
+    Val(foundation.TComptimeValue.Bytes{value: ^^bytes})
+}
+
+priv native_decode_buffer: fn(owned: ^^Flight, bytes: Bool) -> Flight {
+    ^flight: ^^owned
+    forget(^flight.state)
+    flight.reply = None
+    if bytes {
+        flight.decoded_text = native_read_bytes_result(^flight.state, flight.cell)
+    } else if shared.ir_text(^flight.state, flight.cell) == .Val(text) {
+        flight.decoded_text = Val(foundation.TComptimeValue.String{value: ^^text})
+    }
+    flight
+}
+
+priv native_decode_buffer_jobs: fn(flights: ^[Flight], kinds: [Bool], at: Int) {
+    job: flights.pop() ?? panic("missing completed comptime flight")
+    bytes: kinds[at]
+    if at + 1 == kinds.len() {
+        flights.push(native_decode_buffer(^^job, bytes))
+        return
+    }
+    decode_buffer_group: #Task(.Group) {
+        head: #Task native_decode_buffer(^^job, bytes)
+        native_decode_buffer_jobs(^flights, kinds, at + 1)
+        flights.push(threads_mod.compiler_threads_joined(^^head))
+    }
+}
+
+priv native_decode_buffer_prefix: fn(flights: ^[Flight], program: Program) {
+    ^kinds: [Bool]{}
+    loop kinds.len() < flights.len() {
+        pos: flights.len() - 1 - kinds.len()
+        if flights[pos].in_flight || flights[pos].cell == 0 { break }
+        reply: flights[pos].reply ?? break
+        if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_DONE { break }
+        row: program.results[flights[pos].item]
+        if row < 0 { break }
+        text: shared3.text_row2(program.types, row)
+        if !text && !native_byte_result(program.types, program.layouts, row) { break }
+        kinds.push(!text)
+    }
+    if kinds.len() > 1 { native_decode_buffer_jobs(^flights, kinds, 0) }
+}
+
 priv native_column_state: fn() -> shared.IRState {
     shared.IRState{
         child: session_host.X64ComptimeChild{},
@@ -4067,24 +4624,26 @@ priv native_column_state: fn() -> shared.IRState {
     }
 }
 
-// Probe one element per shard. Only layout facts escape this scratch pack.
-// A different parameter row or an empty first shard must not force every
-// subsequent list through the serial full-column writer.
-priv native_probe_column: fn(types: ^shared3.Module, p: shared3.Program, dummy: ^shared.IRState, probe: ^Column, row: Int, column: foundation.TComptimeValue, sample: Int{0}) -> Bool {
+// A nested dynamic list has the same layout for every sample of its
+// type. Intern it once without rewriting the enclosing record or handles.
+priv native_list_schema: fn(types: ^shared3.Module, p: shared3.Program, probe: ^Column, row: Int) -> Bool {
+    if probe.elements.has_key(row) { return true }
+    checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
+    if shared3.type_view2(types, p, checked) == .List(element) {
+        element_row: shared3.value_type2(^types, p, element) ?? return false
+        probe.elements[row] = element_row
+        probe.list_strides[element_row] = shared3.list_stride(types, element_row)
+        return true
+    }
+    false
+}
+
+// Probe only value-dependent layouts, such as reordered named arguments.
+priv native_probe_column: fn(types: ^shared3.Module, p: shared3.Program, dummy: ^shared.IRState, probe: ^Column, row: Int, column: foundation.TComptimeValue, sample: Int) -> Bool {
     if row < 0 || row >= types.types.len() || types.types[row].kind != .Aggregate { return false }
     if column == .List(items) {
-        if items.len() == 0 {
-            root: shared3.static_new(^probe.data, types.types[row].size)
-            return native_column_store(^dummy, ^types, p, ^probe, root, 0, row, column, true)
-        }
-        if !probe.elements.has_key(row) {
-            checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
-            if shared3.type_view2(types, p, checked) == .List(element) {
-                element_row: shared3.value_type2(^types, p, element) ?? return false
-                probe.elements[row] = element_row
-                probe.list_strides[element_row] = shared3.list_stride(types, element_row)
-            } else { return false }
-        }
+        if sample < 0 || sample >= items.len() { return false }
+        if !native_list_schema(^types, p, ^probe, row) { return false }
         element_row: probe.elements[row]
         root: shared3.static_new(^probe.data, types.types[element_row].size)
         return native_column_store(^dummy, ^types, p, ^probe, root, 0, element_row, items[sample], true)
@@ -4103,6 +4662,63 @@ priv native_pack_column_only: fn(types: ^shared3.Module, p: shared3.Program, row
     Val(^^pack)
 }
 
+priv native_wave_flight: fn(batch: ^Batch, program: Program, config: shared.Config, item: Int, span: foundation.Span, fuel: Int, primary: Bool, pack: ^^Column?) -> Flight {
+    row: program.results[item]
+    size: if row >= 0 && program.types.types[row].kind == .Aggregate { program.sizes[item] } else { -1 }
+    ^state: native_state(program, config, span)
+    state.step_limit = fuel
+    ^lane: if primary {
+        Lane{child: replace(^batch.held[0].child, session_host.X64ComptimeChild{}), child_id: batch.held[0].child_id, cells: program.cells.copy()}
+    } else { batch.idle.pop() ?? panic("missing admitted comptime replica") }
+    state.child = replace(^lane.child, session_host.X64ComptimeChild{})
+    Flight{
+        item: item,
+        entry: program.entries[item],
+        size: size,
+        primary: primary,
+        child_id: lane.child_id,
+        state: state,
+        cells: replace(^lane.cells, Cells{}),
+        residents_loaded: lane.residents_loaded,
+        last_batch_high: lane.last_batch_high,
+        stops: lane.stops,
+        column_pack: ^^pack,
+    }
+}
+
+// Reuse a returned child of the current generation. No new loan, layout
+// probe, replica catchup, or task group for a single argument-free call.
+// Only the owner touches the flight stack and the shared constant store.
+batch_refill: fn(batch: ^Batch, program: Program, config: shared.Config, item: Int, span: foundation.Span, fuel: Int, primary: Bool) -> Bool {
+    if item < 0 || item >= program.entries.len() || program.entries[item] == 0 || program.params[item].len() != 0 { return false }
+    if batch.held.len() == 0 || batch.held[0].generation != program.generation || program.failure != "" || program.facts.len() > 0 { return false }
+    if primary {
+        if batch.held[0].child.pid <= 0 { return false }
+    } else if batch.idle.len() == 0 || (item < program.item_prefer_primary.len() && program.item_prefer_primary[item]) { return false }
+    job: native_wave_flight(^batch, program, config, item, span, fuel, primary, None)
+    batch.flights.push(native_fly(^^job))
+    batch.flight_inputs.push(None)
+    true
+}
+
+// A narrow wave may find several resident frontiers after earlier waves
+// of different widths. Prefer the shortest replay, retaining LIFO on ties.
+priv native_take_replica: fn(pool: ^[Replica], remaining: Int) -> Replica? {
+    if pool.len() > remaining {
+        last: pool.len() - 1
+        ^best: last
+        ^cursor: last
+        loop cursor > 0 {
+            cursor -= 1
+            if pool[cursor].residents_loaded > pool[best].residents_loaded || (pool[cursor].residents_loaded == pool[best].residents_loaded && pool[cursor].last_batch_high > pool[best].last_batch_high) {
+                best = cursor
+            }
+        }
+        if best != last { pool.swap(best, last) }
+    }
+    pool.pop()
+}
+
 // The driver has checked the dependency and effect barriers for this
 // ready wave. A generation change needs the ordinary reload path.
 // A failed optional replica reduces width, never changes a user's result.
@@ -4111,7 +4727,6 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, calls: [
     if calls.len() < 2 || batch.flights.len() > 0 || program.runtime_execution || config.impure || config.host_held || config.eval_entry || build_debug.debug_on() { return }
     if program.failure != "" || program.facts.len() > 0 { return }
     ^valid_len: 0
-    ^has_rule: false
     loop call in calls {
         at: call.item
         if at < 0 || at >= program.entries.len() || program.entries[at] == 0 { break }
@@ -4119,13 +4734,13 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, calls: [
         if call.column_slot >= 0 {
             is_list: if call.column_slot < columns.len() && columns[call.column_slot] == .List(_) { true } else { false }
             if !is_list || program.params[at].len() != 1 { break }
-            has_rule = true
         } else if program.params[at].len() != 0 {
             break
         }
         valid_len += 1
     }
-    if valid_len < 2 { return }
+    budget: threads_mod.compiler_threads_limit(threads)
+    if valid_len < 2 || budget < 2 { return }
     session: config.native.copy() ?? return
     if batch.held.len() == 0 {
         lent: lend(session, false) ?? return
@@ -4142,14 +4757,19 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, calls: [
         }
     }
     if batch.held[0].child.pid <= 0 || batch.held[0].generation != program.generation { return }
-    raw_want: valid_len - 1
-    want: if raw_want > 20 { 20 } else { raw_want }
+    admitted: if valid_len < budget { valid_len } else { budget }
+    width: if admitted > 20 { 20 } else { admitted }
+    available: 1 + batch.idle.len() + batch.held[0].replicas.len()
+    max_wave: if batch.limited && available < width { available } else { width }
+    if max_wave < 2 { return }
+    want: max_wave - 1
     // Pop only as many warm replicas as this wave needs; leave surplus warm
     // replicas untouched in `batch.held[0].replicas` instead of paying SHM_LOAD
     // catch-up on every small batch.
     ^to_catchup: [Replica]{}
     loop batch.idle.len() + to_catchup.len() < want {
-        ^rep: batch.held[0].replicas.pop() ?? break
+        remaining: want - batch.idle.len() - to_catchup.len()
+        ^rep: native_take_replica(^batch.held[0].replicas, remaining) ?? break
         if rep.child.pid > 0 && rep.child.failure == "" {
             to_catchup.push(^^rep)
         } else {
@@ -4157,216 +4777,86 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, calls: [
         }
     }
     existing: batch.idle.len() + to_catchup.len()
-    ^need: 0
-    ^has_step_heavy: false
-    loop offset in 0..<valid_len {
-        if calls[offset].fuel != config.fuel {
-            has_step_heavy = true
-            break
-        }
-    }
-    // The driver already admitted this wave against its thread and memory
-    // limits. Fill only missing lanes, sharing one spawn and catch-up round.
-    allow_spawn: has_rule || has_step_heavy || valid_len >= 3 || program.code.bytes.len() >= 32768
-    if allow_spawn && !batch.limited && want > existing {
-        need = want - existing
-    }
+    // The driver already admitted these calls against thread and memory
+    // limits. A pair can use the same persistent replica as a wider wave.
+    need: if !batch.limited && want > existing { want - existing } else { 0 }
     // Spawn bare replicas sharing one stub mapping when `need > 1`, then load
     // all missing resident/batch images into them in parallel.
-    if trace_sink == .Val(sink) { sink.begin("comptime.wave.spawn", "", -1, -1) }
-    if need == 1 {
-        ^child: native_spawn_bare(batch.held[0], session)
-        if child.failure != "" {
-            session_host.x64_comptime_close(^child)
-            batch.limited = true
-        } else {
-            batch.held[0].lane_seq += 1
-            to_catchup.push(Replica{child: ^^child, child_id: batch.held[0].lane_seq, residents_loaded: 0, last_batch_high: 0, cells: Cells{}, stops: 0})
-        }
-    } else if need > 1 {
-        ^spawned_list: native_spawn_bare_many(batch.held[0], session, need)
-        spawned_list.reverse()
-        loop spawned_list.len() > 0 {
-            ^child: spawned_list.pop() ?? break
-            if child.failure != "" || child.pid <= 0 {
-                session_host.x64_comptime_close(^child)
-                batch.limited = true
-            } else {
-                batch.held[0].lane_seq += 1
-                to_catchup.push(Replica{child: ^^child, child_id: batch.held[0].lane_seq, residents_loaded: 0, last_batch_high: 0, cells: Cells{}, stops: 0})
-            }
-        }
+    if need > 0 && batch.held[0].code_window.fd < 0 {
+        window: session_host.x64_comptime_code_open(batch.held[0].child)
+        batch.held[0].code_window = ^^window
     }
+    ^caught: [Lane]{}
+    // A failed spawn or load shrinks the issued prefix after joining.
+    warm: to_catchup.len()
     if trace_sink == .Val(sink) {
-        sink.end("comptime.wave.spawn", need)
-        sink.begin("comptime.wave.catchup", "", -1, -1)
+        ^missing_images: need * batch.held[0].residents.images.len()
+        loop rep in to_catchup { missing_images += batch.held[0].residents.images.len() - rep.residents_loaded }
+        sink.progress("counters.comptime.wave_replicas", warm + need, batch.held[0].replicas.len())
+        sink.progress("counters.comptime.wave_missing_images", missing_images, need)
     }
-    if to_catchup.len() > 0 {
-        ^caught: [Lane]{}
-        native_catchup_parts(^to_catchup, batch.held[0], program, session, ^caught)
-        loop {
-            ^lane: caught.pop() ?? break
-            if lane.child.failure != "" || lane.child.pid <= 0 {
-                session_host.x64_comptime_close(^lane.child)
-                batch.limited = true
-            } else {
-                batch.idle.push(^^lane)
-            }
-        }
-    }
-    if trace_sink == .Val(sink) { sink.end("comptime.wave.catchup", batch.idle.len()) }
-    if batch.idle.len() == 0 { return }
-    if trace_sink == .Val(sink) { sink.begin("comptime.wave.pack", "", -1, -1) }
-    lanes_avail: 1 + batch.idle.len()
-    max_wave: if valid_len < lanes_avail { valid_len } else { lanes_avail }
+    if existing + need == 0 { return }
     ^packs: [Column?]{}
     packs.try_reserve(max_wave) !! ()
     ^col_count: 0
     loop offset in 0..<max_wave {
         if calls[offset].column_slot >= 0 { col_count += 1 }
     }
-    if col_count > 0 {
-        ^jobs_pack: [{offset: Int, row: Int, col_slot: Int}]{}
-        ^probe: program.column_layouts.pop() ?? native_pack_new()
-        ^dummy: native_column_state()
-        ^warmed: true
-        if trace_sink == .Val(sink) { sink.begin("comptime.wave.pack.warm", "", -1, -1) }
-        loop offset in 0..<max_wave {
-            call: calls[offset]
-            if call.column_slot < 0 { skip }
-            row: program.params[call.item][0]
-            jobs_pack.push({offset: offset, row: row, col_slot: call.column_slot})
-            // An unseen nested shape reports its outer element for reprobe.
-            if probe.elements.has_key(row) && columns[call.column_slot] == .List(_) { skip }
-            if warmed && !native_probe_column(^program.types, program.layouts, ^dummy, ^probe, row, columns[call.column_slot]) {
-                warmed = false
-            }
-        }
-        if trace_sink == .Val(sink) { sink.end("comptime.wave.pack.warm", col_count) }
-        pack_limit: threads_mod.compiler_threads_limit(threads)
-        if trace_sink == .Val(sink) {
-            ^longest: 0
-            ^total_items: 0
-            loop job in jobs_pack {
-                if columns[job.col_slot] == .List(items) {
-                    total_items += items.len()
-                    if items.len() > longest { longest = items.len() }
-                }
-            }
-            sink.progress("counters.comptime.pack_items", total_items, -1)
-            sink.progress("counters.comptime.pack_longest", longest, -1)
-            sink.progress("counters.comptime.pack_columns", col_count, -1)
-            sink.progress("counters.comptime.pack_limit", pack_limit, -1)
-        }
-        ^done_packs: [ColumnResult]{}
-        if warmed {
-            // A shard can first encounter a populated option, nested list or
-            // variant well after element zero. Learn that element's layout
-            // once on the owner, then resubmit only misses together. Bound
-            // replay for unsupported shapes and keep the full writer below.
-            loop pass in 0..<2 {
-                jobs_pack.reverse()
-                ^results: [ColumnResult]{}
-                if trace_sink == .Val(sink) { sink.begin("comptime.wave.pack.parallel", "", -1, -1) }
-                native_pack_columns_parts(program.types.types, probe, columns, ^jobs_pack, ^results, pack_limit)
-                if trace_sink == .Val(sink) { sink.end("comptime.wave.pack.parallel", results.len()) }
-                loop results.len() > 0 {
-                    result: results.pop() ?? break
-                    if pass == 0 && result.miss >= 0 && result.reason != "" {
-                        call: calls[result.offset]
-                        row: program.params[call.item][0]
-                        if trace_sink == .Val(sink) { sink.begin("comptime.wave.pack.reprobe", result.reason, result.miss, -1) }
-                        ^learned: native_probe_column(^program.types, program.layouts, ^dummy, ^probe, row, columns[call.column_slot], result.miss)
-                        loop sample in result.other_misses {
-                            if !learned { break }
-                            learned = native_probe_column(^program.types, program.layouts, ^dummy, ^probe, row, columns[call.column_slot], sample)
-                        }
-                        if trace_sink == .Val(sink) { sink.end("comptime.wave.pack.reprobe", 1) }
-                        if learned {
-                            jobs_pack.push({offset: result.offset, row: row, col_slot: call.column_slot})
-                            skip
-                        }
-                        // A failed probe may have populated only part of a layout.
-                        warmed = false
-                    }
-                    done_packs.push(^^result)
-                }
-                if jobs_pack.len() == 0 { break }
-            }
-        }
-        if warmed {
-            // Retain only schema. Object offsets, text deduplication, and host
-            // handles are relative to the scratch payload of this wave.
-            probe.data = shared3.StaticBuild{bytes: [[U8]]{}, relocs: [[build_static.StaticReloc]]{}}
-            probe.text_bytes = [U8]{}
-            probe.text_offsets = [String:Int]{}
-            probe.pending_type_keys = [String]{}
-            probe.pending_type_objs = [Int]{}
-            probe.pending_type_identities = [String]{}
-            probe.pending_type_map = [String:Int]{}
-            probe.pending_host_values = [foundation.TComptimeValue]{}
-            probe.saw_type_handle = false
-            program.column_layouts.push(^^probe)
-        }
-        ^by_offset: [Int:Int]{}
-        loop (di, item) in done_packs { by_offset[item.offset] = di }
-        loop offset in 0..<max_wave {
-            call: calls[offset]
-            if call.column_slot < 0 {
-                packs.push(None)
-                skip
-            }
-            ^ready_pack: if by_offset.get(offset) == .Val(di) {
-                replace(^done_packs[di].pack, None)
-            } else { None }
-            if ready_pack == None {
-                at: call.item
-                if trace_sink == .Val(sink) {
-                    if by_offset.get(offset) == .Val(di) {
-                        sink.begin("comptime.wave.pack.retry", done_packs[di].reason, done_packs[di].miss, -1)
-                    } else {
-                        sink.begin("comptime.wave.pack.retry", "warm failed", -1, -1)
-                    }
-                }
-                ready_pack = native_pack_column_only(^program.types, program.layouts, program.params[at][0], columns[call.column_slot])
-                if trace_sink == .Val(sink) { sink.end("comptime.wave.pack.retry", 1) }
-            }
-            if ready_pack == None { break }
-            packs.push(^^ready_pack)
-        }
+    if trace_sink == .Val(sink) { sink.begin("comptime.wave.pack", "", -1, -1) }
+    // A replica failure can shrink the prefix to just the primary.
+    // Keep it separate until siblings are stacked in reverse drain order.
+    ^issued: [Flight]{}
+    first_call: calls[0]
+    overlap: col_count > 0 && warm + need > 0
+    if overlap {
+        first_job: native_wave_flight(^batch, program, config, first_call.item, first_call.span, first_call.fuel, true, None)
+        replicas: replace(^to_catchup, [Replica]{})
+        caught = native_load_and_pack(batch.held[0], ^^replicas, need, program.code, program.listing, program.resident_image, program.cells.capacity, session, ^program.types, program.layouts, ^program.column_layouts, program.params, calls, columns, max_wave, col_count, trace_sink, ^packs, budget, ^^first_job, ^issued)
     } else {
-        loop _ in 0..<max_wave { packs.push(None) }
+        native_pack_wave(^program.types, program.layouts, ^program.column_layouts, program.params, calls, columns, max_wave, col_count, trace_sink, ^packs, budget)
     }
-    if trace_sink == .Val(sink) { sink.end("comptime.wave.pack", col_count) }
-    if packs.len() < 2 { return }
+    if trace_sink == .Val(sink) {
+        sink.end("comptime.wave.pack", col_count)
+        sink.begin("comptime.wave.catchup", "", -1, -1)
+    }
+    if !overlap && warm + need > 0 {
+        first_job: native_wave_flight(^batch, program, config, first_call.item, first_call.span, first_call.fuel, true, None)
+        issued.push(native_fly(^^first_job))
+        caught = native_wave_replicas(batch.held[0], ^^to_catchup, need, program.code, program.listing, program.resident_image, program.cells.capacity, session, budget, trace_sink)
+    }
+    batch.held[0].lane_seq += caught.len() - warm
+    if caught.len() < warm + need { batch.limited = true }
+    loop {
+        ^lane: caught.pop() ?? break
+        if lane.child.failure != "" || lane.child.pid <= 0 {
+            session_host.x64_comptime_close(^lane.child)
+            batch.limited = true
+        } else {
+            batch.idle.push(^^lane)
+        }
+    }
+    if trace_sink == .Val(sink) { sink.end("comptime.wave.catchup", batch.idle.len()) }
+    issue_count: if packs.len() < 1 + batch.idle.len() { packs.len() } else { 1 + batch.idle.len() }
+    if issue_count == 0 {
+        if issued.pop() == .Val(unissued) { batch.held[0].child = ^^unissued.state.child }
+        return
+    }
+    if issue_count < 2 && issued.len() == 0 { return }
     ^jobs: [Flight]{}
-    loop offset in 0..<packs.len() {
+    ^costs: [Int]{}
+    loop offset in issued.len()..<issue_count {
+        if col_count > 0 {
+            cost: if packs[offset] == .Val(pack) {
+                pack.data.bytes.len() + pack.text_bytes.len() + pack.pending_host_values.len()
+            } else { 0 }
+            costs.push(cost)
+        }
         call: calls[offset]
         item: call.item
-        row: program.results[item]
-        size: if row >= 0 && program.types.types[row].kind == .Aggregate { program.sizes[item] } else { -1 }
-        ^state: native_state(program, config, call.span)
-        state.step_limit = call.fuel
-        ^lane: if offset == 0 {
-            Lane{child: replace(^batch.held[0].child, session_host.X64ComptimeChild{}), child_id: batch.held[0].child_id, cells: program.cells.copy()}
-        } else { batch.idle.pop() ?? break }
-        state.child = replace(^lane.child, session_host.X64ComptimeChild{})
-        jobs.push(Flight{
-            item: item,
-            entry: program.entries[item],
-            size: size,
-            primary: offset == 0,
-            child_id: lane.child_id,
-            state: state,
-            cells: replace(^lane.cells, Cells{}),
-            residents_loaded: lane.residents_loaded,
-            last_batch_high: lane.last_batch_high,
-            stops: lane.stops,
-            column_pack: replace(^packs[offset], None),
-        })
+        jobs.push(native_wave_flight(^batch, program, config, item, call.span, call.fuel, offset == 0, replace(^packs[offset], None)))
     }
     ^wave_inputs: [shared.ComptimeInputAdapter?]{}
-    loop offset in 0..<jobs.len() {
+    loop offset in 0..<issue_count {
         if offset < owned_inputs.len() {
             wave_inputs.push(replace(^owned_inputs[offset], None))
         } else {
@@ -4377,7 +4867,9 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, calls: [
     batch.flight_inputs = wave_inputs
     jobs.reverse()
     if trace_sink == .Val(sink) { sink.begin("comptime.wave.issue", "", -1, -1) }
-    native_flights(^jobs, ^batch.flights)
+    costs.reverse()
+    native_flights(^jobs, ^batch.flights, ^costs)
+    batch.flights.extend(^^issued)
     if trace_sink == .Val(sink) { sink.end("comptime.wave.issue", batch.flights.len()) }
 }
 
@@ -4397,13 +4889,16 @@ run_batched: fn(batch: ^Batch, program: ^Program, item: Int, args: [foundation.T
                 ^fallback_consts: ConstStore{}
                 native_advance_const_flights(^batch.flights, ^batch.flight_inputs, ^program, ^fallback_consts, ^config)
             }
+            native_decode_buffer_prefix(^batch.flights, program)
         }
         flight: batch.flights.pop() ?? panic("a sealed comptime call lost its child")
         ^_: batch.flight_inputs.pop()
         if !sealed || flight.item != item || flight.state.step_limit != config.fuel { panic("out-of-order sealed comptime call") }
         ^running: ^^flight.state
         running.effect_call = config.effect_call.copy()
-        value: if flight.reply != None {
+        value: if flight.decoded_text != None {
+            ^^flight.decoded_text
+        } else if flight.reply != None {
             if batch.held.len() > 0 {
                 native_decode(^running, ^program, ^batch.held[0].consts, flight.child_id, ^config, program.results[item], flight.cell, flight.reply)
             } else {
@@ -4597,6 +5092,7 @@ Column: struct {
     data: shared3.StaticBuild,
     missed_element: Int{-1},
     miss_reason: String{""},
+    missed_boxed_key: String{""},
     text_bytes: [U8]{[U8]{}},
     text_offsets: [String:Int]{[String:Int]{}},
     empty_lists: [Int:Bool]{[Int:Bool]{}},
@@ -4625,9 +5121,48 @@ Column: struct {
     inline_none_words: [Int:Int]{[Int:Int]{}},
     inline_payloads: [Int:Int]{[Int:Int]{}},
     enum_tags: [Int:[String:Int]]{[Int:[String:Int]]{}},
+    seeded_rows: [Int:Bool]{[Int:Bool]{}},
     enum_boxed_variants: [String:{index: Int, box_size: Int, members: [shared3.Member]}]{[String:{index: Int, box_size: Int, members: [shared3.Member]}]{}},
     enum_inline_variants: [String:{index: Int, members: [shared3.Member]}]{[String:{index: Int, members: [shared3.Member]}]{}},
     list_strides: [Int:Int]{[Int:Int]{}},
+}
+
+// A retry owns its bytes and host handles. Only type-indexed layout facts
+// survive a wave. Record slots are local to each Column and must be rebased.
+priv native_merge_column_schema: fn(dst: ^Column, src: Column) {
+    loop (row, fact) in src.empty_lists { dst.empty_lists[row] = fact }
+    loop (row, fact) in src.elements { dst.elements[row] = fact }
+    loop (row, fact) in src.options { dst.options[row] = fact }
+    loop (row, fact) in src.payloads { dst.payloads[row] = fact }
+    loop (row, fact) in src.handles { dst.handles[row] = fact }
+    loop (row, fact) in src.host_rows { dst.host_rows[row] = fact }
+    loop (row, fact) in src.text_rows { dst.text_rows[row] = fact }
+    loop (row, fact) in src.inline_options { dst.inline_options[row] = fact }
+    loop (row, fact) in src.inline_none_words { dst.inline_none_words[row] = fact }
+    loop (row, fact) in src.inline_payloads { dst.inline_payloads[row] = fact }
+    loop (row, fact) in src.list_strides { dst.list_strides[row] = fact }
+    loop (row, slot) in src.records {
+        if dst.records.has_key(row) { skip }
+        dst.records[row] = dst.members.len()
+        dst.members.push(src.members[slot].copy())
+        dst.names.push(src.names[slot].copy())
+        dst.answered.push(src.answered[slot].copy())
+    }
+    loop (row, tags) in src.enum_tags {
+        if !dst.enum_tags.has_key(row) { dst.enum_tags[row] = [String:Int]{} }
+        loop (name, tag) in tags { dst.enum_tags[row][name.copy()] = tag }
+    }
+    loop (key, layout) in src.enum_boxed_variants {
+        if !dst.enum_boxed_variants.has_key(key) { dst.enum_boxed_variants[key.copy()] = layout.copy() }
+    }
+    loop (key, layout) in src.enum_inline_variants {
+        if !dst.enum_inline_variants.has_key(key) { dst.enum_inline_variants[key.copy()] = layout.copy() }
+    }
+    if dst.type_def_size < 0 && src.type_def_size >= 0 {
+        dst.type_def_size = src.type_def_size
+        dst.type_def_members = src.type_def_members.copy()
+        dst.type_def_names = src.type_def_names.copy()
+    }
 }
 
 // Allocate the list payload at its final length. Each static object
@@ -4690,6 +5225,112 @@ priv native_pack_type_object_ro: fn(type_rows: [shared3.Type2], tpl: Column, pac
         }
     }
     Val(shared3.StaticWord{word: 0, target: obj, local: true})
+}
+
+// comptime_variant_members binds payloads in argument order. Two named
+// constructions of the same variant may therefore need different offsets.
+priv native_variant_key: fn(row: Int, variant: String, args: [comptime_mod.TComptimeEnumArg]) -> String {
+    ^key: "{row}:{variant}"
+    loop (position, arg) in args {
+        if arg.name == .Val(name) { key = "{key}:{position}:{name}" }
+    }
+    key
+}
+
+// Learn a record directly from its type, without serializing the enclosing
+// sample. static_members handles both nominal records and tuples.
+priv native_record_schema: fn(types: ^shared3.Module, p: shared3.Program, pack: ^Column, row: Int, allow_fallback: Bool) -> Bool {
+    if pack.records.has_key(row) { return true }
+    layout: shared3.static_members(^types, p, row) ?? return false
+    pack.records[row] = pack.members.len()
+    pack.names.push([loop member in layout { shared3.name2(types, member.name) }])
+    pack.answered.push([loop name in pack.names[pack.names.len() - 1] {
+        allow_fallback && shared3.comptime_answered_member(types, p, shared3.row_ty2(types, p, row), name)
+    }])
+    pack.members.push(layout)
+    true
+}
+
+// Walk each instantiated row once, including absent options, empty lists
+// and unselected variants. Mark before following recursive box edges.
+priv native_seed_column: fn(types: ^shared3.Module, p: shared3.Program, pack: ^Column, root: Int) {
+    ^pending: [Int]{root}
+    loop {
+        row: pending.pop() ?? break
+        if row < 0 || row >= types.types.len() || pack.seeded_rows.has_key(row) { skip }
+        pack.seeded_rows[row] = true
+        kind: types.types[row].kind
+        if kind == .Word {
+            pack.handles[row] = shared3.type_handle_row(types, p, row)
+            if pack.handles[row] {
+                if native_pack_type_ensure(^types, p, ^pack) {
+                    loop member in pack.type_def_members { pending.push(member.ty) }
+                }
+                skip
+            }
+            pack.host_rows[row] = shared3.host_value_row(types, p, row) != None
+            if pack.host_rows[row] { skip }
+        } else if kind == .Aggregate {
+            if shared3.text_row2(types, row) {
+                pack.text_rows[row] = true
+                skip
+            }
+            if native_list_schema(^types, p, ^pack, row) {
+                pending.push(pack.elements[row])
+                skip
+            }
+            if !shared3.enum_inline(types, p, row) {
+                if native_record_schema(^types, p, ^pack, row, true) {
+                    loop member in pack.members[pack.records[row]] { pending.push(member.ty) }
+                }
+                skip
+            }
+        } else if kind != .Pointer { skip }
+        checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
+        if shared3.default_err(types, p, checked) { skip }
+        if shared3.type_view2(types, p, checked) == .Option(inner) {
+            payload: shared3.value_type2(^types, p, inner) ?? skip
+            if kind == .Pointer {
+                pack.options[row] = true
+                pack.payloads[row] = payload
+            } else if kind == .Word && shared3.option_inline(types, row) {
+                pack.inline_options[row] = true
+                pack.inline_none_words[row] = shared3.option_none_word(types, row)
+                pack.inline_payloads[row] = payload
+            }
+            pending.push(payload)
+            skip
+        }
+        if kind == .Pointer && !shared3.enum_boxed(types, p, row) { skip }
+        definition: shared3.enum_def(types, p, row) ?? skip
+        if p.types[definition].kind == .Enum(variants, _) {
+            args: shared3.row_args(types, p, row)
+            if kind == .Word { pack.enum_tags[row] = [String:Int]{} }
+            loop (index, variant) in variants {
+                if shared3.variant_index2(p, definition, variant.name) != Val(index) { skip }
+                if kind == .Word {
+                    pack.enum_tags[row][variant.name.copy()] = index
+                    skip
+                }
+                members: shared3.variant_members(^types, p, definition, args, index) ?? skip
+                key: "{row}:{variant.name}"
+                ^named: key.copy()
+                loop (position, member) in members {
+                    pending.push(member.ty)
+                    name: shared3.name2(types, member.name)
+                    named = "{named}:{position}:{name}"
+                }
+                if kind == .Pointer {
+                    size: shared3.enum_variant_box_size(^types, p, definition, args, index) ?? skip
+                    if members.len() > 0 { pack.enum_boxed_variants[^^named] = {index: index, box_size: size, members: members.copy()} }
+                    pack.enum_boxed_variants[^^key] = {index: index, box_size: size, members: ^^members}
+                } else {
+                    if members.len() > 0 { pack.enum_inline_variants[^^named] = {index: index, members: members.copy()} }
+                    pack.enum_inline_variants[^^key] = {index: index, members: ^^members}
+                }
+            }
+        }
+    }
 }
 
 // Read-only parallel fast path for rule column packing using a pre-warmed
@@ -4761,9 +5402,10 @@ priv native_column_store_ro: fn(type_rows: [shared3.Type2], tpl: Column, pack: ^
             return native_column_store_ro(type_rows, tpl, ^pack, box, build_static.STATIC_BOX_HEADER, inner_row, value)
         }
         if value == .Enum(_, variant, cases) {
-            vkey: "{row}:{variant}"
+            vkey: native_variant_key(row, variant, cases)
             found: tpl.enum_boxed_variants.get(vkey) ?? {
                 pack.miss_reason = "enum_boxed_variants row {row}"
+                pack.missed_boxed_key = vkey.copy()
                 return false
             }
             if found.members.len() != cases.len() { return false }
@@ -4827,10 +5469,12 @@ priv native_column_store_ro: fn(type_rows: [shared3.Type2], tpl: Column, pack: ^
         if value == .Enum(_, variant, _) {
             tags: tpl.enum_tags.get(row) ?? {
                 pack.miss_reason = "enum_tags row {row}"
+                pack.missed_boxed_key = variant.copy()
                 return false
             }
             index: tags.get(variant) ?? {
                 pack.miss_reason = "enum tag row {row}"
+                pack.missed_boxed_key = variant.copy()
                 return false
             }
             shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: index}, shared.ir_width(type_rows[row]))
@@ -4854,9 +5498,10 @@ priv native_column_store_ro: fn(type_rows: [shared3.Type2], tpl: Column, pack: ^
         return true
     }
     if value == .Enum(_, variant, args) {
-        vkey: "{row}:{variant}"
+        vkey: native_variant_key(row, variant, args)
         found: tpl.enum_inline_variants.get(vkey) ?? {
             pack.miss_reason = "enum_inline_variants row {row}"
+            pack.missed_boxed_key = vkey.copy()
             return false
         }
         if found.members.len() != args.len() { return false }
@@ -4969,7 +5614,8 @@ priv ColumnResult: struct {
     pack: Column?{None},
     miss: Int{-1},
     reason: String{""},
-    other_misses: [Int]{[Int]{}},
+    boxed_key: String{""},
+    other_misses: [{sample: Int, reason: String, boxed_key: String}]{[{sample: Int, reason: String, boxed_key: String}]{}},
 }
 
 // Each part owns a slice of the outer list at object zero and all of
@@ -4980,7 +5626,7 @@ priv native_pack_list_range: fn(type_rows: [shared3.Type2], tpl: Column, items: 
     buffer: native_list_buffer(^part.data, stride * (last - first))
     loop at in first..<last {
         if !native_column_store_ro(type_rows, tpl, ^part, buffer, (at - first) * stride, element, items[at]) {
-            return ColumnResult{offset: first, miss: at, reason: ^^part.miss_reason}
+            return ColumnResult{offset: first, miss: at, reason: ^^part.miss_reason, boxed_key: ^^part.missed_boxed_key}
         }
     }
     ColumnResult{offset: first, pack: Val(^^part)}
@@ -5000,31 +5646,96 @@ priv native_pack_list_split: fn(type_rows: [shared3.Type2], tpl: Column, items: 
     }
 }
 
+// The owner assigns object numbers and type identities in source order.
+// Workers patch only their own bytes and relocation lists, before any
+// child-specific addresses exist.
+priv native_rebase_shard: fn(owned: ^^Column, redirect: ^^[Int:Int], object_base: Int, text_base: Int, host_base: Int, byte_offset: Int) -> Column? {
+    ^part: ^^owned
+    if host_base > 0 {
+        loop (at, site) in part.host_sites {
+            shared3.static_put(^part.data, site.object, site.offset, shared3.StaticWord{word: host_base + at + 1}, site.width)
+        }
+    }
+    loop i in 0..<part.data.relocs.len() {
+        ^edges: replace(^part.data.relocs[i], [build_static.StaticReloc]{})
+        loop j in 0..<edges.len() {
+            if i == 0 { edges[j].offset += byte_offset }
+            if edges[j].local {
+                target: edges[j].target
+                if target == 0 { return None }
+                edges[j].target = if redirect.len() > 0 { redirect.get(target) ?? (target + object_base) } else { target + object_base }
+            } else { edges[j].target += text_base }
+        }
+        part.data.relocs[i] = ^^edges
+    }
+    Val(^^part)
+}
+
+priv native_rebase_parts: fn(parts: ^[ColumnResult], pack: ^Column, stride: Int, object_base: Int, text_base: Int, host_base: Int, done: ^[Column?]) {
+    result: parts.pop() ?? return
+    part: ^^result.pack ?? panic("a validated column shard lost its payload")
+    // Intern type objects across shards. Redirect every reference to the
+    // first object, including recursive references inside nested payloads.
+    ^redirect: [Int:Int]{}
+    loop (at, key) in part.pending_type_keys {
+        obj: part.pending_type_objs[at]
+        if pack.pending_type_map.get(key) == .Val(existing) {
+            redirect[obj] = existing
+        } else {
+            pack.pending_type_map[key.copy()] = obj + object_base
+            pack.pending_type_keys.push(key.copy())
+            pack.pending_type_objs.push(obj + object_base)
+            pack.pending_type_identities.push(part.pending_type_identities[at].copy())
+        }
+    }
+    if part.saw_type_handle { pack.saw_type_handle = true }
+    byte_offset: result.offset * stride
+    if parts.len() == 0 {
+        done.push(native_rebase_shard(^^part, ^^redirect, object_base, text_base, host_base, byte_offset))
+        return
+    }
+    next_object: object_base + part.data.bytes.len() - 1
+    next_text: text_base + part.text_bytes.len()
+    next_host: host_base + part.pending_host_values.len()
+    native_rebase_group: #Task(.Group) {
+        head: #Task native_rebase_shard(^^part, ^^redirect, object_base, text_base, host_base, byte_offset)
+        native_rebase_parts(^parts, ^pack, stride, next_object, next_text, next_host, ^done)
+        done.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
 priv native_pack_list_parts: fn(type_rows: [shared3.Type2], tpl: Column, items: [foundation.TComptimeValue], row: Int, element: Int, stride: Int, offset: Int, ways: Int) -> ColumnResult {
     ^parts: [ColumnResult]{}
     native_pack_list_split(type_rows, tpl, items, element, stride, 0, ways, ^parts)
     // Parts are in reverse list order. Learn every failed shard's first
     // missing shape before retrying, without merging a doomed payload.
     ^failure: ColumnResult{offset: offset}
+    ^misses: [String:Bool]{}
     ^failed: false
     ^nested: 0
     ^text_size: 0
+    ^flat: true
     ^edges_size: 0
     loop index in 0..<parts.len() {
         at: parts.len() - 1 - index
         if parts[at].pack == .Val(shard) {
+            if shard.saw_type_handle || shard.pending_host_values.len() > 0 { flat = false }
             nested += shard.data.bytes.len() - 1
             text_size += shard.text_bytes.len()
             edges_size += shard.data.relocs[0].len()
             skip
         }
         if parts[at].miss < 0 || parts[at].reason == "" { return ColumnResult{offset: offset} }
+        key: "{parts[at].reason}:{parts[at].boxed_key}"
+        if misses.has_key(key) { skip }
+        misses[^^key] = true
         if !failed {
             failed = true
             failure.miss = parts[at].miss
             failure.reason = parts[at].reason.copy()
+            failure.boxed_key = parts[at].boxed_key.copy()
         } else {
-            failure.other_misses.push(parts[at].miss)
+            failure.other_misses.push({sample: parts[at].miss, reason: parts[at].reason.copy(), boxed_key: parts[at].boxed_key.copy()})
         }
     }
     if failed { return failure }
@@ -5038,46 +5749,25 @@ priv native_pack_list_parts: fn(type_rows: [shared3.Type2], tpl: Column, items: 
     pack.data.bytes[buffer].try_reserve(stride * items.len()) !! ()
     shared3.static_put(^pack.data, root, 0, shared3.StaticWord{word: items.len()}, 8)
     shared3.static_put(^pack.data, root, 16, shared3.StaticWord{word: 0, target: buffer, local: true}, 8)
-    loop parts.len() > 0 {
-        result: parts.pop() ?? break
-        ^part: ^^result.pack ?? return ColumnResult{offset: offset, miss: result.miss, reason: ^^result.reason}
-        object_base: pack.data.bytes.len() - 1
-        text_base: pack.text_bytes.len()
-        // Restore one-based host ordinals in list order before moving bytes.
-        host_base: pack.pending_host_values.len()
-        if host_base > 0 {
-            loop (at, site) in part.host_sites {
-                shared3.static_put(^part.data, site.object, site.offset, shared3.StaticWord{word: host_base + at + 1}, site.width)
-            }
+    // Flat shards have no references or host handles to rebase.
+    if nested == 0 && text_size == 0 && edges_size == 0 && flat {
+        loop {
+            result: parts.pop() ?? break
+            ^shard: ^^result.pack ?? return ColumnResult{offset: offset}
+            bytes: shard.data.bytes.pop() ?? return ColumnResult{offset: offset}
+            pack.data.bytes[buffer].extend(^^bytes)
         }
+        return ColumnResult{offset: offset, pack: Val(^^pack)}
+    }
+    ^done: [Column?]{}
+    first_base: pack.data.bytes.len() - 1
+    native_rebase_parts(^parts, ^pack, stride, first_base, 0, 0, ^done)
+    loop done.len() > 0 {
+        result: done.pop() ?? break
+        ^part: ^^result ?? return ColumnResult{offset: offset}
         pack.pending_host_values.extend(^^part.pending_host_values)
-        // Intern type objects across shards. Redirect every reference to the
-        // first object, including recursive references inside nested payloads.
-        ^redirect: [Int:Int]{}
-        loop (at, key) in part.pending_type_keys {
-            obj: part.pending_type_objs[at]
-            if pack.pending_type_map.get(key) == .Val(existing) {
-                redirect[obj] = existing
-            } else {
-                pack.pending_type_map[key.copy()] = obj + object_base
-                pack.pending_type_keys.push(key.copy())
-                pack.pending_type_objs.push(obj + object_base)
-                pack.pending_type_identities.push(part.pending_type_identities[at].copy())
-            }
-        }
-        if part.saw_type_handle { pack.saw_type_handle = true }
-        // Object zero is the slice itself. Only its relocation sites move
-        // within an object. Nested objects retain their original offsets.
         loop i in 0..<part.data.bytes.len() {
-            ^edges: replace(^part.data.relocs[i], [build_static.StaticReloc]{})
-            loop j in 0..<edges.len() {
-                if i == 0 { edges[j].offset += result.offset * stride }
-                if edges[j].local {
-                    if edges[j].target == 0 { return ColumnResult{offset: offset} }
-                    target: edges[j].target
-                    edges[j].target = if redirect.len() > 0 { redirect.get(target) ?? (target + object_base) } else { target + object_base }
-                } else { edges[j].target += text_base }
-            }
+            edges: replace(^part.data.relocs[i], [build_static.StaticReloc]{})
             bytes: replace(^part.data.bytes[i], [U8]{})
             if i == 0 {
                 pack.data.bytes[buffer].extend(^^bytes)
@@ -5094,7 +5784,7 @@ priv native_pack_list_parts: fn(type_rows: [shared3.Type2], tpl: Column, items: 
 
 // A column may contain nested records and lists. Allow spare workers
 // to share medium columns while leaving small lists on their column lane.
-priv COLUMN_SHARD_ITEMS: 32
+priv COLUMN_SHARD_ITEMS: 1
 
 priv native_pack_column_ro_at: fn(type_rows: [shared3.Type2], tpl: Column, columns: [foundation.TComptimeValue], row: Int, col_slot: Int, offset: Int, ways: Int) -> ColumnResult {
     if row < 0 || row >= type_rows.len() || type_rows[row].kind != .Aggregate { return ColumnResult{offset: offset} }
@@ -5105,24 +5795,33 @@ priv native_pack_column_ro_at: fn(type_rows: [shared3.Type2], tpl: Column, colum
     ^pack: native_pack_new()
     root: shared3.static_new(^pack.data, type_rows[row].size)
     if !native_column_store_ro(type_rows, tpl, ^pack, root, 0, row, columns[col_slot]) {
-        return ColumnResult{offset: offset, miss: pack.missed_element, reason: ^^pack.miss_reason}
+        return ColumnResult{offset: offset, miss: pack.missed_element, reason: ^^pack.miss_reason, boxed_key: ^^pack.missed_boxed_key}
     }
     ColumnResult{offset: offset, pack: Val(^^pack)}
 }
 
 priv native_pack_columns_parts: fn(type_rows: [shared3.Type2], template: Column, columns: [foundation.TComptimeValue], jobs: ^[{offset: Int, row: Int, col_slot: Int}], done: ^[ColumnResult], budget: Int) {
     job: jobs.pop() ?? return
-    // Reserve one lane per other column. Distribute spare lanes by
-    // splittable work so a single long column can use the idle workers.
+    // A full wave can contain one long column and many tiny ones.
+    // Share lanes by work, letting tiny columns run serially on the
+    // remaining lane. The caller restores source order for reprobes.
     ^ways: 1
-    if budget > jobs.len() + 1 && columns[job.col_slot] == .List(items) && items.len() >= 2 * COLUMN_SHARD_ITEMS {
-        blocks: items.len() /% COLUMN_SHARD_ITEMS - 1
+    if budget > 1 && columns[job.col_slot] == .List(items) && items.len() >= 2 * COLUMN_SHARD_ITEMS {
+        blocks: items.len() /% COLUMN_SHARD_ITEMS
         ^total: blocks
         loop other in jobs {
-            if columns[other.col_slot] == .List(rest) && rest.len() >= 2 * COLUMN_SHARD_ITEMS { total += rest.len() /% COLUMN_SHARD_ITEMS - 1 }
+            if columns[other.col_slot] == .List(rest) && rest.len() >= 2 * COLUMN_SHARD_ITEMS {
+                total += rest.len() /% COLUMN_SHARD_ITEMS
+            } else {
+                total += 1
+            }
         }
-        spare: budget - jobs.len() - 1
-        ways += if spare >= total { blocks } else { (spare * blocks + total - 1) /% total }
+        share: (budget * blocks + total /% 2) /% total
+        ceiling: if jobs.len() > 0 { budget - 1 } else { budget }
+        if share > 1 {
+            ways = if share > ceiling { ceiling } else { share }
+            if ways > blocks { ways = blocks }
+        }
     }
     if jobs.len() == 0 || budget <= 1 {
         done.push(native_pack_column_ro_at(type_rows, template, columns, job.row, job.col_slot, job.offset, ways))
@@ -5144,10 +5843,10 @@ priv native_pack_new: fn() -> Column {
 // bulk-appended into `pack.text_bytes` (deduplicating short <= 256B strings)
 // with immortal view tag 0x90 (144) and zero byte-by-byte copy loops.
 priv native_pack_text: fn(pack: ^Column, object: Int, offset: Int, text: String) {
-    raw: text.bytes()
-    length: raw.len()
+    length: text.count_bytes()
     if length == 0 { return }
     if length <= 23 {
+        raw: text.bytes()
         loop index in 0..<length {
             pack.data.bytes[object][offset + index] = raw[index]
         }
@@ -5161,11 +5860,11 @@ priv native_pack_text: fn(pack: ^Column, object: Int, offset: Int, text: String)
         } else {
             text_offset = pack.text_bytes.len()
             pack.text_offsets[text.copy()] = text_offset
-            pack.text_bytes.extend(raw)
+            pack.text_bytes.extend(text.bytes())
         }
     } else {
         text_offset = pack.text_bytes.len()
-        pack.text_bytes.extend(raw)
+        pack.text_bytes.extend(text.bytes())
     }
     shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: 0, target: text_offset, local: false}, 8)
     shared3.static_put(^pack.data, object, offset + 8, shared3.StaticWord{word: length}, 8)
@@ -5256,6 +5955,25 @@ priv native_pack_type_object: fn(s: ^shared.IRState, types: ^shared3.Module, p: 
 // Walk fields by reference. Extracting a field as an owned value here
 // would copy the entire remaining subtree at each level.
 priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, pack: ^Column, object: Int, offset: Int, row: Int, value: foundation.TComptimeValue, allow_fallback: Bool{false}) -> Bool {
+    if types.types[row].result_inline {
+        carrier: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
+        if shared3.type_view2(types, p, carrier) == .Result(success, failure) {
+            start: offset + shared3.result_row_offset(types, row)
+            if value == .Failed(report) {
+                if report == .Told(told) {
+                    arm: shared3.value_type2(^types, p, failure) ?? return false
+                    shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: 0}, 1)
+                    return native_column_store(^s, ^types, p, ^pack, object, start, arm, told, allow_fallback)
+                }
+                return false
+            }
+            arm: shared3.value_type2(^types, p, success) ?? return false
+            shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: 1}, 1)
+            if value == .Present(present) { return native_column_store(^s, ^types, p, ^pack, object, start, arm, present, allow_fallback) }
+            return native_column_store(^s, ^types, p, ^pack, object, start, arm, value, allow_fallback)
+        }
+        return false
+    }
     kind: types.types[row].kind
     if kind == .Unit { return true }
     if kind == .Bool {
@@ -5327,7 +6045,14 @@ priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shar
         checked_view: shared3.type_view2(types, p, checked)
         if checked_view == .Option(inner) {
             pack.options[row] = true
-            if value == .Failed(_) { return true }
+            // Absence only affects the bytes. A later shard can contain a
+            // present value of this same option, so publish its layout too.
+            if value == .Failed(_) {
+                if shared3.value_type2(^types, p, inner) == .Val(payload_row) {
+                    pack.payloads[row] = payload_row
+                }
+                return true
+            }
             inner_row: shared3.value_type2(^types, p, inner) ?? return false
             pack.payloads[row] = inner_row
             box: build_static.static_box2(^pack.data, types.types[inner_row].size)
@@ -5360,18 +6085,22 @@ priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shar
             return native_column_store(^s, ^types, p, ^pack, box, build_static.STATIC_BOX_HEADER + 8, ok_row, value, allow_fallback)
         }
         if shared3.enum_boxed(types, p, row) && value == .Enum(_, variant, cases) {
-            definition: shared3.enum_def(types, p, row) ?? return false
-            index: shared3.variant_index2(p, definition, variant) ?? return false
-            members: build_static.comptime_variant_members(^types, p, row, definition, index, cases) ?? return false
-            size: shared3.enum_variant_box_size(^types, p, definition, shared3.row_args(types, p, row), index) ?? return false
-            vkey: "{row}:{variant}"
+            vkey: native_variant_key(row, variant, cases)
             if !pack.enum_boxed_variants.has_key(vkey) {
-                pack.enum_boxed_variants[vkey] = {index: index, box_size: size, members: members.copy()}
+                definition: shared3.enum_def(types, p, row) ?? return false
+                index: shared3.variant_index2(p, definition, variant) ?? return false
+                members: build_static.comptime_variant_members(^types, p, row, definition, index, cases) ?? return false
+                size: shared3.enum_variant_box_size(^types, p, definition, shared3.row_args(types, p, row), index) ?? return false
+                pack.enum_boxed_variants[vkey.copy()] = {index: index, box_size: size, members: ^^members}
             }
-            box: build_static.static_box2(^pack.data, size)
+            // Recursive writes can grow the table. Detach the small layout
+            // before descending into payloads.
+            layout: pack.enum_boxed_variants[vkey].copy()
+            if layout.members.len() != cases.len() { return false }
+            box: build_static.static_box2(^pack.data, layout.box_size)
             shared3.static_put(^pack.data, object, offset, build_static.static_box_word(box), 8)
-            shared3.static_put(^pack.data, box, build_static.STATIC_BOX_HEADER, shared3.StaticWord{word: index}, 8)
-            loop (position, member) in members {
+            shared3.static_put(^pack.data, box, build_static.STATIC_BOX_HEADER, shared3.StaticWord{word: layout.index}, 8)
+            loop (position, member) in layout.members {
                 at: build_static.STATIC_BOX_HEADER + member.offset
                 if member.boxed {
                     wrapper: build_static.static_box2(^pack.data, types.types[member.ty].size)
@@ -5423,6 +6152,9 @@ priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shar
             none_word: shared3.option_none_word(types, row)
             pack.inline_none_words[row] = none_word
             if value == .Failed(_) {
+                if !pack.inline_payloads.has_key(row) && shared3.value_type2(^types, p, inner) == .Val(payload_row) {
+                    pack.inline_payloads[row] = payload_row
+                }
                 shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: none_word}, shared.ir_width(types.types[row]))
                 return true
             }
@@ -5481,7 +6213,7 @@ priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shar
         definition: shared3.enum_def(types, p, row) ?? return false
         index: shared3.variant_index2(p, definition, variant) ?? return false
         members: build_static.comptime_variant_members(^types, p, row, definition, index, args) ?? return false
-        vkey: "{row}:{variant}"
+        vkey: native_variant_key(row, variant, args)
         if !pack.enum_inline_variants.has_key(vkey) {
             pack.enum_inline_variants[vkey] = {index: index, members: members.copy()}
         }
@@ -5533,6 +6265,10 @@ priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shar
             if shared3.type_view2(types, p, checked) == .List(element) {
                 if items.len() == 0 {
                     pack.empty_lists[row] = true
+                    if allow_fallback && shared3.value_type2(^types, p, element) == .Val(item_row) {
+                        pack.elements[row] = item_row
+                        pack.list_strides[item_row] = shared3.list_stride(types, item_row)
+                    }
                     return true
                 }
                 element_row: shared3.value_type2(^types, p, element) ?? return false
@@ -5557,24 +6293,7 @@ priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shar
         return true
     }
     if value == .Struct(_, fields) {
-        if !pack.records.has_key(row) {
-            layout: if shared3.static_members(^types, p, row) == .Val(found) {
-                found
-            } else {
-                checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
-                if shared3.type_view2(types, p, checked) == .Tuple(tuple_fields) {
-                    shared3.tuple_members2(^types, p, tuple_fields) ?? return false
-                } else {
-                    return false
-                }
-            }
-            pack.records[row] = pack.members.len()
-            pack.names.push([loop member in layout { shared3.name2(types, member.name) }])
-            pack.answered.push([loop name in pack.names[pack.names.len() - 1] {
-                allow_fallback && shared3.comptime_answered_member(types, p, shared3.row_ty2(types, p, row), name)
-            }])
-            pack.members.push(layout)
-        }
+        if !native_record_schema(^types, p, ^pack, row, allow_fallback) { return false }
         slot: pack.records[row]
         // Most producers emit exactly the declaration order. Otherwise
         // index this record once, retaining the first occurrence as before.
@@ -5634,7 +6353,7 @@ priv native_publish_pending_types: fn(s: ^shared.IRState, pack: Column, base: In
     }
 }
 
-priv native_pack_commit: fn(s: ^shared.IRState, pack: ^Column, area: Int{0}, root_is_box: Bool{false}) -> Int? {
+priv native_pack_commit: fn(s: ^shared.IRState, pack: ^Column, area: Int{0}, root_is_box: Bool{false}, prefix: Int{0}) -> Int? {
     // Fast direct-to-area path when the caller already supplied an aggregate
     // result cell: avoid allocating the root and eliminate host2's readback.
     if area != 0 && !root_is_box {
@@ -5689,6 +6408,7 @@ priv native_pack_commit: fn(s: ^shared.IRState, pack: ^Column, area: Int{0}, roo
         return Val(area)
     }
     ^starts: [Int]{}
+    starts.try_reserve(pack.data.bytes.len()) !! ()
     ^total: 0
     loop part in pack.data.bytes {
         starts.push(total)
@@ -5696,8 +6416,27 @@ priv native_pack_commit: fn(s: ^shared.IRState, pack: ^Column, area: Int{0}, roo
     }
     text_start: total
     total += pack.text_bytes.len()
-    base: shared.alloc(^s, total, 8) ?? return None
+    allocation: shared.alloc(^s, total + prefix, 8) ?? return None
+    if allocation == 0 {
+        shared.ir_problem(^s, "the comptime child could not allocate its packed value")
+        return None
+    }
+    base: allocation + prefix
     edges: replace(^pack.data.relocs, [[build_static.StaticReloc]]{})
+    // Flat rule columns only relocate the list header. Send their large
+    // aligned backing buffer directly from the worker's immutable bytes.
+    if edges.len() == 2 && edges[1].len() == 0 && pack.text_bytes.len() == 0 && pack.data.bytes[1].len() >= 65536 && s.child.shm_ready && starts[1] == pack.data.bytes[0].len() && total == starts[1] + pack.data.bytes[1].len() {
+        loop reloc in edges[0] {
+            target: if reloc.local { starts[reloc.target] } else { text_start + reloc.target }
+            shared3.static_put(^pack.data, 0, reloc.offset, shared3.StaticWord{word: base + target + reloc.addend}, 8)
+        }
+        if !shared.put(^s, base, pack.data.bytes[0]) || !shared.put(^s, base + starts[1], pack.data.bytes[1]) { return None }
+        native_publish_pending_types(^s, pack, base, starts)
+        if pack.pending_host_values.len() > 0 {
+            s.host_values.extend(replace(^pack.pending_host_values, [foundation.TComptimeValue]{}))
+        }
+        return Val(if root_is_box { base + build_static.STATIC_BOX_HEADER } else { base })
+    }
     ^bytes: [U8]{}
     bytes.try_reserve(total) !! ()
     loop (index, relocs) in edges {
@@ -5865,11 +6604,27 @@ priv native_put_le64: fn(buf: ^[U8], offset: Int, word: Int) {
 
 priv native_instantiate_const_template: fn(s: ^shared.IRState, template: PackedConstTemplate, area: Int) -> ConstCacheEntry? {
     base: shared.alloc(^s, template.bytes.len(), 8) ?? return None
-    ^buf: template.bytes.copy()
+    // Relocation-free bytes are identical in every child. Borrow them
+    // directly for transport and retain only the root in the lane cache.
+    if template.reloc_offsets.len() == 0 {
+        if !shared.put(^s, base, template.bytes) { return None }
+        root: template.bytes.slice(0, template.root_size)
+        if area != 0 && !shared.put(^s, area, root) { return None }
+        return Val(ConstCacheEntry{address: base, root: ^^root})
+    }
+    // A list or string can have a small relocated header followed by
+    // megabytes of immutable data. Patch only the child-specific prefix.
+    ^prefix: template.root_size
+    loop offset in template.reloc_offsets {
+        if offset + 8 > prefix { prefix = offset + 8 }
+    }
+    if template.bytes.len() - prefix < 65536 || !s.child.shm_ready { prefix = template.bytes.len() }
+    ^buf: template.bytes.slice(0, prefix)
     loop i in 0..<template.reloc_offsets.len() {
         native_put_le64(^buf, template.reloc_offsets[i], base + template.reloc_targets[i])
     }
     if !shared.put(^s, base, buf) { return None }
+    if prefix < template.bytes.len() && !shared.put(^s, base + prefix, template.bytes[prefix..<template.bytes.len()]) { return None }
     root: buf.slice(0, template.root_size)
     if area != 0 && !shared.put(^s, area, root) { return None }
     Val(ConstCacheEntry{address: base, root: ^^root})
@@ -6325,7 +7080,7 @@ host2: fn(s: ^shared.IRState, program: ^Program, consts: ^ConstStore, child_id: 
         shared.ir_unsupported(^s, "IR runtime route `{symbol}`")
         return None
     }
-    row: shared.ir_host_row(program.types, ^s, words[0]) ?? return None
+    row: shared.ir_host_row(program.types, ^s, words[0], sparse: kind == comptime_wire.X64_COMPTIME_HOST_INPUT) ?? return None
     ^args: [Int]{}
     loop index in 1..<count { args.push(words[index]) }
     answer: if kind == {
@@ -6421,10 +7176,10 @@ ir_comptime_input_route: fn(s: ^shared.IRState, types: shared3.Module, layouts: 
     if args.len() != 2 && args.len() != 3 {
         return shared.ir_primitive_shape(^s, "jet_comptime_input")
     }
-    builtin: shared.ir_text(^s, args[0]) ?? return None
-    path: shared.ir_text(^s, args[1]) ?? return None
+    builtin: shared.ir_text(^s, args[0], sparse: true) ?? return None
+    path: shared.ir_text(^s, args[1], sparse: true) ?? return None
     ^pin: String?{None}
-    if args.len() == 3 { pin = Val(shared.ir_text(^s, args[2]) ?? return None) }
+    if args.len() == 3 { pin = Val(shared.ir_text(^s, args[2], sparse: true) ?? return None) }
     value: if config.comptime_input_adapter.in_place() == {
         .Val(adapter) -> if ir_comptime_input_read(^adapter, builtin, path, pin, s.span) == {
             .Ok(read) -> read
@@ -6516,11 +7271,38 @@ priv ir_text_packet: fn(values: [foundation.TComptimeValue], limit: Int) -> [U8]
     assert_eq(ir_text_packet([foundation.TComptimeValue]{compact, foundation.TComptimeValue.Unit}, 168), None)
 }
 
+priv ir_stage_input: fn(s: ^shared.IRState, payload: [U8], target: Int, bytes: Bool) -> Int? {
+    if !address2(^s, target, 24) { return None }
+    forget(^s)
+    frame: comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_SHM_VALUE, [Int]{payload.len(), target, if bytes { 1 } else { 0 }})
+    if session_host.x64_comptime_send(^s.child, frame, payload, via_shm: true) {
+        if session_host.x64_comptime_receive(^s.child) == .Val(reply) {
+            if comptime_wire.x64_comptime_word(reply, 0) == comptime_wire.X64_COMPTIME_DONE && comptime_wire.x64_comptime_word(reply, 8) == target {
+                return Val(target)
+            }
+            shared.ir_problem(^s, "the comptime child could not construct its input value")
+            return None
+        }
+    }
+    lost(^s, "SHM_VALUE")
+    None
+}
+
 // The IR word of compile-time data of type row `row` of `types` (laid out
 // by `layouts`), for the shapes a comptime input produces: a String, the
 // bytes of a [U8], a [String]. Texts and buffers are the runtime's own, so
 // the program owns and drops them as any other.
 ir_store_data: fn(s: ^shared.IRState, types: shared3.Module, layouts: shared3.Program, value: foundation.TComptimeValue, row: Int, target: Int{0}) -> Int? {
+    // The input adapter already recorded this read. Only transport changes.
+    if target != 0 && s.child.shm_value {
+        limit: comptime_wire.X64_COMPTIME_SHM_SIZE - 8
+        if value == .String(text) && text.count_bytes() > 23 && text.count_bytes() <= limit {
+            return ir_stage_input(^s, text.bytes(), target, false)
+        }
+        if value == .Bytes(bytes) && bytes.len() > 0 && bytes.len() <= limit {
+            return ir_stage_input(^s, bytes, target, true)
+        }
+    }
     if value == {
         .String(text) -> return shared.ir_store_text_value(^s, text, target)
         .Bytes(bytes) -> {
@@ -7118,7 +7900,7 @@ ir_prefetch: fn(s: ^IRState, pointer: Int, count: Int) {
 }
 
 // The bytes at `pointer`.
-ir_bytes: fn(s: ^IRState, pointer: Int, count: Int) -> [U8]? {
+ir_bytes: fn(s: ^IRState, pointer: Int, count: Int, sparse: Bool{false}) -> [U8]? {
     ^bytes: [U8]{}
     if count <= 0 { return Val(bytes) }
     if !address2(^s, pointer, count) { return None }
@@ -7127,7 +7909,7 @@ ir_bytes: fn(s: ^IRState, pointer: Int, count: Int) -> [U8]? {
         off: pointer - s.page_bases[hit]
         return Val(s.pages[hit].slice(off, off + count))
     }
-    if count > PAGE && s.child.vm_read_ok {
+    if (sparse || count > PAGE) && s.child.vm_read_ok {
         got: session_host.x64_comptime_read_memory(^s.child, pointer, count) ?? {
             unreadable(^s, pointer - pointer % PAGE)
             return None
@@ -7193,16 +7975,9 @@ put: fn(s: ^IRState, pointer: Int, bytes: [U8]) -> Bool {
             lost(^s, "a write of its memory")
             return false
         }
-        ^start: 0
-        loop start < bytes.len() {
-            end: if start + window < bytes.len() { start + window } else { bytes.len() }
-            if !session_host.x64_comptime_shm_write(^s.child, pointer + start, bytes[start..<end]) {
-                lost(^s, "a write of its memory")
-                return false
-            }
-            start = end
-        }
-        return true
+        if session_host.x64_comptime_shm_write_range(^s.child, pointer, bytes, 0, bytes.len()) { return true }
+        lost(^s, "a write of its memory")
+        return false
     }
     if command(^s, comptime_wire.X64_COMPTIME_WRITE, [Int]{pointer, bytes.len()}, bytes) {
         return true
@@ -7224,9 +7999,20 @@ ir_write: fn(s: ^IRState, pointer: Int, width: Int, value: Int) -> Bool {
 // The text of the String at `header`: a String value (JetRuntime Text.jet,
 // layout A), whose tag byte 0xC0..0xD7 marks its own bytes inline, or data
 // and length words as a runtime header [data, length, cap] has them.
-ir_text: fn(s: ^IRState, header: Int) -> String? {
+ir_text: fn(s: ^IRState, header: Int, sparse: Bool{false}) -> String? {
     if !address2(^s, header, 24) { return None }
     ^row: page_cache_hit(s, header, 24)
+    // An input callback reads a few unrelated strings before the child
+    // resumes and invalidates the cache. Avoid growing a 16–256 KiB
+    // contiguous read window for each short path or type key.
+    if row < 0 && sparse && s.child.vm_read_ok {
+        raw: ir_bytes(^s, header, 24, sparse: true) ?? return None
+        tag: Int{raw[23]}
+        if tag >= 192 && tag < 216 {
+            return Val(String.from_bytes_lossy(raw.slice(0, tag & 31)))
+        }
+        return ir_text_payload(^s, ir_bytes_value(raw, 0, 8, true), ir_bytes_value(raw, 8, 8, true), true)
+    }
     if row < 0 {
         page: header - header % PAGE
         found: page2(^s, page) ?? return None
@@ -7242,9 +8028,7 @@ ir_text: fn(s: ^IRState, header: Int) -> String? {
         }
         data: ir_bytes_value(s.pages[row], off, 8, true)
         length: ir_bytes_value(s.pages[row], off + 8, 8, true)
-        if length <= 0 { return Val("") }
-        bytes: ir_bytes(^s, data, length) ?? return None
-        return Val(String.from_bytes_lossy(bytes))
+        return ir_text_payload(^s, data, length, sparse)
     }
     tag: ir_read(^s, header + 23, 1) ?? return None
     if tag >= 192 && tag < 216 {
@@ -7255,8 +8039,12 @@ ir_text: fn(s: ^IRState, header: Int) -> String? {
     }
     data: ir_read_word(^s, header) ?? return None
     length: ir_read_word(^s, header + 8) ?? return None
+    ir_text_payload(^s, data, length, sparse)
+}
+
+priv ir_text_payload: fn(s: ^IRState, data: Int, length: Int, sparse: Bool) -> String? {
     if length <= 0 { return Val("") }
-    bytes: ir_bytes(^s, data, length) ?? return None
+    bytes: ir_bytes(^s, data, length, sparse: sparse) ?? return None
     Val(String.from_bytes_lossy(bytes))
 }
 

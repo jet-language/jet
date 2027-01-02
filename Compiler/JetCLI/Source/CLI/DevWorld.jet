@@ -1,11 +1,11 @@
-// CLI driver for opt-in Same-Interface Fast Incremental World (`DevWorld`):
+// CLI driver for Same-Interface Fast Incremental World (`DevWorld`):
 // Maintains a tiny per-target index (`<inc_dir>/devworld/<h>.index`) alongside
 // the persisted post-comptime graph (`<inc_dir>/devworld/<h>.graph`).
 //
-// On a `--incremental` / `--incremental-dir` O0 build when Layer-0 misses:
+// On an eligible O0 build when Layer-0 misses:
 // 1. Diffs the authorized source snapshot using the already-computed parallel
 //    `file_hashes` from `inc_build_keys` (~0.5 ms).
-// 2. Pre-checks `SigHash` on ONLY the 1..8 edited files (~3 ms) BEFORE reading
+// 2. Checks `SigHash` on the 1..8 edited files while reading
 //    `graph.bin`. Any signature/struct/new-file/comptime-tainted edit fails
 //    closed immediately.
 // 3. Decodes `graph.bin` in parallel (`dev_world_sema.decode_graph`), checks
@@ -21,7 +21,6 @@ use {
     build_mod: jet_ir.build_mod
     build_options: jet_foundation.build_options
     cli_files: core.files
-    cli_sys: core.sys
     dev_patch
     dev_world_sema: jet_sema.dev_world
     emission: jet_backend.emission
@@ -34,6 +33,8 @@ use {
     parser: jet_parser.shared
     patch_file: jet_backend.patch_file
     sha256: jet_foundation.sha256
+    receipt_hex: core.encoding.hex
+    source_digests
     shared3: jet_ir.shared3
     shared3_mod: jet_sema.shared3
     shared4: jet_driver.shared4
@@ -44,7 +45,7 @@ use {
 }
 
 INDEX_MAGIC: "JTDWI1"
-INDEX_VERSION: 1
+INDEX_VERSION: 2
 MAX_CHANGED_FILES: 8
 
 priv Index: struct {
@@ -54,6 +55,7 @@ priv Index: struct {
     runtime_key: String,
     binary_path: String,
     binary_stamp: [Int],
+    graph_digest: String{""},
     debug_dir: String,
     log_filter: String,
     core_built_in: Bool,
@@ -100,15 +102,9 @@ index_path: fn(inc_dir: String, binary: String) -> String {
 }
 
 priv write_atomic: fn(dir: String, path: String, tag: String, bytes: [U8]) -[FS, Env]> Bool {
-    tmp: "{dir}/.{tag}.{cli_sys.pid()}.tmp"
-    if cli_files.write_bytes(tmp, bytes) == .Err(_) {
-        cli_files.create_dir_all(dir) !! return false
-        cli_files.write_bytes(tmp, bytes) !! return false
-    }
-    if cli_files.rename(tmp, path) == .Err(_) {
-        cli_files.remove(tmp) !! ()
-        return false
-    }
+    if tag == "" { return false }
+    cli_files.create_dir_all(dir) !! return false
+    cli_files.write_atomic(path, bytes) !! return false
     true
 }
 
@@ -160,7 +156,7 @@ priv put_str: fn(out: ^[U8], s: String) {
 
 priv get_str: fn(b: [U8], c: ^BinCursor) -> String {
     n: get_i64(b, ^c)
-    if c.failed || n < 0 || c.at + n > b.len() {
+    if c.failed || n < 0 || n > b.len() - c.at {
         c.failed = true
         return ""
     }
@@ -197,6 +193,7 @@ priv encode_index: fn(idx: Index) -> [U8] {
     put_str(^out, INDEX_MAGIC)
     put_i64(^out, INDEX_VERSION)
     put_str(^out, idx.compiler_id)
+    put_str(^out, idx.graph_digest)
     put_str(^out, idx.dev_scope)
     put_str(^out, idx.runtime_key)
     put_str(^out, idx.binary_path)
@@ -234,15 +231,22 @@ priv encode_index: fn(idx: Index) -> [U8] {
         put_str(^out, pm.key)
         put_str(^out, pm.cause)
     }
+    digest: sha256.hex_of_bytes(out)
+    out.extend(digest.bytes())
     out
 }
 
-priv decode_index: fn(bytes: [U8]) -> Index {
+priv decode_index: fn(raw: [U8]) -> Index {
+    if raw.len() < 64 { return empty_index() }
+    bytes: raw.slice(0, raw.len() - 64)
+    if raw.slice(bytes.len(), raw.len()) != sha256.hex_of_bytes(bytes).bytes() { return empty_index() }
     ^c: BinCursor{at: 0, failed: false}
     magic: get_str(bytes, ^c)
     ver: get_i64(bytes, ^c)
     if c.failed || magic != INDEX_MAGIC || ver != INDEX_VERSION { return empty_index() }
     compiler_id: get_str(bytes, ^c)
+    graph_digest: get_str(bytes, ^c)
+    if graph_digest.len() != 64 { return empty_index() }
     dev_scope: get_str(bytes, ^c)
     runtime_key: get_str(bytes, ^c)
     binary_path: get_str(bytes, ^c)
@@ -254,7 +258,7 @@ priv decode_index: fn(bytes: [U8]) -> Index {
     log_filter: get_str(bytes, ^c)
     core_built_in: get_bool(bytes, ^c)
     cr_len: get_i64(bytes, ^c)
-    if c.failed || cr_len < 0 || c.at + cr_len > bytes.len() { return empty_index() }
+    if c.failed || cr_len < 0 || cr_len > bytes.len() - c.at { return empty_index() }
     cmd_rec: bytes.slice(c.at, c.at + cr_len)
     c.at += cr_len
     saved_stdout: get_str(bytes, ^c)
@@ -311,6 +315,7 @@ priv decode_index: fn(bytes: [U8]) -> Index {
         runtime_key: runtime_key,
         binary_path: binary_path,
         binary_stamp: ^^stamp,
+        graph_digest: graph_digest,
         debug_dir: debug_dir,
         log_filter: log_filter,
         core_built_in: core_built_in,
@@ -351,12 +356,19 @@ save_index: fn(
     file_hashes: [String],
     files: [shared4.DevWorldFileMeta],
     pool_pins: [shared3.PoolMark],
+    staged_graph: String,
 ) -[FS, Env]> () {
     if inc_dir == "" || binary == "" || compiler_id == "" || dev_scope == "" || runtime_key == "" { return }
     snap_paths: snapshot_paths_list(snapshot)
     if snap_paths.len() != file_hashes.len() { return }
     stamp: patch_file.x64_patch_file_stamp(binary)
     if stamp.len() == 0 { return }
+    // The driver writes a fresh generation. A failed write must never pair
+    // the previous graph with a new executable stamp or a new index.
+    graph: cli_files.read_bytes(staged_graph) !! return
+    if graph.len() == 0 { return }
+    graph_digest: sha256.hex_of_bytes(graph)
+    cli_files.rename(staged_graph, graph_path(inc_dir, binary)) !! return
     idx: Index{
         ok: true,
         compiler_id: compiler_id.copy(),
@@ -364,6 +376,7 @@ save_index: fn(
         runtime_key: runtime_key.copy(),
         binary_path: binary.copy(),
         binary_stamp: stamp,
+        graph_digest: graph_digest,
         debug_dir: debug_dir.copy(),
         log_filter: log_filter.copy(),
         core_built_in: core_built_in,
@@ -387,7 +400,7 @@ priv build_fast_checks: fn(
     log_filter: String,
     pool_pins: [shared3.PoolMark],
     checked_alloc: Bool,
-    rt_core: shared3.CoreImage?,
+    rt_core: ^^shared3.CoreImage?,
     rt_exports_bytes: [U8],
     rt_stops: [U8]?,
 ) -[Env, State.Read]> shared3.Checks {
@@ -406,7 +419,7 @@ priv build_fast_checks: fn(
     checks.log_package = log_filter.copy()
     checks.log_flag = options.log.copy()
     checks.harden = false
-    checks.core = rt_core.copy()
+    checks.core = ^^rt_core
     if rt_stops == .Val(stops) {
         checks.quiet_exports = rt_exports_bytes.copy()
         checks.quiet_stops = stops.copy()
@@ -414,124 +427,73 @@ priv build_fast_checks: fn(
     checks
 }
 
-try_fast_build: fn(
-    inc_dir: String,
-    inc_root: String,
-    file: String,
-    target_binary: String,
-    compiler_id: String,
-    build_cache_key: String,
-    dev_scope: String,
-    options: build_options.BuildOptions,
-    snapshot: shared4.AuthorizedSourceSnapshot,
-    file_hashes: [String],
-    dp_config: incremental_x64.IRX64IncrementalConfig,
-    runtime_key: String,
-    rt_core: shared3.CoreImage?,
-    rt_threads: [U8]?,
-    rt_exports_bytes: [U8],
-    rt_stops: [U8]?,
-    opt_options: shared3.Options,
-    checked_alloc: Bool,
-    threads: threads_mod.CompilerThreads,
-    trace_sink: trace.CompilerTraceSink?,
-    finish: Bool,
-    cli_trace_sink: shared5.TraceSink?,
-    notice: String{""},
-) -[IO, FS, Env, Exec.Exit, State, Time, FFI, Context.Read]> verbs.VerbOutput? {
-    if inc_dir == "" || target_binary == "" || compiler_id == "" || dev_scope == "" || runtime_key == "" { return None }
-    if trace_sink == .Val(sink) { sink.begin("devworld.probe", "", -1, -1) }
-    idx_bytes: cli_files.read_bytes(index_path(inc_dir, target_binary)) !! {
-        if trace_sink == .Val(sink) {
-            sink.progress("counters.devworld.fallback_reason", 1, -1)
-            sink.end("devworld.probe", 0)
-        }
+// Borrow the buffer across both tasks so spawning the digest never clones it.
+priv verified_graph: fn(graph_bytes: [U8], expected: String, tm: foundation.TargetMachine, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) -> dev_world_sema.Decoded? {
+    // Speculative decode stays private until the entire graph digest matches.
+    ^decoded_box: [dev_world_sema.Decoded]{}
+    ^verified: false
+    dw_verify_decode: #Task(.Group) {
+        digest: #Task sha256.hex_of_bytes(graph_bytes)
+        decoded_opt: dev_world_sema.decode_graph(graph_bytes, tm, threads, trace_sink) !! None
+        if ^^decoded_opt == .Val(dec_val) { decoded_box.push(^^dec_val) }
+        verified = threads_mod.compiler_threads_joined(digest) == expected
+    }
+    if !verified || decoded_box.len() == 0 {
+        if trace_sink == .Val(sink) { sink.progress("counters.devworld.fallback_reason", 13, -1) }
         return None
     }
-    ^idx: decode_index(idx_bytes)
-    if !idx.ok || idx.compiler_id != compiler_id || idx.dev_scope != dev_scope || idx.runtime_key != runtime_key || idx.binary_path != target_binary {
-        if trace_sink == .Val(sink) {
-            sink.progress("counters.devworld.fallback_reason", 2, -1)
-            sink.end("devworld.probe", 0)
-        }
-        return None
-    }
-    cur_stamp: patch_file.x64_patch_file_stamp(target_binary)
-    if cur_stamp != idx.binary_stamp {
-        if trace_sink == .Val(sink) {
-            sink.progress("counters.devworld.fallback_reason", 3, -1)
-            sink.end("devworld.probe", 0)
-        }
-        return None
-    }
-    if !shared5.inc_build_files_match(idx.comptime_inputs) {
-        if trace_sink == .Val(sink) {
-            sink.progress("counters.devworld.fallback_reason", 4, -1)
-            sink.end("devworld.probe", 0)
-        }
-        return None
-    }
-    // Diff snapshot paths & precomputed file_hashes in O(N) (~0.5 ms).
-    ^cur_paths: [String]{}
-    ^cur_sources: [String]{}
+    decoded_box.pop()
+}
+
+// inc_build_keys hashed the authorized files in root/file order. The receipt
+// writer indexes only code files, even when debug info is off. Never feed it
+// the sparse list of edited debug records. An incomplete list disables reuse.
+receipt_sources: fn(snapshot: shared4.AuthorizedSourceSnapshot, hashes: [String]) -> [emission.X64DebugSource] {
+    ^rows: [emission.X64DebugSource]{}
+    rows.try_reserve(hashes.len()) !! ()
+    ^at: 0
     loop root in snapshot.roots {
-        loop f in root.files {
-            cur_paths.push(f.path.copy())
-            cur_sources.push(f.source.copy())
+        loop src in root.files {
+            if at >= hashes.len() { return [emission.X64DebugSource]{} }
+            index: at
+            at += 1
+            if !source_digests.holds_code(src.path) { skip }
+            digest: receipt_hex.decode(hashes[index]) !! return [emission.X64DebugSource]{}
+            if digest.len() != 32 { return [emission.X64DebugSource]{} }
+            rows.push(emission.X64DebugSource{path: src.path.copy(), digest: ^^digest})
         }
     }
-    if cur_paths.len() != idx.snapshot_paths.len() || cur_paths.len() != file_hashes.len() {
-        if trace_sink == .Val(sink) {
-            sink.progress("counters.devworld.fallback_reason", 5, -1)
-            sink.end("devworld.probe", 0)
-        }
-        return None
-    }
-    ^changed_idx: [Int]{}
-    loop i in 0..<cur_paths.len() {
-        if cur_paths[i] != idx.snapshot_paths[i] {
-            if trace_sink == .Val(sink) {
-                sink.progress("counters.devworld.fallback_reason", 5, -1)
-                sink.end("devworld.probe", 0)
-            }
-            return None
-        }
-        if file_hashes[i] != idx.snapshot_hashes[i] {
-            changed_idx.push(i)
-            if changed_idx.len() > MAX_CHANGED_FILES {
-                if trace_sink == .Val(sink) {
-                    sink.progress("counters.devworld.fallback_reason", 6, -1)
-                    sink.end("devworld.probe", 0)
-                }
-                return None
-            }
-        }
-    }
-    if changed_idx.len() == 0 {
-        if trace_sink == .Val(sink) {
-            sink.progress("counters.devworld.fallback_reason", 7, -1)
-            sink.end("devworld.probe", 0)
-        }
-        return None
-    }
-    // Pre-check SigHash & comptime taint on ONLY the 1..8 edited files BEFORE reading graph.bin!
-    ^meta_by_path: [String:Int]{}
-    loop mi in 0..<idx.files.len() { meta_by_path[idx.files[mi].path.copy()] = mi }
+    if at != hashes.len() { return [emission.X64DebugSource]{} }
+    rows
+}
+
+priv ProbedEdits: struct {
+    edits: [dev_world_sema.ModuleEdit],
+    sources: shared3.SourceTexts,
+    recorded: [emission.X64DebugSource],
+}
+
+priv probe_edits: fn(idx: Index, changed_idx: [Int], changed_sources: [String], snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions, trace_sink: trace.CompilerTraceSink?) -> ProbedEdits? {
     ^edits: [dev_world_sema.ModuleEdit]{}
     ^edited_sources: shared3.SourceTexts{}
     ^recorded_sources: [emission.X64DebugSource]{}
     want_debug: build_options.options_value(options, "debug_info") != "false"
     entry_root: shared4.entry_root_path(snapshot)
-    loop ci in changed_idx {
-        path: cur_paths[ci]
-        mi: meta_by_path.get(path) ?? {
+    loop (edit_idx, ci) in changed_idx {
+        path: idx.snapshot_paths[ci]
+        // Preserve last-row precedence without copying every cached path.
+        ^row: -1
+        loop at in 0..<idx.files.len() {
+            if idx.files[at].path == path { row = at }
+        }
+        if row < 0 {
             if trace_sink == .Val(sink) {
                 sink.progress("counters.devworld.fallback_reason", 8, -1)
                 sink.end("devworld.probe", 0)
             }
             return None
         }
-        fm: idx.files[mi]
+        fm: idx.files[row]
         if fm.comptime_tainted {
             if trace_sink == .Val(sink) {
                 sink.progress("counters.devworld.fallback_reason", 9, -1)
@@ -539,7 +501,7 @@ try_fast_build: fn(
             }
             return None
         }
-        src: cur_sources[ci]
+        src: changed_sources[edit_idx]
         parsed: parser.parse_source(src.bytes())
         ^has_parse_err: false
         loop pd in parsed.diagnostics {
@@ -580,60 +542,158 @@ try_fast_build: fn(
         }
     }
     if trace_sink == .Val(sink) { sink.end("devworld.probe", edits.len()) }
+    Val(ProbedEdits{edits: ^^edits, sources: ^^edited_sources, recorded: ^^recorded_sources})
+}
 
-    // Read persisted post-comptime world graph while preloading the DevPatch manifest in parallel!
+priv read_graph: fn(path: String, trace_sink: trace.CompilerTraceSink?) -> [U8] {
     if trace_sink == .Val(sink) { sink.begin("devworld.read", "", -1, -1) }
-    ^graph_bytes_box: [[U8]]{}
-    ^read_failed: false
+    bytes: cli_files.read_bytes(path) !! [U8]{}
+    if trace_sink == .Val(sink) { sink.end("devworld.read", bytes.len()) }
+    ^^bytes
+}
+
+try_fast_build: fn(
+    inc_dir: String,
+    inc_root: String,
+    file: String,
+    target_binary: String,
+    compiler_id: String,
+    build_cache_key: String,
+    dev_scope: String,
+    options: build_options.BuildOptions,
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    file_hashes: [String],
+    dp_config: incremental_x64.IRX64IncrementalConfig,
+    runtime_key: String,
+    rt_threads: [U8]?,
+    rt_exports_bytes: [U8],
+    rt_stops: [U8]?,
+    opt_options: shared3.Options,
+    checked_alloc: Bool,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace.CompilerTraceSink?,
+    finish: Bool,
+    cli_trace_sink: shared5.TraceSink?,
+) -[IO, FS, Env, Exec.Exit, State, Time, FFI, Context.Read]> verbs.VerbOutput? {
+    if inc_dir == "" || target_binary == "" || compiler_id == "" || dev_scope == "" || runtime_key == "" { return None }
+    if dp_config.cache_dir == "" || dp_config.compiler_identity != compiler_id || dp_config.compare { return None }
+    if trace_sink == .Val(sink) { sink.begin("devworld.probe", "", -1, -1) }
+    idx_bytes: cli_files.read_bytes(index_path(inc_dir, target_binary)) !! {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 1, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    ^idx: decode_index(idx_bytes)
+    if !idx.ok || idx.compiler_id != compiler_id || idx.dev_scope != dev_scope || idx.runtime_key != runtime_key || idx.binary_path != target_binary {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 2, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    cur_stamp: patch_file.x64_patch_file_stamp(target_binary)
+    if cur_stamp != idx.binary_stamp {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 3, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    if !shared5.inc_build_files_match(idx.comptime_inputs) {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 4, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    // Retain only changed source texts, in snapshot order.
+    ^changed_idx: [Int]{}
+    ^changed_sources: [String]{}
+    ^pos: 0
+    loop root in snapshot.roots {
+        loop f in root.files {
+            if pos >= idx.snapshot_paths.len() || pos >= file_hashes.len() || pos >= idx.snapshot_hashes.len() || f.path != idx.snapshot_paths[pos] {
+                if trace_sink == .Val(sink) {
+                    sink.progress("counters.devworld.fallback_reason", 5, -1)
+                    sink.end("devworld.probe", 0)
+                }
+                return None
+            }
+            if file_hashes[pos] != idx.snapshot_hashes[pos] {
+                if changed_idx.len() >= MAX_CHANGED_FILES {
+                    if trace_sink == .Val(sink) {
+                        sink.progress("counters.devworld.fallback_reason", 6, -1)
+                        sink.end("devworld.probe", 0)
+                    }
+                    return None
+                }
+                changed_idx.push(pos)
+                changed_sources.push(f.source.copy())
+            }
+            pos += 1
+        }
+    }
+    if pos != idx.snapshot_paths.len() || pos != file_hashes.len() || pos != idx.snapshot_hashes.len() {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 5, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    if changed_idx.len() == 0 {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 7, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    // Only speculate after validating identity, stamp, inputs and edit count.
+    // A rejected edit discards both reads before any decode or patch.
+    ^graph_bytes: [U8]{}
+    ^probed: ProbedEdits?{None}
+    ^receipt_rows: [emission.X64DebugSource]{}
     ^preloaded_manifest_box: [dev_patch.Manifest]{}
     dw_read_both: #Task(.Group) {
+        reading: #Task read_graph(graph_path(inc_dir, target_binary), None)
         m_task: #Task dev_patch.load_manifest_pub(dp_config.cache_dir, target_binary)
-        gb: cli_files.read_bytes(graph_path(inc_dir, target_binary)) !! {
-            read_failed = true
-            [U8]{}
-        }
-        graph_bytes_box.push(^^gb)
+        rows_task: #Task receipt_sources(snapshot, file_hashes)
+        probed = probe_edits(idx, changed_idx, changed_sources, snapshot, options, trace_sink)
+        receipt_rows = threads_mod.compiler_threads_joined(rows_task)
+        graph_bytes = threads_mod.compiler_threads_joined(reading)
         preloaded_manifest_box.push(threads_mod.compiler_threads_joined(m_task))
     }
-    if read_failed {
-        if trace_sink == .Val(sink) {
-            sink.progress("counters.devworld.fallback_reason", 12, -1)
-            sink.end("devworld.read", 0)
-        }
+    accepted: ^^probed ?? return None
+    edits: ^^accepted.edits
+    edited_sources: ^^accepted.sources
+    recorded_sources: ^^accepted.recorded
+    if graph_bytes.len() == 0 {
+        if trace_sink == .Val(sink) { sink.progress("counters.devworld.fallback_reason", 12, -1) }
         return None
     }
-    graph_bytes: graph_bytes_box.pop() ?? return None
     preloaded_manifest: preloaded_manifest_box.pop() ?? return None
-    if trace_sink == .Val(sink) { sink.end("devworld.read", graph_bytes.len()) }
     tm: target_machine_mod.jet_target_machine_for_facts(false, false, options.target_machine, compiler_id)
-    decoded_opt: dev_world_sema.decode_graph(graph_bytes, tm, threads, trace_sink) !! {
-        if trace_sink == .Val(sink) { sink.progress("counters.devworld.fallback_reason", 13, -1) }
-        return None
-    }
-    ^decoded_box: [dev_world_sema.Decoded]{}
-    if ^^decoded_opt == .Val(dec_val) {
-        decoded_box.push(^^dec_val)
-    } else {
-        if trace_sink == .Val(sink) { sink.progress("counters.devworld.fallback_reason", 13, -1) }
-        return None
-    }
-    decoded: decoded_box.pop() ?? return None
-
-    // Drop raw `graph_bytes` asynchronously on a detached worker (zero-copy move).
-    dead_graph: ^^graph_bytes
-    free_graph: #Task ^^dead_graph { dead_graph.len() }
-    free_graph.detach()
+    if trace_sink == .Val(sink) { sink.begin("devworld.verify", "", -1, -1) }
+    verified: verified_graph(graph_bytes, idx.graph_digest, tm, threads, trace_sink)
+    if trace_sink == .Val(sink) { sink.end("devworld.verify", graph_bytes.len()) }
+    decoded: ^^verified ?? return None
 
     // Check ONLY the edited module(s) with Soundness Gates #1 and #2.
     if trace_sink == .Val(sink) { sink.begin("devworld.check", "", -1, -1) }
     hooks: shared3_mod.RegistrationHostHooks{unit_conversion: shared3_mod.UnitConversion.Exact}
-    checked_out: dev_world_sema.check_changed_modules(^^decoded, edits, hooks, threads, trace_sink) !! {
+    checked_out: dev_world_sema.check_changed_modules(^^decoded, edits, hooks, threads, trace_sink, graph_bytes, tm) !! {
         if trace_sink == .Val(sink) {
             sink.progress("counters.devworld.fallback_reason", 14, -1)
             sink.end("devworld.check", 0)
         }
         return None
     }
+    // Drop raw `graph_bytes` asynchronously on a detached worker (zero-copy move).
+    dead_graph: ^^graph_bytes
+    free_graph: #Task ^^dead_graph { dead_graph.len() }
+    free_graph.detach()
+
     if trace_sink == .Val(sink) { sink.end("devworld.check", edits.len()) }
     if ^^checked_out == {
         .Fallback(reason) -> {
@@ -645,10 +705,11 @@ try_fast_build: fn(
             loop cm in ^^checked_mods {
                 edited_fns.extend(^^cm.functions)
             }
-            core_opt: if idx.core_built_in { rt_core.copy() } else { shared3.CoreImage?{None} }
-            dp_checks: build_fast_checks(options, dec2.graph.package_identity.copy(), idx.log_filter.copy(), idx.pool_pins, checked_alloc, core_opt, rt_exports_bytes, rt_stops)
+            core_opt: if idx.core_built_in { Val(shared3.CoreImage{exports: shared5.runtime_part(shared5.CORE_EXPORTS_FILE)}) } else { shared3.CoreImage?{None} }
+            dp_checks: build_fast_checks(options, dec2.graph.package_identity.copy(), idx.log_filter.copy(), idx.pool_pins, checked_alloc, ^^core_opt, rt_exports_bytes, rt_stops)
             ^manifest_updates: [dev_patch.ManifestUpdate]{}
-            if dev_patch.patch_from_dev_world(
+            if trace_sink == .Val(sink) { sink.begin("devworld.patch", "", -1, -1) }
+            patched: dev_patch.patch_from_dev_world(
                 dp_config,
                 target_binary,
                 runtime_key,
@@ -664,7 +725,7 @@ try_fast_build: fn(
                 ^^dec2.all_foreign,
                 ^^edited_fns,
                 ^^edited_sources,
-                dp_checks,
+                ^^dp_checks,
                 opt_options,
                 idx.debug_dir,
                 recorded_sources,
@@ -672,7 +733,9 @@ try_fast_build: fn(
                 threads,
                 trace_sink,
                 ^manifest_updates,
-            ) == .Fallback {
+            )
+            if trace_sink == .Val(sink) { sink.end("devworld.patch", manifest_updates.len()) }
+            if patched == .Fallback {
                 if trace_sink == .Val(sink) { sink.progress("counters.devworld.fallback_reason", 15, -1) }
                 return None
             }
@@ -681,16 +744,17 @@ try_fast_build: fn(
             ^receipt_sha: ""
             if manifest_updates.pop() == .Val(mupd) {
                 dw_receipt_both: #Task(.Group) {
-                    m_save: #Task dev_patch.save_manifest_update(mupd)
-                    receipt_sha = shared5.build_receipt_record_hashed(file, target_binary, options, snapshot, recorded_sources)
+                    m_save: #Task ^^mupd { dev_patch.save_manifest_update(mupd) }
+                    receipt_sha = shared5.patched_receipt(file, target_binary, options, snapshot, receipt_rows, trace_sink)
                     shared5.record_build_options(inc_root, options)
                     threads_mod.compiler_threads_joined(m_save)
                 }
             } else {
-                receipt_sha = shared5.build_receipt_record_hashed(file, target_binary, options, snapshot, recorded_sources)
+                receipt_sha = shared5.patched_receipt(file, target_binary, options, snapshot, receipt_rows, trace_sink)
                 shared5.record_build_options(inc_root, options)
             }
             if trace_sink == .Val(sink) { sink.end("cli.receipt", -1) }
+            if trace_sink == .Val(sink) { sink.begin("devworld.publish", "", -1, -1) }
             new_stamp: patch_file.x64_patch_file_stamp(target_binary)
             if new_stamp.len() > 0 {
                 idx.binary_stamp = new_stamp
@@ -710,12 +774,11 @@ try_fast_build: fn(
                     target_binary,
                 )
             }
-            if trace_sink == .Val(sink) { sink.progress("counters.devworld.hit", 1, -1) }
-            if finish || shared5.runtime_embedded() {
-                ^final_verb: ^^out_verb
-                if !finish && notice.len() > 0 { final_verb.stderr = "{notice}{final_verb.stderr}" }
-                shared5.finish3(final_verb, cli_trace_sink)
+            if trace_sink == .Val(sink) {
+                sink.end("devworld.publish", edits.len())
+                sink.progress("counters.devworld.hit", 1, -1)
             }
+            if finish { shared5.finish3(out_verb, cli_trace_sink) }
             Val(out_verb)
         }
     }

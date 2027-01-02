@@ -1328,19 +1328,19 @@ context_on_stop_run: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) {
     saved: sync_load(head)
     sync_store(head, sync_load(wrapping(node + CONTEXT_NODE_NEXT)))
     handler: sync_load(wrapping(node + I64{40}))
-    stop: jet_rt_alloc(I64{32}, I64{8})
+    // Keep the hidden return area adjacent to the borrowed stop record.
+    // An interrupted callback may leave it untouched.
+    stop: jet_rt_alloc(I64{48}, I64{8})
     context_on_stop_message_into(stop, kind, a, b, c, d)
     sync_store(wrapping(stop + I64{24}), context_on_stop_kind(kind, a))
-    // A function value answers with a Result box, selector@0 (1 Ok) and the
-    // Err@8 (IR BuildExpr.jet function_value). The stop goes on whatever it says.
-    outcome: coll_call2(sync_load(wrapping(handler + I64{8})), handler, stop)
+    outcome: wrapping(stop + I64{32})
+    sync_store(outcome, I64{1})
+    sync_store(wrapping(outcome + I64{8}), I64{0})
+    ^_: coll_call3(sync_load(wrapping(handler + I64{8})), outcome, handler, stop)
     sync_store(head, saved)
-    if (outcome != I64{0}) {
-        if (sync_load(outcome) == I64{0}) { jet_rt_handle_drop_jet_err(sync_load(wrapping(outcome + I64{8}))) }
-        jet_rt_free(outcome, I64{16}, I64{8})
-    }
+    if (trap_byte(outcome) == I64{0}) { jet_rt_handle_drop_jet_err(sync_load(wrapping(outcome + I64{8}))) }
     jet_rt_string_drop(stop)
-    jet_rt_free(stop, I64{32}, I64{8})
+    jet_rt_free(stop, I64{48}, I64{8})
 }
 
 // The StopKind index of trap_stop kind `kind`; a require stop's (4) own kind

@@ -21,6 +21,7 @@ use {
     overlay: jet_foundation.overlay
     types: jet_foundation.types
     views: jet_foundation.views
+    walk: jet_foundation.walk
 }
 
 TaskGroupPendingSpawn: struct {
@@ -32,7 +33,7 @@ TaskGroupBorrow: struct {
     name: String,
     place: shared3.OwnershipPlace,
     access: foundation.AccessConvention,
-    // Lent through a captured window (`left: xs[0].in_place()`), which the parent
+    // Pinned in the parent, including direct local reads and captured windows (`left: xs[0].in_place()`), which the parent
     // may no longer change or (for a write) read until the group joins.
     window: Bool{false},
 }
@@ -44,6 +45,7 @@ TaskGroupFrame: struct {
     borrows: [TaskGroupBorrow],
     handle_span: foundation.Span,
     synth_counter: Int,
+    local_uses: [foundation.ExprNode]{[foundation.ExprNode]{}},
 }
 
 taskgroup_frame: fn(name: String, origin: shared3.TaskGroupOrigin, handle_span: foundation.Span) -> TaskGroupFrame {
@@ -417,6 +419,68 @@ taskgroup_task_group_expr: fn(type_delta: ^[foundation.InternerDelta], tables: f
     group
 }
 
+// The parent is checked in source order. Look ahead through the whole group,
+// including assignment places, loop bodies and nested closures, before lending
+// a copyable local. A detach anywhere keeps the original snapshot semantics.
+taskgroup_local_uses: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, body: [foundation.StmtNode]) -> [foundation.ExprNode] {
+    ^nodes: [foundation.ExprNode]{}
+    walk.ast_visit_body(tables, own, body, fn(^nodes, expr: foundation.ExprNode) { nodes.push(expr) }, true)
+    ^uses: [foundation.ExprNode]{}
+    loop expr in nodes {
+        kind: foundation.ast_over_expr_kind(tables, own, expr)
+        if kind == .MethodCall && foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_method_call(tables, own, expr).method) == "detach" { return [foundation.ExprNode]{} }
+        if kind == .OptMethodCall && foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_opt_method_call(tables, own, expr).method) == "detach" { return [foundation.ExprNode]{} }
+        if kind == .Ident || kind == .Lambda { uses.push(expr) }
+    }
+    uses
+}
+
+// Previously checked siblings may also read the local. Leave future uses
+// to the complete IR walk so a later write can still use a snapshot.
+priv taskgroup_local_read: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, capture: foundation.TCapture, child: foundation.Span, scopes: shared3.ScopeTable, state: shared3.OwnershipState, context: shared3.CheckContext) -> Bool {
+    if context.taskgroups.spawn_target_outer || context.taskgroups.combinator_branch || !shared3.taskgroup_in_group_body(context) { return false }
+    frame: context.taskgroups.stack[context.taskgroups.stack.len() - 1]
+    if frame.origin != shared3.TaskGroupOrigin.Lexical || frame.local_uses.len() == 0 { return false }
+    name: capture.source
+    index: shared3.scope_resolve_index(scopes, name) ?? return false
+    binding: scopes.bindings[index]
+    if binding.symbol.kind != types.SymbolKind.Local || capture.local.symbol_id != (Val(binding.symbol.id)) { return false }
+    if binding.symbol.span.start >= frame.handle_span.start { return false }
+    if shared3.binding_flag(binding, shared3.BINDING_FLAG_PLACE_ALIAS) || shared3.binding_flag(binding, shared3.BINDING_FLAG_LOOP_ITEM) || shared3.binding_flag(binding, shared3.BINDING_FLAG_MAP_SLOT) || shared3.binding_flag(binding, shared3.BINDING_FLAG_STRING_VIEW) { return false }
+    loop view in state.views {
+        if view.active && !view.invalidated && view.source.root == name { return false }
+    }
+    loop writer in state.closure_writes {
+        if writer.names.contains(name) { return false }
+    }
+    ^found: false
+    loop expr in frame.local_uses {
+        if foundation.ast_over_expr_kind(tables, own, expr) == .Lambda {
+            nested: foundation.ast_over_expr_lambda(tables, own, expr).lambda
+            loop entry in nested.take_names {
+                if foundation.ast_over_name_text(ast_names, own, entry.name) == name { return false }
+            }
+            loop entry in nested.write_names {
+                if foundation.ast_over_name_text(ast_names, own, entry.name) == name { return false }
+            }
+            skip
+        }
+        if foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, expr).name) != name { skip }
+        at: overlay.ast_over_expr_span(tables, own, expr)
+        if at.start >= at.end { return false }
+        if child.start <= at.start && at.end <= child.end {
+            found = true
+            skip
+        }
+        ^sibling: false
+        loop prior in frame.pending {
+            if prior.span.start <= at.start && at.end <= prior.span.end { sibling = true }
+        }
+        if !sibling { return false }
+    }
+    found
+}
+
 taskgroup_check_lambda_captures: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: ^foundation.ASTTables, lambda: ^shared3.TLambda, span: foundation.Span, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: shared3.ScopeTable, state: ^shared3.OwnershipState, context: ^shared3.CheckContext, diagnostics: ^[foundation.Diagnostic]) {
     ^lent: [Int]{}
     loop (index, capture) in lambda.captures {
@@ -468,7 +532,7 @@ taskgroup_check_lambda_captures: fn(type_delta: ^[foundation.InternerDelta], tab
         // from, so a `#Task(.Group)` child borrows that place; the scoped borrow is
         // admitted before any view materialization.
         if (!taken || !foundation.type_is_none(window_element)) && !frozen && !(left && writes) {
-            borrowed = taskgroup_admit_capture_borrow(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^own, capture, lambda.capture_facts, left, span, scopes, ^state, ^context, ^diagnostics)
+            borrowed = taskgroup_admit_capture_borrow(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^own, capture, lambda.capture_facts, left, false, span, scopes, ^state, ^context, ^diagnostics)
         }
         if left && borrowed == None {
             if foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, capture.ty)) == .Shared(_) {
@@ -519,6 +583,25 @@ taskgroup_check_lambda_captures: fn(type_delta: ^[foundation.InternerDelta], tab
         // A capture of the function's own type parameter crosses as each
         // call's type argument (Ownership/GenericCrossings.jet).
         shared3.generic_crossing_note(type_delta, capture.ty, shared3.SendCrossing.TaskCapture, left || shared3.taskgroup_contains_name(lambda.capture_facts.moved, capture.source), true, environment, program, ^context)
+        // Keep both ordinary crossing checks and generic obligations. Only
+        // replace an otherwise legal snapshot, never a required transfer.
+        if borrowed == None && !taken && !writes && !materialized && !frozen && !lambda.capture_facts.moved.contains(capture.source) {
+            view: foundation.types_view(program.registration_graph.interner, type_delta, capture.ty)
+            aggregate: view == .List(_) || view == .Map(_, _, _) || view == .String || view == .Named(_) || view == .Apply(_, _) || view == .Tuple(_) || view == .FixedList(_, _)
+            if aggregate && taskgroup_local_read(program.registration_graph.interner.names, tables, own, capture, lambda.source_span, scopes, state, context) {
+                if shared3.ownership_crossing_problem(type_delta, capture.ty, shared3.SendCrossing.TaskCapture, true, environment, program, scopes, context) != None { skip }
+                admitted: taskgroup_admit_capture_borrow(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^own, capture, lambda.capture_facts, false, true, span, scopes, ^state, ^context, ^diagnostics)
+                if admitted == (Val(true)) {
+                    lent.push(index)
+                    ^slot: lambda.capture_facts.cloned.len()
+                    loop slot > 0 {
+                        slot -= 1
+                        if lambda.capture_facts.cloned[slot] == capture.source { ^_: lambda.capture_facts.cloned.remove(slot, .Slot) }
+                    }
+                    taskgroup_note_detach_problem(^context, true)
+                }
+            }
+        }
         // A capture the body writes is refused: the task runs beside its
         // owner. A `.move()` or a frozen snapshot removes the outer alias, a shared
         // handle orders its own crossing, and the owner of a window the task
@@ -586,7 +669,7 @@ taskgroup_view_element: fn(type_table: foundation.Interner, type_delta: [foundat
 
 // `left`: the lambda check left this capture to the spawn (it has no copy
 // of it), so the child borrows the owner's place whatever binds it.
-taskgroup_admit_capture_borrow: fn(type_delta: [foundation.InternerDelta], type_table: foundation.Interner, ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: ^foundation.ASTTables, capture: foundation.TCapture, facts: foundation.TCaptureFacts, left: Bool, span: foundation.Span, scopes: shared3.ScopeTable, state: ^shared3.OwnershipState, context: ^shared3.CheckContext, diagnostics: ^[foundation.Diagnostic]) -> Bool? {
+taskgroup_admit_capture_borrow: fn(type_delta: [foundation.InternerDelta], type_table: foundation.Interner, ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: ^foundation.ASTTables, capture: foundation.TCapture, facts: foundation.TCaptureFacts, left: Bool, local_read: Bool, span: foundation.Span, scopes: shared3.ScopeTable, state: ^shared3.OwnershipState, context: ^shared3.CheckContext, diagnostics: ^[foundation.Diagnostic]) -> Bool? {
     if !taskgroup_scoped_spawn(context) { return None }
     name: capture.source
     // copy: `capture` is a read parameter the caller keeps; the query node owns this name
@@ -597,17 +680,10 @@ taskgroup_admit_capture_borrow: fn(type_delta: [foundation.InternerDelta], type_
     ^window: false
     ^access: if shared3.taskgroup_contains_name(facts.mutable, name) { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }
     symbol: capture.local.symbol_id ?? return None
-    loop binding_index in 0..<scopes.bindings.len() {
-        if scopes.bindings[binding_index].symbol.id == symbol && scopes.bindings[binding_index].symbol.name == name {
-            if scopes.bindings[binding_index].access == foundation.AccessConvention.Write {
-                access = foundation.AccessConvention.Write
-            }
-        }
-    }
     loop view in state.views {
         if view.active && !view.invalidated && shared3.ownership_view_fact_matches_expr(ast_names, tables, own, view, expression, scopes) {
             place = Val(shared3.ownership_place_snapshot(view.source))
-            access = view.access
+            if view.access == foundation.AccessConvention.Write { access = foundation.AccessConvention.Write }
             window = true
             break
         }
@@ -616,15 +692,27 @@ taskgroup_admit_capture_borrow: fn(type_delta: [foundation.InternerDelta], type_
         binding_index: shared3.scope_resolve_index(scopes, name) ?? return None
         binding: scopes.bindings[binding_index]
         lent_parameter: binding.symbol.kind == types.SymbolKind.Parameter && (binding.access == foundation.AccessConvention.Read || binding.access == foundation.AccessConvention.Write)
-        if left || lent_parameter {
+        if left || lent_parameter || local_read {
             places: shared3.ownership_places_from_expr_in_state(ast_names, tables, own, expression, scopes, state)
+            if local_read {
+                if places.len() != 1 || places[0].root_id != symbol || places[0].projections.len() != 0 { return None }
+                // A snapshot remains valid even when an earlier loan prevents
+                // the optional optimization. Do not report a new conflict.
+                loop frame in context.taskgroups.stack {
+                    loop held in frame.borrows {
+                        if held.access == foundation.AccessConvention.Write && shared3.ownership_places_overlap(held.place, places[0]) { return None }
+                    }
+                }
+            }
             if places.len() > 0 { place = Val(places[0].copy()) }
-            if binding.access == foundation.AccessConvention.Write { access = foundation.AccessConvention.Write }
+            // A parameter can grant write access to this function while the
+            // child needs only a read. Pin that read against parent writes.
+            if lent_parameter { window = true }
             // A zero-refcount Shared cell borrow holds an uncounted pointer to
             // the owner's handle, so it pins the owner binding against opener
             // reassignment or move (E1101) while allowing concurrent reads and
             // interior mutex edits across siblings.
-            if shared_handle && access == foundation.AccessConvention.Read { window = true }
+            if (shared_handle || local_read) && access == foundation.AccessConvention.Read { window = true }
         }
     }
     if shared_handle && access == foundation.AccessConvention.Write { return None }
@@ -1250,6 +1338,7 @@ taskgroup_state_snapshot: fn(source: TaskGroupState) -> TaskGroupState {
                 borrows: borrows,
                 handle_span: frame.handle_span,
                 synth_counter: frame.synth_counter,
+                local_uses: frame.local_uses.copy(),
             },
         )
     }
@@ -1384,7 +1473,9 @@ taskgroup_check_statement: fn(type_delta: ^[foundation.InternerDelta], tables: f
             if group_ref == None { valid = false }
         }
     }
-    check.context.taskgroups.stack.push(taskgroup_frame(name, TaskGroupOrigin.Lexical, name_span))
+    ^frame: taskgroup_frame(name, TaskGroupOrigin.Lexical, name_span)
+    frame.local_uses = taskgroup_local_uses(program.registration_graph.interner.names, tables, check.tables_own, body)
+    check.context.taskgroups.stack.push(^^frame)
     nested: check_statements2(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
     taskgroup_mark_spawns_owned(^type_delta, tables, program, environment, ^check, TaskGroupOrigin.Lexical)
     if check.context.taskgroups.stack.len() > 0 { ^_: check.context.taskgroups.stack.pop() }

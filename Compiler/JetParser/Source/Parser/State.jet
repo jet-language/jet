@@ -913,8 +913,9 @@ return_hole: fn(state: ^State, nested: ^State) {
     state.sources.push(source)
 }
 
+#Inline(Always)
 is_trivia: fn(kind: Int) -> Bool {
-    kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT
+    lexer.is_comment_kind(kind)
 }
 
 skip_trivia: fn(state: ^State) {
@@ -946,6 +947,7 @@ priv current2_slow: fn(state: ^State) -> lexer.Token {
     }
 }
 
+#Inline(Always)
 current2: fn(state: ^State) -> lexer.Token {
     if !state.pending_type_gt {
         pos: state.position
@@ -1033,6 +1035,7 @@ priv current_kind_slow: fn(state: ^State) -> Int {
     }
 }
 
+#Inline(Always)
 current_kind: fn(state: ^State) -> Int {
     // Keep parser_current's split-token, trivia, and EOF cursor rules.
     if !state.pending_type_gt {
@@ -1086,14 +1089,28 @@ priv kind_at_slow: fn(state: ^State, offset: Int) -> Int {
 
 kind_at: fn(state: ^State, offset: Int) -> Int {
     if offset == 0 { return current_kind(^state) }
-    if offset == 1 && !state.pending_type_gt {
+    if offset == -1 && !state.pending_type_gt {
         pos: state.position
-        len: state.tokens.len()
-        if pos >= 0 && pos + 1 < len {
-            k0: state.tokens[pos].kind
-            k1: state.tokens[pos + 1].kind
-            if k0 != lexer.TOKEN_LINE_COMMENT && k0 != lexer.TOKEN_BLOCK_COMMENT && k1 != lexer.TOKEN_LINE_COMMENT && k1 != lexer.TOKEN_BLOCK_COMMENT {
-                return k1
+        // A trivia cursor must still advance, even on backward lookahead.
+        if pos > 0 && pos < state.tokens.len() && !is_trivia(state.tokens[pos].kind) {
+            previous: state.tokens[pos - 1].kind
+            if !is_trivia(previous) { return previous }
+        }
+    }
+    if (offset == 1 || offset == 2) && !state.pending_type_gt {
+        pos: state.position
+        if pos >= 0 && pos + offset < state.tokens.len() {
+            #Raw("pos through pos + offset are in the token stream") {
+                #Unchecked(bounds) {
+                    if !is_trivia(state.tokens[pos].kind) {
+                        next_kind: state.tokens[pos + 1].kind
+                        if !is_trivia(next_kind) {
+                            if offset == 1 { return next_kind }
+                            second: state.tokens[pos + 2].kind
+                            if !is_trivia(second) { return second }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1122,6 +1139,7 @@ priv bump_slow: fn(state: ^State) -> lexer.Token {
     token
 }
 
+#Inline(Always)
 bump: fn(state: ^State) -> lexer.Token {
     if !state.pending_type_gt {
         pos: state.position
@@ -1482,15 +1500,19 @@ line_indent_width: fn(state: State, line_start: Int) -> Int {
 }
 
 skip_semicolons: fn(state: ^State) {
-    loop current_kind(^state) == lexer.TOKEN_SEMI { bump(^state) }
+    loop current_kind(^state) == lexer.TOKEN_SEMI {
+        // current_kind has already consumed trivia and ruled out a split GT.
+        span: state.tokens[state.position].span
+        if span.start < span.end { report_explicit_semicolon(^state, span, false) }
+        state.position += 1
+    }
 }
 
 skip_synthetic_semicolons: fn(state: ^State) {
-    loop {
-        if current_kind(^state) != lexer.TOKEN_SEMI { break }
-        semi: current2(^state)
-        if semi.span.start != semi.span.end { break }
-        bump(^state)
+    loop current_kind(^state) == lexer.TOKEN_SEMI {
+        span: state.tokens[state.position].span
+        if span.start != span.end { break }
+        state.position += 1
     }
 }
 

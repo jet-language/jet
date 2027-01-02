@@ -873,22 +873,25 @@ task_take_outcome: fn(child: I64, flatten: Bool, out: I64) -> I64 {
             sync_store(wrapping(child + I64{56}), I64{0})
             success = I64{1}
         } else {
-            raw: sync_load(slot)
+            offset: coll_result_offset(meta)
+            raw: if (offset == I64{0}) { sync_load(slot) } else { slot }
+            payload_offset: if (offset == I64{0}) { I64{8} } else { offset }
+            payload: wrapping(raw + payload_offset)
             ok_meta: sync_load(wrapping(meta + I64{56}))
             error_meta: sync_load(wrapping(meta + I64{64}))
-            if (sync_load(raw) != I64{0}) {
-                coll_copy(wrapping(raw + I64{8}), out, coll_payload(ok_meta))
+            if (trap_byte(raw) != I64{0}) {
+                coll_copy(payload, out, coll_payload(ok_meta))
                 success = I64{1}
             } else {
                 // The error's Debug text, written as a String value straight
                 // into the failure's Panicked reason.
                 failure: jet_rt_alloc(TASK_FAILURE_BYTES, I64{8})
                 trap_store(wrapping(failure + TASK_FAILURE_TAG), TASK_FAILURE_PANICKED)
-                ^_: coll_call2(sync_load(wrapping(error_meta + I64{24})), raw + I64{8}, wrapping(failure + TASK_FAILURE_PAYLOAD))
-                coll_slot_drop(raw + I64{8}, error_meta)
+                ^_: coll_call2(sync_load(wrapping(error_meta + I64{24})), payload, wrapping(failure + TASK_FAILURE_PAYLOAD))
+                coll_slot_drop(payload, error_meta)
                 sync_store(out, failure)
             }
-            jet_rt_free(raw, coll_result_size(ok_meta, error_meta), I64{8})
+            if (offset == I64{0}) { jet_rt_free(raw, coll_result_size(ok_meta, error_meta), I64{8}) }
             sync_store(wrapping(child + I64{56}), I64{0})
         }
     } else if (status == I64{2}) { sync_store(out, task_failure_new(I64{1}, I64{0})) } else if (status == I64{5}) {

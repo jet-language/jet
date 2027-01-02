@@ -184,15 +184,27 @@ drop_build_code: fn(f: shared3.Function, plan: DropPlan) -> shared3.OptCode {
         chain.push(head[plan.to[k]])
         head[plan.to[k]] = k
     }
-    ^code: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     ^open: [I64]{}
+    drop_emit_code(f, plan.slots, plan.lines, plan.kill, head, chain, ^open)
+}
+
+drop_emit_code: fn(f: shared3.Function, slots: [Int], lines: [Int], kill: [Bool], head: [Int], chain: [Int], open: ^[I64]) -> shared3.OptCode {
+    n: f.op.len()
+    ^code: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    code.op.try_reserve(n) !! ()
+    code.dst.try_reserve(n) !! ()
+    code.a.try_reserve(n) !! ()
+    code.b.try_reserve(n) !! ()
+    code.c.try_reserve(n) !! ()
+    code.line.try_reserve(n) !! ()
+    open.clear()
     loop at in 0..<n {
         ^k: head[at]
         loop k >= 0 {
-            shared3.opt_code_put(^code, .Drop, -1, plan.slots[k], -1, -1, plan.lines[k])
+            shared3.opt_code_put(^code, .Drop, -1, slots[k], -1, -1, lines[k])
             k = chain[k]
         }
-        if plan.kill[at] { skip }
+        if kill[at] { skip }
         op: f.op[at]
         if op == .Nop { skip }
         kept: code.op.len()
@@ -242,6 +254,15 @@ drop_build_code: fn(f: shared3.Function, plan: DropPlan) -> shared3.OptCode {
     assert_eq(scratch.to, expected.to)
     assert_eq(scratch.lines, expected.lines)
     loop i in 0..<f.op.len() { assert_eq(scratch.kill[i], expected.kill[i]) }
+    code: drop_build_code(f, expected)
+    shared3.drop_apply_scratch(^f, ^scratch)
+    assert_eq(f.op.len(), code.op.len())
+    loop i in 0..<f.op.len() { assert(f.op[i] == code.op[i]) }
+    assert_eq(f.dst, code.dst)
+    assert_eq(f.a, code.a)
+    assert_eq(f.b, code.b)
+    assert_eq(f.c, code.c)
+    assert_eq(f.code_line, code.line)
 }
 
 #Test("a String cell's Drop moves back over the code before a write of a whole new value") {
@@ -486,6 +507,17 @@ drop_apply: fn(f: ^Function, plan: DropPlan) {
     f.code_line = ^^code.line
 }
 
+drop_apply_scratch: fn(f: ^Function, scratch: ^DropScratch) {
+    if !scratch.has_moves { return }
+    code: drop_emit_code(f, scratch.slots, scratch.lines, scratch.kill, scratch.head, scratch.chain, ^scratch.constructs)
+    f.op = ^^code.op
+    f.dst = ^^code.dst
+    f.a = ^^code.a
+    f.b = ^^code.b
+    f.c = ^^code.c
+    f.code_line = ^^code.line
+}
+
 // Reusable per-worker scratch for zero-allocation O0 early-drop planning.
 DropScratch: struct {
     stop: [Int],
@@ -494,7 +526,8 @@ DropScratch: struct {
     last_ref: [Int],
     reads: [Int],
     blocked: [Bool],
-    open: [Int],
+    cleanup: [Int],
+    constructs: [I64],
     kill: [Bool],
     slots: [Int],
     to: [Int],
@@ -515,7 +548,8 @@ drop_scratch_new: fn() -> DropScratch {
         last_ref: [Int]{},
         reads: [Int]{},
         blocked: [Bool]{},
-        open: [Int]{},
+        cleanup: [Int]{},
+        constructs: [I64]{},
         kill: [Bool]{},
         slots: [Int]{},
         to: [Int]{},
@@ -567,50 +601,57 @@ drop_plan_into: fn(s: ^DropScratch, m: Module, fast: IRX64FastModule, f: Functio
         s.blocked.try_reserve(n) !! ()
         s.kill.try_reserve(n) !! ()
         s.head.try_reserve(n) !! ()
+        s.chain.try_reserve(n) !! ()
         loop s.stop.len() < n {
             s.stop.push(-1)
             s.blocked.push(false)
             s.kill.push(false)
             s.head.push(-1)
+            s.chain.push(-1)
         }
     }
     if s.eligible.len() < count {
         s.eligible.try_reserve(count) !! ()
         s.dropped.try_reserve(count) !! ()
         s.last_ref.try_reserve(count) !! ()
+        s.cleanup.try_reserve(count) !! ()
         loop s.eligible.len() < count {
             s.eligible.push(false)
             s.dropped.push(false)
             s.last_ref.push(-1)
+            s.cleanup.push(-1)
         }
     }
-    loop i in 0..<n {
-        s.stop[i] = -1
-        s.blocked[i] = false
-        s.kill[i] = false
-    }
+    // Structured poll spans nest. A valid stop edge contains no nested If.
+    ^poll_end: -1
+    ^stop_end: -1
+    ^stop_start: -1
     loop at in 0..<n {
-        if f.op[at] != .If || s.stop[at] >= 0 || !drop_poll_branch(f, at, poll, trap, turn) {
-            skip
+        s.blocked[at] = false
+        s.kill[at] = false
+        if f.op[at] == .If && drop_poll_branch(f, at, poll, trap, turn) {
+            if drop_stop_edge(m, f, at, poll, trap, turn) {
+                stop_start = at
+                stop_end = f.c[at]
+            } else if f.c[at] > poll_end { poll_end = f.c[at] }
         }
-        edge: if drop_stop_edge(m, f, at, poll, trap, turn) { at } else { -2 }
-        loop inner in at..<(f.c[at] + 1) { s.stop[inner] = edge }
+        s.stop[at] = if at <= stop_end { stop_start } else if at <= poll_end { -2 } else { -1 }
     }
     loop slot in 0..<count {
         s.eligible[slot] = fast.type_is_str_drop[f.slot_type[slot]]
         s.dropped[slot] = false
         s.last_ref[slot] = -1
+        s.cleanup[slot] = -1
     }
-    if s.open.len() > 0 { s.open.clear() }
+    ^last_branch: -1
     ^any: false
     loop at in 0..<n {
         op: f.op[at]
-        if op == .Block || op == .Loop || op == .If { s.open.push(at) } else if op == .End {
-            _: s.open.pop()
-        } else if op == .Br || op == .BrIf || op == .Return || op == .Unreachable {
-            if s.stop[at] < 0 {
-                loop opener in s.open { s.blocked[opener] = true }
-            }
+        if op == .End {
+            opener: f.a[at]
+            s.blocked[opener] = last_branch > opener
+        } else if s.stop[at] < 0 && (op == .Br || op == .BrIf || op == .Return || op == .Unreachable) {
+            last_branch = at
         }
         if s.stop[at] >= 0 { skip }
         if op == .Drop {
@@ -634,17 +675,52 @@ drop_plan_into: fn(s: ^DropScratch, m: Module, fast: IRX64FastModule, f: Functio
     if s.slots.len() > 0 { s.slots.clear() }
     if s.to.len() > 0 { s.to.clear() }
     if s.lines.len() > 0 { s.lines.clear() }
-    if s.chain.len() > 0 { s.chain.clear() }
+    // Before building the emission lists, head maps each reference to
+    // its outermost completed construct. Chain saves the incoming barrier
+    // at openers and links cleanup Drops by slot at stop edges.
+    ^barrier: 0
     loop at in 0..<n {
-        if s.stop[at] >= 0 { skip }
         op: f.op[at]
+        s.head[at] = at
+        if op == .Block || op == .Loop || op == .If {
+            s.chain[at] = barrier
+            barrier = at + 1
+        } else if op == .End {
+            opener: f.a[at]
+            barrier = if s.blocked[opener] { at + 1 } else { s.chain[opener] }
+            // Each direct child is linked once. Skip nested bodies.
+            s.head[opener] = at
+            ^child: at - 1
+            loop child > opener {
+                s.head[child] = at
+                child = if f.op[child] == .End { f.a[child] - 1 } else { child - 1 }
+            }
+        } else if op == .Else || op == .Br || op == .BrIf || op == .Return || op == .Unreachable {
+            barrier = at + 1
+        }
+        if s.stop[at] >= 0 {
+            if op == .Drop {
+                slot: f.a[at]
+                if slot >= 0 && slot < count {
+                    s.chain[at] = s.cleanup[slot]
+                    s.cleanup[slot] = at
+                }
+            }
+            skip
+        }
         if op == .Drop {
             slot: f.a[at]
             if slot >= 0 && slot < count && s.eligible[slot] {
                 // A Drop in a poll branch that is no stop edge stays there.
                 if s.stop[at] != -2 {
                     previous: s.last_ref[slot]
-                    reached: drop_target(f, s.stop, s.blocked, previous, at)
+                    ^last: previous
+                    loop last >= 0 && s.head[last] != last {
+                        parent: s.head[last]
+                        s.head[last] = s.head[parent]
+                        last = s.head[last]
+                    }
+                    reached: if last < barrier { barrier } else { last + 1 }
                     ^to: reached
                     if to < at && f.op[to] == .Call && (f.a[to] == poll || f.a[to] == trap || f.a[to] == turn) && to + 1 < n && s.stop[to + 1] == to + 1 {
                         to = f.c[to + 1] + 1
@@ -654,13 +730,14 @@ drop_plan_into: fn(s: ^DropScratch, m: Module, fast: IRX64FastModule, f: Functio
                         s.to.push(to)
                         s.lines.push(if previous >= 0 && reached == previous + 1 { f.code_line[previous] } else { f.code_line[at] })
                         s.kill[at] = true
-                        loop inner in to..<at {
-                            if s.stop[inner] >= 0 && f.op[inner] == .Drop && f.a[inner] == slot {
-                                s.kill[inner] = true
-                            }
+                        ^inner: s.cleanup[slot]
+                        loop inner >= to {
+                            s.kill[inner] = true
+                            inner = s.chain[inner]
                         }
                     }
                 }
+                s.cleanup[slot] = -1
                 if s.dropped[slot] { s.last_ref[slot] = at }
             }
             skip
@@ -683,7 +760,7 @@ drop_plan_into: fn(s: ^DropScratch, m: Module, fast: IRX64FastModule, f: Functio
     loop i in 0..<n { s.head[i] = -1 }
     loop k in 0..<s.to.len() {
         target: s.to[k]
-        s.chain.push(s.head[target])
+        s.chain[k] = s.head[target]
         s.head[target] = k
     }
 }

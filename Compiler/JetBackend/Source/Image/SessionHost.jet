@@ -8,6 +8,7 @@
 use {
     core.mem
     effect_scope: jet_foundation.effect_scope
+    threads: jet_foundation.threads
 }
 use {
     comptime_wire
@@ -17,7 +18,7 @@ use {
 }
 
 // The child's descriptors are kept above every descriptor the child is given
-// (0..5), so moving them into place never collides.
+// (0..7), so moving them into place never collides.
 X64_COMPTIME_FD_FLOOR: 100
 
 X64_COMPTIME_BUFFER: 262144
@@ -44,7 +45,9 @@ X64ComptimeChild: struct {
     admitted: Bool{false},
     shm: Int{0},
     shm_ready: Bool{false},
+    code_capacity: Int{0},
     shm_texts: Bool{false},
+    shm_value: Bool{false},
     vm_read_ok: Bool{true},
     write_pending: Bool{false},
 }
@@ -57,7 +60,7 @@ X64ComptimeChild: struct {
 // process's id, under `jet debug --build`) lets this process and its
 // helpers trace the child (x64_comptime_filter_child). A failure leaves
 // `failure` set.
-x64_comptime_spawn: fn(image: common.X64Executable, stdout: Bool, tracer: Int{0}) -> X64ComptimeChild {
+x64_comptime_spawn: fn(image: common.X64Executable, stdout: Bool, tracer: Int{0}, code_fd: Int{-1}) -> X64ComptimeChild {
     ^child: X64ComptimeChild{}
     scratch: linux.os_map(4096 + X64_COMPTIME_BUFFER, linux.OS_PROT_READ + linux.OS_PROT_WRITE)
     if linux.os_failed(scratch) {
@@ -85,7 +88,7 @@ x64_comptime_spawn: fn(image: common.X64Executable, stdout: Bool, tracer: Int{0}
     // No parent_death: the lifeline ends the child with the compiler instead.
     launch: loader.X64Launch{argv: [String]{"jet-comptime"}, env: Val([String]{}), executable: "", name: "jet-comptime", relaunch: [String]{}, parent_death: false, scope: effect_scope.Paths{}}
     shm_fd: x64_comptime_shm_open(^child)
-    fds: x64_comptime_spawn_fds(pipes, shm_fd)
+    fds: x64_comptime_spawn_fds(pipes, shm_fd, code_fd)
     loaded: loader.x64_executable_load(image)
     ^spawned: loader.X64Spawned{pid: -1, failure: ""}
     if {
@@ -135,8 +138,10 @@ x64_comptime_spawn: fn(image: common.X64Executable, stdout: Bool, tracer: Int{0}
 
 // Finishes a newly forked child's startup handshake (entries + seccomp filter).
 priv x64_comptime_finish_hello: fn(child: ^X64ComptimeChild, hello: [U8], stdout: Bool, tracer: Int) {
+    child.code_capacity = comptime_wire.x64_comptime_word(hello, 32)
     child.shm_ready = child.shm != 0 && comptime_wire.x64_comptime_word(hello, 16) != 0
     child.shm_texts = child.shm_ready && comptime_wire.x64_comptime_word(hello, 24) == comptime_wire.X64_COMPTIME_SHM_TEXTS
+    child.shm_value = child.shm_ready && comptime_wire.x64_comptime_word(hello, 40) == comptime_wire.X64_COMPTIME_SHM_VALUE
     count: comptime_wire.x64_comptime_word(hello, 8)
     table: x64_comptime_receive_bytes(^child, 8 * count) ?? {
         child.failure = x64_comptime_end_text(child, "before it started")
@@ -155,11 +160,11 @@ priv x64_comptime_finish_hello: fn(child: ^X64ComptimeChild, hello: [U8], stdout
 // Spawns `count` bare comptime children from `image`, mapping `image` once
 // before forking all `count` children so they boot concurrently in the kernel
 // before their HELLO and seccomp-filter handshakes complete.
-x64_comptime_spawn_many: fn(image: common.X64Executable, count: Int, stdout: Bool, tracer: Int{0}) -> [X64ComptimeChild] {
+x64_comptime_spawn_many: fn(image: common.X64Executable, count: Int, stdout: Bool, tracer: Int{0}, code_fd: Int{-1}) -> [X64ComptimeChild] {
     ^children: [X64ComptimeChild]{}
     if count <= 0 { return children }
     if count == 1 {
-        children.push(x64_comptime_spawn(image, stdout, tracer))
+        children.push(x64_comptime_spawn(image, stdout, tracer, code_fd))
         return children
     }
     children.try_reserve(count) !! ()
@@ -197,7 +202,7 @@ x64_comptime_spawn_many: fn(image: common.X64Executable, count: Int, stdout: Boo
             break
         }
         shm_fd: x64_comptime_shm_open(^child)
-        fds: x64_comptime_spawn_fds(pipes, shm_fd)
+        fds: x64_comptime_spawn_fds(pipes, shm_fd, code_fd)
         spawned: if use_loaded {
             loader.x64_image_spawn(loaded, launch, fds)
         } else {
@@ -236,16 +241,35 @@ x64_comptime_spawn_many: fn(image: common.X64Executable, count: Int, stdout: Boo
         children.push(^^child)
     }
     if use_loaded { loader.x64_image_unload(loaded) }
-    loop idx in 0..<children.len() {
-        if children[idx].failure != "" || children[idx].pid <= 0 { skip }
-        hello: x64_comptime_receive(^children[idx]) ?? {
-            children[idx].failure = x64_comptime_end_text(children[idx], "before it started")
-            x64_comptime_close(^children[idx])
-            skip
-        }
-        x64_comptime_finish_hello(^children[idx], hello, stdout, tracer)
-    }
+    x64_comptime_handshakes(^children, stdout, tracer)
     children
+}
+
+// Forking is complete. Each task now owns one child's descriptors and
+// scratch page until both the entry table and filter reply have arrived.
+priv x64_comptime_handshake: fn(owned: ^^X64ComptimeChild, stdout: Bool, tracer: Int) -> X64ComptimeChild {
+    ^child: ^^owned
+    if child.failure != "" || child.pid <= 0 { return child }
+    hello: x64_comptime_receive(^child) ?? {
+        child.failure = x64_comptime_end_text(child, "before it started")
+        x64_comptime_close(^child)
+        return child
+    }
+    x64_comptime_finish_hello(^child, hello, stdout, tracer)
+    child
+}
+
+priv x64_comptime_handshakes: fn(children: ^[X64ComptimeChild], stdout: Bool, tracer: Int) {
+    job: children.pop() ?? return
+    if children.len() == 0 {
+        children.push(x64_comptime_handshake(^^job, stdout, tracer))
+        return
+    }
+    handshake_group: #Task(.Group) {
+        head: #Task x64_comptime_handshake(^^job, stdout, tracer)
+        x64_comptime_handshakes(^children, stdout, tracer)
+        children.push(threads.compiler_threads_joined(^^head))
+    }
 }
 
 // Installs the child's seccomp filter and refusal handler (`stdout` admits
@@ -386,7 +410,7 @@ x64_comptime_send: fn(child: ^X64ComptimeChild, frame: [U8], payload: [U8], via_
 }
 
 // Exactly `count` reply bytes, draining the child's output meanwhile.
-x64_comptime_receive_bytes: fn(child: ^X64ComptimeChild, count: Int) -> [U8]? {
+x64_comptime_receive_bytes: fn(child: ^X64ComptimeChild, count: Int, wait: Bool{true}) -> [U8]? {
     ^bytes: [U8]{}
     if child.pid <= 0 { return None }
     poll: child.scratch
@@ -397,8 +421,10 @@ x64_comptime_receive_bytes: fn(child: ^X64ComptimeChild, count: Int) -> [U8]? {
             linux.os_store_word(poll, child.reply & 4294967295 | 1 << 32)
             linux.os_store_word(poll + 8, child.output & 4294967295 | 1 << 32)
             linux.os_store_word(poll + 16, child.errors & 4294967295 | 1 << 32)
-            ready = Int{linux.os_poll_i64(I64{poll}, I64{3}, I64{-1})}
+            timeout: if wait || bytes.len() > 0 { -1 } else { 0 }
+            ready = Int{linux.os_poll_i64(I64{poll}, I64{3}, I64{timeout})}
         }
+        if ready == 0 { return None }
         if ready == -4 { skip }
         if linux.os_failed(ready) {
             child.failure = "can't wait for the comptime child ({-ready})"
@@ -571,29 +597,55 @@ x64_comptime_receive: fn(child: ^X64ComptimeChild) -> [U8]? {
 // Opens and maps the child's shared staging memfd; returns the child-side fd
 // (above X64_COMPTIME_FD_FLOOR) or -1 if unavailable.
 x64_comptime_shm_open: fn(child: ^X64ComptimeChild) -> Int {
+    window: x64_comptime_window_open(child.scratch, comptime_wire.X64_COMPTIME_SHM_SIZE)
+    child.shm = window.address
+    window.fd
+}
+
+// The session owns one code window across all replica cohorts and promotions.
+// Each spawn borrows its descriptor only until the fork.
+X64ComptimeWindow: struct {
+    address: Int{0},
+    fd: Int{-1},
+}
+
+x64_comptime_code_open: fn(child: X64ComptimeChild) -> X64ComptimeWindow {
+    if child.code_capacity == 0 || child.scratch == 0 { return X64ComptimeWindow{} }
+    x64_comptime_window_open(child.scratch, comptime_wire.X64_COMPTIME_CODE_SIZE)
+}
+
+x64_comptime_code_close: fn(window: ^X64ComptimeWindow) {
+    x64_comptime_close_fd(window.fd)
+    if window.address != 0 {
+        ^_: linux.os_unmap(window.address, comptime_wire.X64_COMPTIME_CODE_SIZE)
+    }
+    window = X64ComptimeWindow{}
+}
+
+priv x64_comptime_window_open: fn(scratch: Int, size: Int) -> X64ComptimeWindow {
     raw: loader.memfd2(false)
-    if linux.os_failed(raw) { return -1 }
-    sized: linux.os_pwrite64_i64(I64{raw}, I64{child.scratch + 4096}, I64{1}, I64{comptime_wire.X64_COMPTIME_SHM_SIZE - 1})
+    if linux.os_failed(raw) { return X64ComptimeWindow{} }
+    sized: linux.os_pwrite64_i64(I64{raw}, I64{scratch + 4096}, I64{1}, I64{size - 1})
     if sized != (I64{1}) {
         ^_: linux.os_close_i64(I64{raw})
-        return -1
+        return X64ComptimeWindow{}
     }
-    mapped: linux.os_map_with(0, comptime_wire.X64_COMPTIME_SHM_SIZE, linux.OS_PROT_READ + linux.OS_PROT_WRITE, 1, raw, 0)
+    mapped: linux.os_map_with(0, size, linux.OS_PROT_READ + linux.OS_PROT_WRITE, 1, raw, 0)
     if linux.os_failed(mapped) {
         ^_: linux.os_close_i64(I64{raw})
-        return -1
+        return X64ComptimeWindow{}
     }
     high: Int{linux.os_fcntl_i64(I64{raw}, I64{1030}, I64{X64_COMPTIME_FD_FLOOR})}
     ^_: linux.os_close_i64(I64{raw})
     if linux.os_failed(high) {
-        ^_: linux.os_unmap(mapped, comptime_wire.X64_COMPTIME_SHM_SIZE)
-        return -1
+        ^_: linux.os_unmap(mapped, size)
+        return X64ComptimeWindow{}
     }
-    child.shm = mapped
-    high
+    X64ComptimeWindow{address: mapped, fd: high}
 }
 
-x64_comptime_spawn_fds: fn(pipes: [Int], shm_fd: Int) -> [Int] {
+x64_comptime_spawn_fds: fn(pipes: [Int], shm_fd: Int, code_fd: Int) -> [Int] {
+    if shm_fd >= 0 && code_fd >= 0 { return [Int]{-1, pipes[5], pipes[7], pipes[0], pipes[3], pipes[8], shm_fd, code_fd} }
     if shm_fd >= 0 { return [Int]{-1, pipes[5], pipes[7], pipes[0], pipes[3], pipes[8], shm_fd} }
     [Int]{-1, pipes[5], pipes[7], pipes[0], pipes[3], pipes[8]}
 }
@@ -741,7 +793,8 @@ x64_comptime_facts_put: fn(bytes: ^[U8], at: Int, width: Int, value: Int) {
 // Streams `length` bytes from `source[offset..]` into `child` at `address`
 // via `X64_COMPTIME_SHM_WRITE` in up to `X64_COMPTIME_SHM_SIZE - 8` chunks
 // with zero intermediate `[U8]` slice allocation and zero pipe payload traffic.
-priv x64_comptime_shm_write_range: fn(child: ^X64ComptimeChild, address: Int, source: [U8], offset: Int, length: Int) -> Bool {
+x64_comptime_shm_write_range: fn(child: ^X64ComptimeChild, address: Int, source: [U8], offset: Int, length: Int) -> Bool {
+    if offset < 0 || length < 0 || offset + length > source.len() { return false }
     if !child.shm_ready || child.shm == 0 { return false }
     max_chunk: comptime_wire.X64_COMPTIME_SHM_SIZE - 8
     ^done: 0
@@ -770,47 +823,90 @@ priv x64_comptime_shm_write_range: fn(child: ^X64ComptimeChild, address: Int, so
     true
 }
 
-// Loads `code` into the child: in one shared-memory round-trip when the batch
-// fits in the staging window, else per-segment MAP + chunked SHM_WRITE (when
-// SHM is ready) or pipe WRITE + PROTECT.
+// The caller holds the session exclusively until every signalled reader
+// has acknowledged the image or been reaped.
+x64_comptime_stage: fn(window: X64ComptimeWindow, code: X64ComptimeCode) -> Bool {
+    if window.address == 0 { return false }
+    x64_comptime_stage_at(window.address, comptime_wire.X64_COMPTIME_CODE_SIZE, code)
+}
+
+// Place all resident tables first, then their payloads. Every segment
+// offset stays relative to the same window. No combined image allocation.
+x64_comptime_stage_residents: fn(window: X64ComptimeWindow, images: [X64ComptimeCode], first: Int) -> Int {
+    if window.address == 0 || first < 0 || first >= images.len() { return 0 }
+    ^count: 0
+    ^size: 0
+    loop i in first..<images.len() {
+        count += images[i].segments.len()
+        size += images[i].bytes.len()
+    }
+    capacity: comptime_wire.X64_COMPTIME_CODE_SIZE
+    if count * 48 + size > capacity { return 0 }
+    ^table: 0
+    ^payload: count * 48
+    loop i in first..<images.len() {
+        if !x64_comptime_stage_at(window.address, capacity, images[i], table, payload) { return 0 }
+        table += images[i].segments.len() * 48
+        payload += images[i].bytes.len()
+    }
+    count
+}
+
+priv x64_comptime_stage_at: fn(address: Int, capacity: Int, code: X64ComptimeCode, table: Int{0}, payload: Int{0}) -> Bool {
+    if code.segments.len() == 0 || table < 0 || table % 8 != 0 { return false }
+    end_table: table + code.segments.len() * 48
+    table_bytes: if payload == 0 { end_table } else { payload }
+    if table_bytes < end_table || code.bytes.len() > capacity - table_bytes { return false }
+    #Raw("the aligned table and the payload both fit within the staging mapping") {
+        ^at: address + table
+        loop segment in code.segments {
+            low: segment.vaddr - segment.vaddr % linux.OS_PAGE_SIZE
+            end: linux.os_page_round(segment.vaddr + segment.memory_size)
+            ^protection: 0
+            if segment.flags & 1 != 0 { protection += 4 }
+            if segment.flags & 2 != 0 { protection += 2 }
+            if segment.flags & 4 != 0 { protection += 1 }
+            linux.os_store_word(at, low)
+            linux.os_store_word(at + 8, end - low)
+            linux.os_store_word(at + 16, segment.vaddr)
+            linux.os_store_word(at + 24, segment.file_size)
+            linux.os_store_word(at + 32, protection)
+            linux.os_store_word(at + 40, table_bytes + segment.offset)
+            at += 48
+        }
+        if code.bytes.len() > 0 {
+            linux.os_copy_in_range(address + table_bytes, code.bytes, 0, code.bytes.len())
+        }
+    }
+    true
+}
+
+x64_comptime_load_begin: fn(child: ^X64ComptimeChild, count: Int, broadcast: Bool) -> Bool {
+    frame: comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_SHM_LOAD, [Int]{count, if broadcast { 1 } else { 0 }})
+    x64_comptime_send(^child, frame, [U8]{}, via_shm: true)
+}
+
+x64_comptime_load_finish: fn(child: ^X64ComptimeChild) -> String {
+    reply: x64_comptime_receive(^child) ?? return x64_comptime_end_text(child, "while its code loaded")
+    if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_DONE {
+        child.failure = "the comptime child answered SHM_LOAD with frame {comptime_wire.x64_comptime_word(reply, 0)}"
+        x64_comptime_reap(^child, true)
+        return x64_comptime_end_text(child, "while its code loaded")
+    }
+    status: comptime_wire.x64_comptime_word(reply, 8)
+    if status != 0 {
+        return "the comptime child couldn't load its code via shared memory ({status})"
+    }
+    ""
+}
+
+// Oversized loads use chunked private writes, or pipes without SHM.
 x64_comptime_load: fn(child: ^X64ComptimeChild, code: X64ComptimeCode) -> String {
-    table_bytes: code.segments.len() * 48
-    if child.shm_ready && child.shm != 0 && code.segments.len() > 0 && table_bytes + code.bytes.len() <= comptime_wire.X64_COMPTIME_SHM_SIZE - 8 {
-        #Raw("child.shm holds X64_COMPTIME_SHM_SIZE bytes; table_bytes + code.bytes.len() fits within it") {
-            ^at: child.shm
-            loop segment in code.segments {
-                low: segment.vaddr - segment.vaddr % linux.OS_PAGE_SIZE
-                end: linux.os_page_round(segment.vaddr + segment.memory_size)
-                ^protection: 0
-                if segment.flags & 1 != 0 { protection += 4 }
-                if segment.flags & 2 != 0 { protection += 2 }
-                if segment.flags & 4 != 0 { protection += 1 }
-                linux.os_store_word(at, low)
-                linux.os_store_word(at + 8, end - low)
-                linux.os_store_word(at + 16, segment.vaddr)
-                linux.os_store_word(at + 24, segment.file_size)
-                linux.os_store_word(at + 32, protection)
-                linux.os_store_word(at + 40, table_bytes + segment.offset)
-                at += 48
-            }
-            if code.bytes.len() > 0 {
-                linux.os_copy_in_range(child.shm + table_bytes, code.bytes, 0, code.bytes.len())
-            }
-        }
-        if !x64_comptime_send(^child, comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_SHM_LOAD, [Int]{code.segments.len()}), [U8]{}, via_shm: true) {
+    if child.shm_ready && child.shm != 0 && x64_comptime_stage_at(child.shm, comptime_wire.X64_COMPTIME_SHM_SIZE - 8, code) {
+        if !x64_comptime_load_begin(^child, code.segments.len(), false) {
             return x64_comptime_end_text(child, "while its code loaded")
         }
-        reply: x64_comptime_receive(^child) ?? return x64_comptime_end_text(child, "while its code loaded")
-        if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_DONE {
-            child.failure = "the comptime child answered SHM_LOAD with frame {comptime_wire.x64_comptime_word(reply, 0)}"
-            x64_comptime_reap(^child, true)
-            return x64_comptime_end_text(child, "while its code loaded")
-        }
-        status: comptime_wire.x64_comptime_word(reply, 8)
-        if status != 0 {
-            return "the comptime child couldn't load its code via shared memory ({status})"
-        }
-        return ""
+        return x64_comptime_load_finish(^child)
     }
     loop segment in code.segments {
         low: segment.vaddr - segment.vaddr % linux.OS_PAGE_SIZE

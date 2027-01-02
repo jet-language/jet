@@ -66,6 +66,8 @@ CoreMetaPool: struct {
     handle_leaf: [U32]{[U32]{}},
     handle_head: [U32]{[U32]{}},
     mod_name: [String]{[String]{}},
+    mod_index: [String:Int]{[String:Int]{}},
+    called_modules: [Int]{[Int]{}},
     mod_row_start: [U32]{[U32]{}},
     mod_row_end: [U32]{[U32]{}},
     mod_enum_start: [U32]{[U32]{}},
@@ -292,22 +294,32 @@ priv merge_core_meta_shape: fn(dst: ^shared5.MethodTable, dst_names: ^names_mod.
     made
 }
 
-priv remap_core_programs_range: fn(programs: [foundation.Program], remaps: [[names_mod.Name]], from: Int, count: Int, workers: Int) -> [foundation.Program] {
-    if count <= 0 { return [foundation.Program]{} }
-    if count == 1 || workers <= 1 {
-        return [loop at in from..<(from + count) { remap_mod.ast_program_remap_names(programs[at].copy(), names_mod.NAME_WELL_KNOWN_COUNT, remaps[at]) }]
+// Hand each worker its own ASTs. The source shells no longer need the
+// original programs, and the shared remap tables are read-only.
+priv remap_core_chunk: fn(programs: ^^[foundation.Program], remaps: [[names_mod.Name]], first: Int) -> [foundation.Program] {
+    ^out: [foundation.Program]{}
+    out.try_reserve(programs.len()) !! ()
+    loop (offset, program) in ^^programs {
+        out.push(remap_mod.ast_program_remap_names(^^program, names_mod.NAME_WELL_KNOWN_COUNT, remaps[first + offset]))
     }
-    left_workers: workers /% 2
-    mid: count * left_workers /% workers
-    ^left: [foundation.Program]{}
-    ^right: [foundation.Program]{}
+    out
+}
+
+priv remap_core_programs_range: fn(programs: ^[foundation.Program], remaps: [[names_mod.Name]], count: Int, workers: Int, out: ^[foundation.Program]) {
+    if count <= 0 { return }
+    if workers <= 1 {
+        loop at in 0..<count {
+            out.push(remap_mod.ast_program_remap_names(replace(^programs[at], items_mod.ast_program()), names_mod.NAME_WELL_KNOWN_COUNT, remaps[at]))
+        }
+        return
+    }
+    first: count * (workers - 1) /% workers
+    tail: [loop at in first..<count { replace(^programs[at], items_mod.ast_program()) }]
     walk_remap_core_programs: #Task(.Group) {
-        head: #Task remap_core_programs_range(programs, remaps, from, mid, left_workers)
-        right = remap_core_programs_range(programs, remaps, from + mid, count - mid, workers - left_workers)
-        left = threads_mod.compiler_threads_joined(head)
+        head: #Task remap_core_chunk(^^tail, remaps, first)
+        remap_core_programs_range(^programs, remaps, first, workers - 1, ^out)
+        out.extend(threads_mod.compiler_threads_joined(head))
     }
-    left.extend(^^right)
-    left
 }
 
 priv CoreBuiltinLendingChunk: struct {
@@ -496,6 +508,9 @@ priv build_core_builtin_data: fn(threads: threads_mod.CompilerThreads?{None}) ->
     ^raw_programs: [foundation.Program]{}
     ^remaps: [[names_mod.Name]]{}
     ^read_shells: [foundation.ParseResult]{}
+    raw_programs.try_reserve(sources.len()) !! ()
+    remaps.try_reserve(sources.len()) !! ()
+    read_shells.try_reserve(sources.len()) !! ()
     loop idx in 0..<sources.len() {
         ^one: replace(^extracted[idx], CoreParsedMeta{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}})
         if idx == 0 {
@@ -573,6 +588,7 @@ priv build_core_builtin_data: fn(threads: threads_mod.CompilerThreads?{None}) ->
             mod_row_end.push(U32{meta_table.row_owner.len()})
         }
         ^remap: [names_mod.Name]{}
+        if one.parsed.names.texts.len() > names_mod.NAME_WELL_KNOWN_COUNT { remap.try_reserve(one.parsed.names.texts.len() - names_mod.NAME_WELL_KNOWN_COUNT) !! () }
         loop index in names_mod.NAME_WELL_KNOWN_COUNT..<one.parsed.names.texts.len() {
             remap.push(names_mod.name_intern(^names, one.parsed.names.texts[index]))
         }
@@ -580,12 +596,11 @@ priv build_core_builtin_data: fn(threads: threads_mod.CompilerThreads?{None}) ->
         raw_programs.push(replace(^one.parsed.program, items_mod.ast_program()))
         read_shells.push(^^one.parsed)
     }
-    ^remapped_programs: if parse_workers > 1 {
-        remap_core_programs_range(raw_programs, remaps, 0, raw_programs.len(), parse_workers)
-    } else {
-        [loop at in 0..<raw_programs.len() { remap_mod.ast_program_remap_names(replace(^raw_programs[at], items_mod.ast_program()), names_mod.NAME_WELL_KNOWN_COUNT, remaps[at]) }]
-    }
+    ^remapped_programs: [foundation.Program]{}
+    remapped_programs.try_reserve(sources.len()) !! ()
+    remap_core_programs_range(^raw_programs, remaps, sources.len(), parse_workers, ^remapped_programs)
     ^read: [foundation.ParseResult]{}
+    read.try_reserve(read_shells.len()) !! ()
     loop idx in 0..<read_shells.len() {
         ^shell: replace(^read_shells[idx], foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}})
         shell.program = replace(^remapped_programs[idx], items_mod.ast_program())
@@ -596,11 +611,7 @@ priv build_core_builtin_data: fn(threads: threads_mod.CompilerThreads?{None}) ->
         _: shared5.program_new(^names)
         base_ncount: names.texts.len()
         base_slots: U32{base_ncount * 2}
-        base_names_snap: names.copy()
-        base_shape_snap: core.shape.copy()
-        base_vague_snap: core.vague.copy()
-        lending_workers: parse_workers
-        chunks: lending_core_range(read, base_names_snap, base_shape_snap, base_vague_snap, 0, read.len(), lending_workers)
+        chunks: lending_core_range(read, names, core.shape, core.vague, 0, read.len(), parse_workers)
         ^any_values: false
         loop chunk in chunks {
             if chunk.values {
@@ -673,6 +684,20 @@ priv build_core_builtin_data: fn(threads: threads_mod.CompilerThreads?{None}) ->
             lending_flags.push(flags)
         }
     }
+    ^mod_index: [String:Int]{}
+    loop (mi, text) in mod_name {
+        if !mod_index.has_key(text) { mod_index[text.copy()] = mi }
+    }
+    ^asked: shared5.CORE_CALLED.copy()
+    // Types alone: what its functions ask stands beside their signatures.
+    asked.push("core.build")
+    asked.push("core.text.naming")
+    asked.push("core.package")
+    asked.push("core.http")
+    ^called_modules: [Int]{}
+    loop name in asked {
+        if mod_index.get(name) == .Val(mi) { called_modules.push(mi) }
+    }
     CoreBuiltinData{
         ready: true,
         lending_text: ^^lending_text,
@@ -714,6 +739,8 @@ priv build_core_builtin_data: fn(threads: threads_mod.CompilerThreads?{None}) ->
             handle_leaf: ^^handle_leaf,
             handle_head: ^^handle_head,
             mod_name: ^^mod_name,
+            mod_index: ^^mod_index,
+            called_modules: ^^called_modules,
             mod_row_start: ^^mod_row_start,
             mod_row_end: ^^mod_row_end,
             mod_enum_start: ^^mod_enum_start,
@@ -748,10 +775,7 @@ priv ensure_core_builtin_data: fn(threads: threads_mod.CompilerThreads?{None}) {
 priv CORE_LENDING_BUILTIN_SENTINEL: "__CORE_BUILTIN__"
 
 priv core_meta_module_index: fn(meta: CoreMetaPool, name: String) -> Int {
-    loop (idx, known) in meta.mod_name {
-        if known == name { return idx }
-    }
-    -1
+    meta.mod_index.get(name) ?? -1
 }
 
 priv core_meta_name: fn(names: ^names_mod.NameTable, texts: [String], map: ^[U32], id: U32) -> U32 {
@@ -1046,43 +1070,63 @@ CoreTypeAside: struct { at_module: Int, at: Int, ty: foundation.Type }
 
 core_types_aside: fn(program: ^foundation.Program, values: [Int], at_module: Int, aside: ^[CoreTypeAside]) {
     loop at in values {
-        if program.items[at] == .Const(definition) {
+        if program.items[at].in_place() == .Const(definition) {
             if definition.mutable { skip }
-            ty: definition.ty ?? skip
-            if ty == .Named("Output") || ty == .Named("__OutputDefaults") { skip }
-            aside.push(CoreTypeAside{at_module: at_module, at: at, ty: ty.copy()})
-            ^bare: definition.copy()
-            bare.ty = None
-            program.items[at] = foundation.Item.Const{value: bare}
+            if definition.ty == .Val(current) {
+                if current == .Named("Output") || current == .Named("__OutputDefaults") { skip }
+            }
+            ty: replace(^definition.ty, None) ?? skip
+            aside.push(CoreTypeAside{at_module: at_module, at: at, ty: ^^ty})
         }
     }
 }
 
 core_lending_builtin: fn() -> String { CORE_LENDING_BUILTIN_SENTINEL }
 
-priv core_facts_seed_builtin: fn(graph: RegistrationGraph, program: ^shared5.Program, names: ^names_mod.NameTable, core_mods: ^[Int], name_map: ^[U32], shape_map: ^[U32]) {
-    guard: CORE_BUILTIN_CACHE.guard_read()
-    core_mods = walk_core_module_indices(graph, guard.value.meta)
-    name_map = [loop _ in 0..<guard.value.meta.texts.len() { U32{0} }]
-    shape_map = [loop _ in 0..<guard.value.meta.shape_kind.len() { U32{0} }]
-    core_records_from_meta(^program, ^names, guard.value.meta, core_mods, ^name_map, ^shape_map)
-    shared5.prelude_enums_apply(^program, ^names, guard.value.prelude_enum_names, guard.value.prelude_enum_variants)
-}
-
 priv core_facts_apply_copy_words: fn(program: ^shared5.Program) {
     guard: CORE_BUILTIN_CACHE.guard_read()
     loop word in guard.value.copy_words { program.copy_words[word.name.copy()] = word.unit }
 }
 
-priv core_facts_apply_rows: fn(graph: RegistrationGraph, program: ^shared5.Program, names: ^names_mod.NameTable, core_mods: [Int], core_mod_by_name: [String:Int], name_map: ^[U32], shape_map: ^[U32], row_symbol: ^[foundation.SymbolID]) {
-    guard: CORE_BUILTIN_CACHE.guard_read()
-    loop mi in core_mods {
-        mname: guard.value.meta.mod_name[mi].copy()
-        core_mod_row: core_mod_by_name.get(mname) ?? -1
-        start_row: row_symbol.len()
-        core_rows_from_meta(^program.methods, ^names, guard.value.meta, mi, ^name_map, ^shape_map)
-        end_row: program.methods.row_owner.len()
+// Resolve symbols from the frozen spellings while the sole interner writer
+// installs shapes and overload chains in canonical order.
+priv core_install_rows: fn(graph: RegistrationGraph, meta: CoreMetaPool, table: ^shared5.MethodTable, names: ^names_mod.NameTable, mods: [Int], mounted: [Int], name_map: ^[U32], shape_map: ^[U32], symbols: ^[foundation.SymbolID], workers: Int) {
+    if workers > 1 && mods.len() > 1 {
+        install_rows_group: #Task(.Group) {
+            pending: #Task core_row_symbols_range(graph, meta, mods, mounted, 0, mods.len(), workers - 1)
+            loop mi in mods { core_rows_from_meta(^table, ^names, meta, mi, ^name_map, ^shape_map) }
+            rows: threads_mod.compiler_threads_joined(pending)
+            symbols.extend(^^rows)
+        }
+    } else {
+        loop mi in mods { core_rows_from_meta(^table, ^names, meta, mi, ^name_map, ^shape_map) }
+        symbols.extend(core_row_symbols_range(graph, meta, mods, mounted, 0, mods.len(), 1))
+    }
+}
+
+priv core_row_symbols_range: fn(graph: RegistrationGraph, meta: CoreMetaPool, mods: [Int], mounted: [Int], first: Int, count: Int, workers: Int) -> [foundation.SymbolID] {
+    if workers > 1 && count > 1 {
+        lw: workers /% 2
+        mid: count /% 2
+        ^left: [foundation.SymbolID]{}
+        ^right: [foundation.SymbolID]{}
+        row_symbols_group: #Task(.Group) {
+            head: #Task core_row_symbols_range(graph, meta, mods, mounted, first, mid, lw)
+            right = core_row_symbols_range(graph, meta, mods, mounted, first + mid, count - mid, workers - lw)
+            left = threads_mod.compiler_threads_joined(head)
+        }
+        left.extend(^^right)
+        return left
+    }
+    ^row_symbol: [foundation.SymbolID]{}
+    loop at in first..<(first + count) {
+        mi: mods[at]
+        start_row: Int{meta.mod_row_start[mi]}
+        end_row: Int{meta.mod_row_end[mi]}
         if end_row <= start_row { skip }
+        row_symbol.try_reserve(end_row - start_row) !! ()
+        mname: meta.mod_name[mi]
+        core_mod_row: mounted[mi]
         ^fn_syms: [String:foundation.SymbolID]{}
         ^nom_syms: [String:foundation.SymbolID]{}
         ^nom_trait_syms: [String:foundation.SymbolID]{}
@@ -1114,14 +1158,15 @@ priv core_facts_apply_rows: fn(graph: RegistrationGraph, program: ^shared5.Progr
             }
         }
         loop row in start_row..<end_row {
-            row_symbol.push(core_row_symbol_fast(graph, names, mname, has_cmod, fn_syms, nom_syms, nom_trait_syms, imp_syms, program.methods, row))
+            row_symbol.push(core_row_symbol_fast(graph, meta, mname, has_cmod, fn_syms, nom_syms, nom_trait_syms, imp_syms, row))
         }
     }
+    row_symbol
 }
 
-priv core_row_symbol_fast: fn(graph: RegistrationGraph, names: names_mod.NameTable, module_name: String, has_cmod: Bool, fn_syms: [String:foundation.SymbolID], nom_syms: [String:foundation.SymbolID], nom_trait_syms: [String:foundation.SymbolID], imp_syms: [String:foundation.SymbolID], table: shared5.MethodTable, row: Int) -> foundation.SymbolID {
-    owner: names.texts[Int{table.row_owner[row] - shared5.OWNER_NAMED}]
-    written: names.texts[Int{table.row_name[row]}]
+priv core_row_symbol_fast: fn(graph: RegistrationGraph, meta: CoreMetaPool, module_name: String, has_cmod: Bool, fn_syms: [String:foundation.SymbolID], nom_syms: [String:foundation.SymbolID], nom_trait_syms: [String:foundation.SymbolID], imp_syms: [String:foundation.SymbolID], row: Int) -> foundation.SymbolID {
+    owner: meta.texts[Int{meta.row_owner[row] - shared5.OWNER_NAMED}]
+    written: meta.texts[Int{meta.row_name[row]}]
     name: if written.starts_with("Self.") { written.slice(5, written.len()) } else { written.copy() }
     ^leaf: owner.copy()
     if owner != module_name {
@@ -1172,9 +1217,13 @@ priv CoreItemIndex: struct {
     methods: [Int]{[Int]{}},
     aliases: [Int]{[Int]{}},
     payloads: [Int]{[Int]{}},
-    values: [Int]{[Int]{}},
+    constants: [Int]{[Int]{}},
+    owners: [U32]{[U32]{}},
+    work_end: Int{0},
+    field_items: [Int]{[Int]{}},
+    field_subs: [Int]{[Int]{}},
+    defaults: [Int]{[Int]{}},
     params: Int{0},
-    fields: Int{0},
     variants: Int{0},
 }
 
@@ -1195,16 +1244,69 @@ priv core_nominal_method: fn(program: ^shared5.Program, names: names_mod.NameTab
     shared5.type_method(^program, names, file, source, owner, home, func, clean)
 }
 
-priv core_type_methods: fn(indexes: [CoreItemIndex], program: ^shared5.Program, names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source]) {
+// File declarations and import bindings are settled before methods are
+// installed. Resolve each owner once for both method passes. Close uses
+// only the written declaration, without the method lookup fallback.
+priv CoreMethodPlan: struct {
+    owner: U32,
+    loose: Bool{false},
+    closes: Bool{false},
+    close_decl: U32{U32{0}},
+}
+
+priv core_method_plans: fn(indexes: [CoreItemIndex], program: shared5.Program, names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], first: Int, count: Int, workers: Int) -> [[CoreMethodPlan]] {
+    ^out: [[CoreMethodPlan]]{}
+    if workers > 1 && count >= 8 {
+        lw: workers /% 2
+        mid: core_declaration_split(indexes, first, count, workers)
+        ^right: [[CoreMethodPlan]]{}
+        method_plan_group: #Task(.Group) {
+            head: #Task core_method_plans(indexes, program, names, files, sources, first, mid, lw)
+            right = core_method_plans(indexes, program, names, files, sources, first + mid, count - mid, workers - lw)
+            out = threads_mod.compiler_threads_joined(head)
+        }
+        out.extend(^^right)
+        return out
+    }
+    loop at in first..<(first + count) {
+        ^plans: [CoreMethodPlan]{}
+        plans.try_reserve(indexes[at].methods.len()) !! ()
+        loop idx in indexes[at].methods {
+            ^plan: CoreMethodPlan{owner: shared5.TYPE_NONE}
+            if sources[at].items[idx] == {
+                .Struct(def) -> { plan.owner = shared5.method_owner(files[at], def.name.id) }
+                .Enum(def) -> { plan.owner = shared5.method_owner(files[at], def.name.id) }
+                .Trait(def) -> { plan.owner = shared5.method_owner(files[at], def.name.id) }
+                .Impl(def) -> {
+                    written: shared5.decl_written(program, files[at], names, names_mod.name_text(names, def.type_name))
+                    decl: if written == U32{0} { shared5.file_decl(program, files[at], def.type_name.id) } else { written }
+                    if (decl & U32{7}) == shared5.DECL_TYPE || (decl & U32{7}) == shared5.DECL_OPAQUE { plan.owner = decl >> 3 }
+                    if plan.owner == shared5.TYPE_NONE && def.methods.len() > 0 {
+                        plan.loose = !shared5.declares(sources[at], def.type_name.id)
+                    }
+                    trait_text: names_mod.name_text(names, def.trait_name)
+                    plan.closes = if trait_text.cut_last(".") == .Val(cut) { cut.after == "Close" } else { trait_text == "Close" }
+                    if plan.closes && def.type_params.len() == 0 { plan.close_decl = written }
+                }
+                .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+            }
+            plans.push(^^plan)
+        }
+        out.push(^^plans)
+    }
+    out
+}
+
+priv core_type_methods: fn(indexes: [CoreItemIndex], plans: [[CoreMethodPlan]], program: ^shared5.Program, names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source]) {
     program.resolving = true
     program.method_first = U32{program.func_result.len()}
     loop (at, source) in sources {
         if indexes[at].methods.len() == 0 { skip }
         clean: shared5.only_proposals(source)
-        loop idx in indexes[at].methods {
+        loop (slot, idx) in indexes[at].methods {
+            owner: plans[at][slot].owner
             if source.items[idx] == {
                 .Struct(def) -> {
-                    owner: shared5.method_owner(files[at], def.name.id)
                     loop func in def.methods { core_nominal_method(^program, names, files[at], source, owner, def.name.id, func, clean) }
                     loop block in def.trait_impls {
                         plain: clean && !block.compiler_generated && block.operator_marker == None && block.markers.len() == 0 && block.os_target == names_mod.name_empty()
@@ -1212,7 +1314,6 @@ priv core_type_methods: fn(indexes: [CoreItemIndex], program: ^shared5.Program, 
                     }
                 }
                 .Enum(def) -> {
-                    owner: shared5.method_owner(files[at], def.name.id)
                     loop func in def.methods { core_nominal_method(^program, names, files[at], source, owner, def.name.id, func, clean) }
                     loop block in def.trait_impls {
                         plain: clean && !block.compiler_generated && block.operator_marker == None && block.markers.len() == 0 && block.os_target == names_mod.name_empty()
@@ -1220,16 +1321,12 @@ priv core_type_methods: fn(indexes: [CoreItemIndex], program: ^shared5.Program, 
                     }
                 }
                 .Trait(def) -> {
-                    owner: shared5.method_owner(files[at], def.name.id)
                     loop method in def.methods { shared5.trait_method(^program, names, files[at], source, owner, method, clean) }
                 }
                 .Impl(def) -> {
-                    ^decl: shared5.decl_written(program, files[at], names, names_mod.name_text(names, def.type_name))
-                    if decl == U32{0} { decl = shared5.file_decl(program, files[at], def.type_name.id) }
-                    owner: if decl & U32{7} == shared5.DECL_TYPE || decl & U32{7} == shared5.DECL_OPAQUE { decl >> 3 } else { shared5.TYPE_NONE }
                     plain: clean && def.operator_marker == None && def.markers.len() == 0 && def.type_params.len() == 0 && def.derive == None && !def.is_lazy_derive && def.definition_module == "" && def.os_target == names_mod.name_empty()
                     loop func in def.methods {
-                        if owner == shared5.TYPE_NONE { if !shared5.declares(source, def.type_name.id) { program.method_loose[func.name.id] = true } } else { shared5.type_method(^program, names, files[at], source, owner, def.type_name.id, func, plain) }
+                        if owner == shared5.TYPE_NONE { if plans[at][slot].loose { program.method_loose[func.name.id] = true } } else { shared5.type_method(^program, names, files[at], source, owner, def.type_name.id, func, plain) }
                     }
                 }
                 .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -1479,7 +1576,7 @@ priv CoreUnqualAliasOut: struct {
 
 priv core_unqual_aliases_range: fn(graph: RegistrationGraph, names: names_mod.NameTable, files: [shared5.File], from: Int, count: Int, workers: Int) -> CoreUnqualAliasOut {
     if count <= 0 { return CoreUnqualAliasOut{} }
-    if count <= 16 || workers <= 1 {
+    if count <= 4 || workers <= 1 {
         ^mods: [Int]{}
         ^nids: [U32]{}
         ^decls: [U32]{}
@@ -1506,7 +1603,7 @@ priv core_unqual_aliases_range: fn(graph: RegistrationGraph, names: names_mod.Na
         return CoreUnqualAliasOut{mods: ^^mods, nids: ^^nids, decls: ^^decls}
     }
     left_workers: workers /% 2
-    mid: count * left_workers /% workers
+    mid: core_module_split(graph.modules, from, count, workers, true)
     ^left: CoreUnqualAliasOut{}
     ^right: CoreUnqualAliasOut{}
     unqual_aliases_group: #Task(.Group) {
@@ -1520,45 +1617,62 @@ priv core_unqual_aliases_range: fn(graph: RegistrationGraph, names: names_mod.Na
     left
 }
 
-priv core_resolve_extra_type_aliases: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, program: ^shared5.Program, names: names_mod.NameTable, files: ^[shared5.File], sources: [shared5.Source], workers: Int{1}) {
+// Ordered map reads sort each file's keys. Collect child modules on
+// workers and deduplicate in first encounter order before alias publication.
+priv core_alias_children: fn(files: [shared5.File], limit: U32, first: Int, count: Int, workers: Int) -> [U32] {
+    ^out: [U32]{}
+    if workers > 1 && count >= 32 {
+        lw: workers /% 2
+        mid: count * lw /% workers
+        ^right: [U32]{}
+        alias_children_group: #Task(.Group) {
+            head: #Task core_alias_children(files, limit, first, mid, lw)
+            right = core_alias_children(files, limit, first + mid, count - mid, workers - lw)
+            out = threads_mod.compiler_threads_joined(head)
+        }
+        out.extend(^^right)
+        return out
+    }
+    loop fi in first..<(first + count) {
+        loop child in files[fi].alias.values() {
+            if child > limit && (child & (shared5.MODULE_CORE | shared5.MODULE_NEAR)) == U32{0} && child != CORE_ELSEWHERE {
+                out.push(child)
+            }
+        }
+    }
+    out
+}
+
+priv core_scan_extra: fn(program: shared5.Program, indexes: [CoreItemIndex], offsets: [U32], sources: [shared5.Source], graph: RegistrationGraph, names: names_mod.NameTable, files: [shared5.File], uw: Int, hits: ^CoreUnqualAliasOut, pending: ^[CoreOpenSignature]) {
+    extra_scan_group: #Task(.Group) {
+        open_task: #Task core_open_signatures(program, indexes, offsets, 0, sources.len(), uw)
+        hits = core_unqual_aliases_range(graph, names, files, 0, graph.modules.len(), uw)
+        pending = threads_mod.compiler_threads_joined(open_task)
+    }
+}
+
+priv core_resolve_extra_type_aliases: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, program: ^shared5.Program, names: names_mod.NameTable, files: ^[shared5.File], sources: [shared5.Source], offsets: [U32], workers: Int) -> [CoreOpenSignature] {
     program.resolving = true
     ^alias_file: [Int]{}
     ^alias_item: [Int]{}
-    ^alias_owners: [U32:Bool]{}
     loop at in 0..<sources.len() {
         loop idx in indexes[at].aliases {
-            if sources[at].items[idx] == .TypeAlias(def) && def.type_params.len() == 0 && def.choices.len() == 0 && def.markers.len() == 0 {
+            if sources[at].items[idx] == .TypeAlias(def) {
                 if files[at].decl.get(def.name.id) == Val(shared5.DECL_OTHER) {
                     alias_file.push(at)
                     alias_item.push(idx)
-                    alias_owners[sources[at].owners[idx]] = true
                 }
             }
         }
     }
     if alias_file.len() > 0 {
-        ^seen_owner_name: [Int:Int]{}
-        loop at in 0..<sources.len() {
-            // core_source assigns the same module number to every item.
-            owner: sources[at].module_number
-            if alias_owners.get(owner) == None { skip }
-            loop idx in 0..<sources[at].items.len() {
-                nid: shared5.item_decl_name(sources[at].items[idx])
-                if nid == U32{0} { skip }
-                okey: (Int{owner} << 32) | Int{nid}
-                seen_owner_name[okey] = (seen_owner_name.get(okey) ?? 0) + 1
-            }
-        }
         ^child_mods: [U32]{}
         ^child_seen: [U32:Bool]{}
-        base_limit: U32{sources.len()}
-        loop fi in 0..<files.len() {
-            loop mod_num in files[fi].alias.values() {
-                if mod_num > base_limit && (mod_num & (shared5.MODULE_CORE | shared5.MODULE_NEAR)) == U32{0} && mod_num != CORE_ELSEWHERE && child_seen.get(mod_num) == None {
-                    child_seen[mod_num] = true
-                    child_mods.push(mod_num)
-                }
-            }
+        children: core_alias_children(files, U32{sources.len()}, 0, files.len(), workers)
+        loop child in children {
+            if child_seen.get(child) != None { skip }
+            child_seen[child] = true
+            child_mods.push(child)
         }
         loop _ in 0..<4 {
             ^progressed: false
@@ -1568,7 +1682,6 @@ priv core_resolve_extra_type_aliases: fn(indexes: [CoreItemIndex], graph: Regist
                 if sources[at].items[idx] == .TypeAlias(def) {
                     if files[at].decl.get(def.name.id) != Val(shared5.DECL_OTHER) { skip }
                     owner: sources[at].owners[idx]
-                    if (seen_owner_name.get((Int{owner} << 32) | Int{def.name.id}) ?? 0) != 1 { skip }
                     full_text: names_mod.name_text(names, def.name)
                     ^dot_prefix: ""
                     ^m_prefix: ""
@@ -1601,12 +1714,23 @@ priv core_resolve_extra_type_aliases: fn(indexes: [CoreItemIndex], graph: Regist
         }
     }
     // Propagate resolved type aliases to any unqualified imports that saw `DECL_OTHER` during `core_links`.
-    uw: if workers > 20 { 20 } else { workers }
-    hits: core_unqual_aliases_range(graph, names, files, 0, graph.modules.len(), uw)
+    uw: workers
+    // Method installation only appends new function rows. The top-level
+    // scan reads no file aliases, so both scans can share the settled prefix.
+    program.method_first = U32{program.func_result.len()}
+    ^pending: [CoreOpenSignature]{}
+    ^hits: CoreUnqualAliasOut{}
+    if uw > 1 && sources.len() >= 16 {
+        core_scan_extra(program, indexes, offsets, sources, graph, names, files, uw, ^hits, ^pending)
+    } else {
+        pending = core_open_signatures(program, indexes, offsets, 0, sources.len(), 1)
+        hits = core_unqual_aliases_range(graph, names, files, 0, graph.modules.len(), 1)
+    }
     loop i in 0..<hits.mods.len() {
         files[hits.mods[i]].decl[hits.nids[i]] = hits.decls[i]
     }
     program.resolving = false
+    pending
 }
 
 priv core_struct_lit_type: fn(program: shared5.Program, file: shared5.File, names: names_mod.NameTable, type_name_id: U32, import_ns_id: U32) -> U32 {
@@ -1654,13 +1778,31 @@ priv core_finish_one_method_ext: fn(program: ^shared5.Program, graph: Registrati
 
 // Scan independent signatures in parallel. Only unresolved heads need the
 // mutable type interner, which assigns new rows in source order.
-priv CoreOpenSignature: struct { module_index: Int, item_index: Int, row: Int }
+priv CoreOpenSignature: struct { module_index: Int, item_index: Int, row: Int, first_open: Int }
+
+// Offsets already count user functions in file order. Include one unit
+// per file so runs of empty modules still divide across available lanes.
+priv core_signature_split: fn(offsets: [U32], functions: Int, from: Int, count: Int, workers: Int) -> Int {
+    end: from + count
+    base: Int{offsets[from]}
+    last: if end < offsets.len() { Int{offsets[end]} } else { functions }
+    target: (last - base + count) * (workers /% 2) /% workers
+    ^lo: 1
+    ^hi: count - 1
+    loop lo < hi {
+        mid: (lo + hi) /% 2
+        if Int{offsets[from + mid]} - base + mid < target { lo = mid + 1 } else { hi = mid }
+    }
+    // The heaviest module may straddle the target. Choose its nearer edge.
+    if lo > 1 && Int{offsets[from + lo]} - base + lo - target > target - (Int{offsets[from + lo - 1]} - base + lo - 1) { return lo - 1 }
+    lo
+}
 
 priv core_open_signatures: fn(program: shared5.Program, indexes: [CoreItemIndex], offsets: [U32], from: Int, count: Int, workers: Int) -> [CoreOpenSignature] {
     ^out: [CoreOpenSignature]{}
-    if workers > 1 && count > 8 {
+    if workers > 1 && count > 2 {
         lw: workers /% 2
-        mid: count * lw /% workers
+        mid: core_signature_split(offsets, Int{program.method_first}, from, count, workers)
         ^right: [CoreOpenSignature]{}
         signature_group: #Task(.Group) {
             head: #Task core_open_signatures(program, indexes, offsets, from, mid, lw)
@@ -1674,23 +1816,22 @@ priv core_open_signatures: fn(program: shared5.Program, indexes: [CoreItemIndex]
         loop (ordinal, i) in indexes[at].functions {
             row: Int{offsets[at]} + ordinal
             if row >= program.func_result.len() || row + 1 >= program.func_start.len() || (program.func_marks[row] & shared5.MARK_REFUSED) != U32{0} { skip }
-            ^open: program.func_result[row] == shared5.TYPE_NONE
-            if !open {
-                loop param in Int{program.func_start[row]}..<Int{program.func_start[row + 1]} {
-                    if program.param_type[param] == shared5.TYPE_NONE { open = true; break }
-                }
-            }
-            if open && (program.func_pattern.get(U32{row}) ?? shared5.TYPE_NONE) == shared5.TYPE_NONE {
-                out.push(CoreOpenSignature{module_index: at, item_index: i, row: row})
+            // Find the settled prefix on the scanning worker, including
+            // signatures whose result alone still needs resolution.
+            first: Int{program.func_start[row]}
+            end: Int{program.func_start[row + 1]}
+            ^param: first
+            loop param < end && program.param_type[param] != shared5.TYPE_NONE { param += 1 }
+            if (param < end || program.func_result[row] == shared5.TYPE_NONE) && (program.func_pattern.get(U32{row}) ?? shared5.TYPE_NONE) == shared5.TYPE_NONE {
+                out.push(CoreOpenSignature{module_index: at, item_index: i, row: row, first_open: param - first})
             }
         }
     }
     out
 }
 
-priv core_finish_extra_signatures: fn(graph: RegistrationGraph, indexes: [CoreItemIndex], program: ^shared5.Program, names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], offsets: [U32], workers: Int) {
+priv core_finish_extra_signatures: fn(graph: RegistrationGraph, indexes: [CoreItemIndex], plans: [[CoreMethodPlan]], program: ^shared5.Program, names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], pending: [CoreOpenSignature]) {
     program.resolving = true
-    pending: core_open_signatures(program, indexes, offsets, 0, sources.len(), workers)
     loop entry in pending {
         at: entry.module_index
         fn_row: entry.row
@@ -1709,8 +1850,9 @@ priv core_finish_extra_signatures: fn(graph: RegistrationGraph, indexes: [CoreIt
             }
             first: Int{program.func_start[fn_row]}
             if Int{program.func_start[fn_row + 1]} - first == func.params.len() {
-                loop (index, param) in func.params {
+                loop index in entry.first_open..<func.params.len() {
                     if program.param_type[first + index] != shared5.TYPE_NONE { skip }
+                    param: func.params[index]
                     if param.variadic || param.public_label != None || param.declared_view_from_names != None || param.script_variable || param.default_run { skip }
                     // A borrowed task group has its own runtime handle identity.
                     // Leave shadowed names and generic collection groups to ordinary lookup.
@@ -1738,10 +1880,10 @@ priv core_finish_extra_signatures: fn(graph: RegistrationGraph, indexes: [CoreIt
     }
     ^m_row: Int{program.method_first}
     loop at in 0..<sources.len() {
-        loop i in indexes[at].methods {
+        loop (slot, i) in indexes[at].methods {
+            owner: plans[at][slot].owner
             if sources[at].items[i] == {
                 .Struct(def) -> {
-                    owner: shared5.method_owner(files[at], def.name.id)
                     if owner != shared5.TYPE_NONE {
                         loop func in def.methods {
                             core_finish_one_method_ext(^program, graph, files, at, names, sources[at].parsed.program.tables, m_row, owner, func)
@@ -1756,7 +1898,6 @@ priv core_finish_extra_signatures: fn(graph: RegistrationGraph, indexes: [CoreIt
                     }
                 }
                 .Enum(def) -> {
-                    owner: shared5.method_owner(files[at], def.name.id)
                     if owner != shared5.TYPE_NONE {
                         loop func in def.methods {
                             core_finish_one_method_ext(^program, graph, files, at, names, sources[at].parsed.program.tables, m_row, owner, func)
@@ -1771,13 +1912,9 @@ priv core_finish_extra_signatures: fn(graph: RegistrationGraph, indexes: [CoreIt
                     }
                 }
                 .Trait(def) -> {
-                    owner: shared5.method_owner(files[at], def.name.id)
                     if owner != shared5.TYPE_NONE { m_row += def.methods.len() }
                 }
                 .Impl(def) -> {
-                    ^decl: shared5.decl_written(program, files[at], names, names_mod.name_text(names, def.type_name))
-                    if decl == U32{0} { decl = shared5.file_decl(program, files[at], def.type_name.id) }
-                    owner: if (decl & U32{7}) == shared5.DECL_TYPE || (decl & U32{7}) == shared5.DECL_OPAQUE { decl >> 3 } else { shared5.TYPE_NONE }
                     if owner != shared5.TYPE_NONE {
                         loop func in def.methods {
                             core_finish_one_method_ext(^program, graph, files, at, names, sources[at].parsed.program.tables, m_row, owner, func)
@@ -1924,7 +2061,7 @@ priv core_return_range: fn(graph: RegistrationGraph, program: shared5.Program, n
     ^out: [CoreReturnMeta]{}
     if workers > 1 && count > 8 {
         lw: workers /% 2
-        mid: count * lw /% workers
+        mid: core_signature_split(fn_offsets, Int{program.method_first}, from, count, workers)
         ^right: [CoreReturnMeta]{}
         return_meta_group: #Task(.Group) {
             head: #Task core_return_range(graph, program, names, files, sources, fn_offsets, from, mid, lw)
@@ -1995,17 +2132,34 @@ priv core_failure_indexes: fn(found: ^shared5.Failing, program: shared5.Program,
             found.field_plain[fname_id] = U8{2}
         }
     }
+}
+
+priv core_failure_methods: fn(program: shared5.Program, names: names_mod.NameTable) -> [U32:U8] {
+    ^plain: [U32:U8]{}
     loop mrow in 0..<program.methods.row_name.len() {
         member: program.methods.row_name[mrow]
-        cur_st: found.core_method_plain.get(member) ?? U8{0}
+        cur_st: plain.get(member) ?? U8{0}
         if cur_st == U8{2} { skip }
         ck: shared5.failing_core_result_plain(program, names, mrow)
         if ck == 2 {
-            found.core_method_plain[member] = U8{2}
+            plain[member] = U8{2}
         } else if ck == 1 && cur_st == U8{0} {
-            found.core_method_plain[member] = U8{1}
+            plain[member] = U8{1}
         }
     }
+    plain
+}
+
+priv core_failing_parallel_work: fn(graph: RegistrationGraph, program: shared5.Program, names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], fn_offsets: [U32], fields: [U32], fail_workers: Int, found: ^shared5.Failing) -> [CoreReturnMeta] {
+    ^metadata: [CoreReturnMeta]{}
+    failure_indexes: #Task(.Group) {
+        methods_task: #Task core_failure_methods(program, names)
+        returns_task: #Task core_return_range(graph, program, names, files, sources, fn_offsets, 0, sources.len(), fail_workers)
+        core_failure_indexes(^found, program, fields, names)
+        metadata = threads_mod.compiler_threads_joined(returns_task)
+        found.core_method_plain = threads_mod.compiler_threads_joined(methods_task)
+    }
+    metadata
 }
 
 priv core_failing_run: fn(trace_sink: trace.CompilerTraceSink?, graph: RegistrationGraph, mixed_origin: ^[U32:U32], mixed_site: ^[U32:U32], program: ^shared5.Program, fields: [U32], names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], fn_offsets: [U32], workers: Int) {
@@ -2013,6 +2167,8 @@ priv core_failing_run: fn(trace_sink: trace.CompilerTraceSink?, graph: Registrat
     program.plain = [U32:Bool]{}
     ^ret_err: [U8]{}
     ^ret_plain_val: [Bool]{}
+    ret_err.try_reserve(program.func_result.len()) !! ()
+    ret_plain_val.try_reserve(program.func_result.len()) !! ()
     loop _ in 0..<program.func_result.len() {
         ret_err.push(shared5.RET_ERR_NONE)
         ret_plain_val.push(false)
@@ -2025,12 +2181,9 @@ priv core_failing_run: fn(trace_sink: trace.CompilerTraceSink?, graph: Registrat
     if fail_workers == 1 {
         metadata = core_return_range(graph, program, names, files, sources, fn_offsets, 0, sources.len(), 1)
         core_failure_indexes(^found, program, fields, names)
+        found.core_method_plain = core_failure_methods(program, names)
     } else {
-        failure_indexes: #Task(.Group) {
-            returns_task: #Task core_return_range(graph, program, names, files, sources, fn_offsets, 0, sources.len(), fail_workers - 1)
-            core_failure_indexes(^found, program, fields, names)
-            metadata = threads_mod.compiler_threads_joined(returns_task)
-        }
+        metadata = core_failing_parallel_work(graph, program, names, files, sources, fn_offsets, fields, fail_workers, ^found)
     }
     loop meta in metadata {
         program.plain[meta.row] = true
@@ -2078,40 +2231,79 @@ priv core_failing_run: fn(trace_sink: trace.CompilerTraceSink?, graph: Registrat
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.payloads.failures.files", "", -1, -1) }
     chunks: failing_files_range(program, found, fields, names, files, sources, fn_offsets, 0, sources.len(), fail_workers)
     if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.payloads.failures.files", sources.len()) }
+    ^edges: 0
+    ^mixed_edges: 0
     loop chunk in chunks {
+        edges += chunk.from.len()
+        mixed_edges += chunk.mixed_from.len()
+    }
+    found.from.try_reserve(edges) !! ()
+    found.to.try_reserve(edges) !! ()
+    found.mixed_from.try_reserve(mixed_edges) !! ()
+    found.mixed_to.try_reserve(mixed_edges) !! ()
+    loop chunk in ^^chunks {
         loop r in chunk.fails { program.fails[r] = true }
         loop r in chunk.mixed {
             found.mixed[r] = true
             if chunk.mixed_site.get(r) == .Val(site) && mixed_site.get(r) == None { mixed_site[r] = site }
         }
-        loop i in 0..<chunk.from.len() {
-            found.from.push(chunk.from[i])
-            found.to.push(chunk.to[i])
-        }
-        loop i in 0..<chunk.mixed_from.len() {
-            found.mixed_from.push(chunk.mixed_from[i])
-            found.mixed_to.push(chunk.mixed_to[i])
-        }
+        found.from.extend(^^chunk.from)
+        found.to.extend(^^chunk.to)
+        found.mixed_from.extend(^^chunk.mixed_from)
+        found.mixed_to.extend(^^chunk.mixed_to)
     }
     shared5.failing_propagate(^mixed_origin, ^program, ^found)
 }
 
-priv core_finish_payloads: fn(graph: RegistrationGraph, trace_sink: trace.CompilerTraceSink?, mixed_origin: ^[U32:U32], mixed_site: ^[U32:U32], indexes: [CoreItemIndex], program: ^shared5.Program, columns: ^shared5.Columns, names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], fn_offsets: [U32], workers: Int) {
+// Each proof uses a local delta and diagnostics. error_open reads only
+// type structure, so all successful ERROR_ASKED transitions commute.
+priv core_open_carriers: fn(graph: RegistrationGraph, indexes: [CoreItemIndex], program: shared5.Program, fields: [U32], names: names_mod.NameTable, files: [shared5.File], first: Int, count: Int, workers: Int) -> [U32] {
+    ^out: [U32]{}
+    if workers > 1 && count >= 4 {
+        lw: workers /% 2
+        mid: core_declaration_split(indexes, first, count, workers)
+        ^right: [U32]{}
+        carrier_group: #Task(.Group) {
+            head: #Task core_open_carriers(graph, indexes, program, fields, names, files, first, mid, lw)
+            right = core_open_carriers(graph, indexes, program, fields, names, files, first + mid, count - mid, workers - lw)
+            out = threads_mod.compiler_threads_joined(head)
+        }
+        out.extend(^^right)
+        return out
+    }
+    loop at in first..<(first + count) {
+        if indexes[at].payloads.len() == 0 { skip }
+        loop nominal in graph.modules[at].nominals {
+            if nominal.generic_params.len() != 0 || nominal.symbol.visibility < 2 { skip }
+            name: names_mod.name_find(names, nominal.symbol.name) ?? skip
+            decl: files[at].decl.get(name.id) ?? skip
+            if decl & U32{7} != shared5.DECL_TYPE { skip }
+            ty: decl >> 3
+            if program.type_error[Int{ty}] != shared5.ERROR_ASKED { skip }
+            ^seen: [U32:Bool]{}
+            if shared5.error_open(program, fields, ty, ^seen) { skip }
+            ^delta: [foundation.InternerDelta]{}
+            identity: graph.modules[at].module_identity
+            resolved: type_resolve_declared(^delta, graph, nominal.ty, identity)
+            ref: type_resolve_nominal_row(^delta, graph, resolved, identity) ?? skip
+            if ref.module_index != at || graph.modules[at].nominals[ref.row].symbol.id != nominal.symbol.id { skip }
+            ^diagnostics: [foundation.Diagnostic]{}
+            failure_law.check_public_failure_carrier_graph(^delta, nominal.symbol.name, resolved, graph, identity, ^diagnostics)
+            if diagnostics.len() == 0 { out.push(ty) }
+        }
+    }
+    out
+}
+
+priv core_finish_payloads: fn(graph: RegistrationGraph, trace_sink: trace.CompilerTraceSink?, mixed_origin: ^[U32:U32], mixed_site: ^[U32:U32], indexes: [CoreItemIndex], plans: [[CoreMethodPlan]], program: ^shared5.Program, columns: ^shared5.Columns, names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], fn_offsets: [U32], workers: Int) {
     program.resolving = true
-    loop (at, source) in sources {
-        loop idx in indexes[at].methods {
-            if source.items[idx] == .Impl(def) {
-                tname: names_mod.name_text(names, def.trait_name)
-                leaf: if tname.cut_last(".") == .Val(cut) { cut.after.copy() } else { tname.copy() }
-                if leaf == "Close" {
-                    decl: shared5.decl_written(program, files[at], names, names_mod.name_text(names, def.type_name))
-                    if def.type_params.len() == 0 && (decl & U32{7} == shared5.DECL_TYPE || decl & U32{7} == shared5.DECL_OPAQUE) {
-                        program.type_kind[Int{decl >> 3}] = shared5.KIND_OPAQUE
-                    } else {
-                        program.external_close = true
-                    }
-                }
-            }
+    loop module_plans in plans {
+        loop plan in module_plans {
+            if !plan.closes { skip }
+            decl: plan.close_decl
+            if (decl & U32{7}) == shared5.DECL_TYPE || (decl & U32{7}) == shared5.DECL_OPAQUE {
+                program.type_kind[Int{decl >> 3}] = shared5.KIND_OPAQUE
+            } else { program.external_close = true }
         }
     }
     ^slot: 0
@@ -2247,27 +2439,8 @@ priv core_finish_payloads: fn(graph: RegistrationGraph, trace_sink: trace.Compil
     // A Core field (for example IOError) has no local fields for error_open
     // to inspect. Ask the declaration checker about the exact registered
     // carrier before settle_errors clears all signatures returning it.
-    loop at in 0..<sources.len() {
-        if indexes[at].payloads.len() == 0 { skip }
-        loop nominal in graph.modules[at].nominals {
-            if nominal.generic_params.len() != 0 || nominal.symbol.visibility < 2 { skip }
-            name: names_mod.name_find(names, nominal.symbol.name) ?? skip
-            decl: files[at].decl.get(name.id) ?? skip
-            if decl & U32{7} != shared5.DECL_TYPE { skip }
-            ty: decl >> 3
-            if program.type_error[Int{ty}] != shared5.ERROR_ASKED { skip }
-            ^seen: [U32:Bool]{}
-            if shared5.error_open(program, columns.field_type, ty, ^seen) { skip }
-            ^delta: [foundation.InternerDelta]{}
-            identity: graph.modules[at].module_identity
-            resolved: type_resolve_declared(^delta, graph, nominal.ty, identity)
-            ref: type_resolve_nominal_row(^delta, graph, resolved, identity) ?? skip
-            if ref.module_index != at || graph.modules[at].nominals[ref.row].symbol.id != nominal.symbol.id { skip }
-            ^diagnostics: [foundation.Diagnostic]{}
-            failure_law.check_public_failure_carrier_graph(^delta, nominal.symbol.name, resolved, graph, identity, ^diagnostics)
-            if diagnostics.len() == 0 { program.type_error[Int{ty}] = shared5.ERROR_OPEN }
-        }
-    }
+    opened: core_open_carriers(graph, indexes, program, columns.field_type, names, files, 0, sources.len(), workers)
+    loop ty in opened { program.type_error[Int{ty}] = shared5.ERROR_OPEN }
     shared5.settle_errors(^program, columns.field_type)
     shared5.finish_constants(^program, columns, names, files, sources)
     shared5.late_defaults(^program, columns, names, files, sources)
@@ -2297,45 +2470,61 @@ priv core_lending_seed_builtin: fn(known: ^shared5.Lending, names: ^names_mod.Na
 
 // Each source owns a distinct module number. Workers use local row numbers,
 // then publish the columns and rebase packed declarations in source order.
+priv CoreLocalMember: struct { key: Int, decl: U32 }
+
 priv CoreDeclarations: struct {
+    members: [CoreLocalMember],
     rows: shared5.Program,
     own: [[U32:U32]],
     is_enum: [Bool],
 }
 
-priv core_declare_range: fn(names: names_mod.NameTable, sources: [shared5.Source], from: Int, count: Int, workers: Int) -> [CoreDeclarations] {
-    if workers <= 1 || count <= 8 {
+// Cumulative declaration costs cover parameters and nominal payloads as
+// well as functions. Both trees split the same immutable module sequence.
+priv core_declaration_split: fn(indexes: [CoreItemIndex], first: Int, count: Int, workers: Int) -> Int {
+    base: if first == 0 { 0 } else { indexes[first - 1].work_end }
+    total: indexes[first + count - 1].work_end - base
+    target: base + total * (workers /% 2) /% workers
+    ^lo: first
+    ^hi: first + count - 2
+    loop lo < hi {
+        mid: (lo + hi) /% 2
+        if indexes[mid].work_end < target { lo = mid + 1 } else { hi = mid }
+    }
+    if lo > first && indexes[lo].work_end - target > target - indexes[lo - 1].work_end { return lo - first }
+    lo - first + 1
+}
+
+priv core_declare_range: fn(names: names_mod.NameTable, sources: [shared5.Source], indexes: [CoreItemIndex], from: Int, count: Int, workers: Int) -> [CoreDeclarations] {
+    if workers <= 1 || count <= 2 {
         ^rows: shared5.program_empty()
         rows.initial_types = true
         ^own: [[U32:U32]]{}
         ^is_enum: [Bool]{}
+        own.try_reserve(count) !! ()
         loop at in from..<(from + count) {
             own.push(shared5.declare(^rows, names, sources[at]))
             // Opaque nominal rows can belong to either column.
-            loop item in sources[at].items {
-                if item == .Struct(_) { is_enum.push(false) }
-                if item == .Enum(_) { is_enum.push(true) }
+            // The source index already lists structs and enums in declaration order.
+            loop i in indexes[at].payloads {
+                if sources[at].items[i] == .Enum(_) { is_enum.push(true) } else { is_enum.push(false) }
             }
         }
-        return [CoreDeclarations]{CoreDeclarations{rows: ^^rows, own: ^^own, is_enum: ^^is_enum}}
+        // Map iteration sorts by key. Pay for that on each declaration
+        // worker, keeping the merge a linear replay in source chunk order.
+        ^members: [CoreLocalMember]{}
+        members.try_reserve(rows.members.len()) !! ()
+        loop (key, decl) in rows.members { members.push(CoreLocalMember{key: key, decl: decl}) }
+        rows.members = [Int:U32]{}
+        return [CoreDeclarations]{CoreDeclarations{members: ^^members, rows: ^^rows, own: ^^own, is_enum: ^^is_enum}}
     }
     lw: workers /% 2
-    // Split contiguous runs by declaration work, including empty files.
-    ^weight: 0
-    loop at in from..<(from + count) { weight += sources[at].items.len() + 1 }
-    target: weight * lw /% workers
-    ^covered: 0
-    ^mid: 0
-    loop mid < count - 1 && covered < target {
-        covered += sources[from + mid].items.len() + 1
-        mid += 1
-    }
-    if mid == 0 { mid = 1 }
+    mid: core_declaration_split(indexes, from, count, workers)
     ^left: [CoreDeclarations]{}
     ^right: [CoreDeclarations]{}
     declare_group: #Task(.Group) {
-        head: #Task core_declare_range(names, sources, from, mid, lw)
-        right = core_declare_range(names, sources, from + mid, count - mid, workers - lw)
+        head: #Task core_declare_range(names, sources, indexes, from, mid, lw)
+        right = core_declare_range(names, sources, indexes, from + mid, count - mid, workers - lw)
         left = threads_mod.compiler_threads_joined(head)
     }
     left.extend(^^right)
@@ -2350,7 +2539,26 @@ priv core_decl_offset: fn(decl: U32, funcs: U32, consts: U32, tys: U32) -> U32 {
     decl
 }
 
-priv core_rebase_own: fn(chunks: [CoreDeclarations], from: Int, count: Int, funcs: U32, consts: U32, tys: U32) -> [[U32:U32]] {
+#Test("walk declaration relocation preserves tags and uses independent row bases") {
+    loop kind in [U32]{shared5.DECL_FUNC, shared5.DECL_CONST, shared5.DECL_TYPE, shared5.DECL_GENERIC, shared5.DECL_OPAQUE} {
+        base: if kind == shared5.DECL_FUNC { U32{11} } else if kind == shared5.DECL_CONST { U32{23} } else { U32{37} }
+        local: (U32{7} << 3) | kind
+        assert_eq(core_decl_offset(local, U32{11}, U32{23}, U32{37}), ((base + U32{7}) << 3) | kind)
+    }
+    assert_eq(core_decl_offset(U32{0}, U32{11}, U32{23}, U32{37}), U32{0})
+}
+
+// Separate ownership maps so the merge can consume the four declaration
+// columns while workers rebase names against the original chunk lengths.
+priv CoreOwnChunk: struct {
+    members: [CoreLocalMember],
+    own: [[U32:U32]],
+    funcs: U32,
+    consts: U32,
+    types_count: U32,
+}
+
+priv core_rebase_own: fn(chunks: [CoreOwnChunk], from: Int, count: Int, funcs: U32, consts: U32, tys: U32) -> [[U32:U32]] {
     ^own: [[U32:U32]]{}
     if count > 1 {
         mid: count /% 2
@@ -2358,9 +2566,9 @@ priv core_rebase_own: fn(chunks: [CoreDeclarations], from: Int, count: Int, func
         ^next_const: consts
         ^next_type: tys
         loop i in from..<(from + mid) {
-            next_func += U32{chunks[i].rows.func_result.len()}
-            next_const += U32{chunks[i].rows.const_type.len()}
-            next_type += U32{chunks[i].rows.type_kind.len()}
+            next_func += chunks[i].funcs
+            next_const += chunks[i].consts
+            next_type += chunks[i].types_count
         }
         ^right: [[U32:U32]]{}
         rebase_group: #Task(.Group) {
@@ -2371,41 +2579,60 @@ priv core_rebase_own: fn(chunks: [CoreDeclarations], from: Int, count: Int, func
         own.extend(^^right)
         return own
     }
+    own.try_reserve(chunks[from].own.len()) !! ()
     loop names in chunks[from].own {
         ^decls: [U32:U32]{}
-        loop key in names.keys() {
-            decls[key] = core_decl_offset(names.get(key) ?? shared5.DECL_OTHER, funcs, consts, tys)
+        loop (key, decl) in names {
+            decls[key] = core_decl_offset(decl, funcs, consts, tys)
         }
         own.push(^^decls)
     }
     own
 }
 
-priv core_merge_declarations: fn(program: ^shared5.Program, chunk: CoreDeclarations) {
-    funcs: U32{program.func_result.len()}
-    consts: U32{program.const_type.len()}
+// Public names need the same prefix bases as file-local declarations.
+// Build the map independently of type creation, preserving insertion order.
+priv core_merge_members: fn(seed: ^^[Int:U32], chunks: [CoreOwnChunk], base_fn: U32, base_const: U32, base_type: U32) -> [Int:U32] {
+    ^members: ^^seed
+    ^funcs: base_fn
+    ^consts: base_const
+    ^tys: base_type
+    loop chunk in chunks {
+        loop member in chunk.members {
+            members[member.key] = core_decl_offset(member.decl, funcs, consts, tys)
+        }
+        funcs += chunk.funcs
+        consts += chunk.consts
+        tys += chunk.types_count
+    }
+    members
+}
+
+priv core_merge_declarations: fn(program: ^shared5.Program, chunk: ^^CoreDeclarations) {
     tys: U32{program.type_kind.len()}
     structs: U32{program.field_type.len()}
     enums: U32{program.payload_type.len()}
-    loop key in chunk.rows.members.keys() {
-        program.members[key] = core_decl_offset(chunk.rows.members.get(key) ?? shared5.DECL_OTHER, funcs, consts, tys)
+    program.func_result.extend(^^chunk.rows.func_result)
+    program.const_type.extend(^^chunk.rows.const_type)
+    program.field_type.extend(^^chunk.rows.field_type)
+    program.payload_type.extend(^^chunk.rows.payload_type)
+    // declare already called type_made for each row. Only nominal rows
+    // refer to local struct/enum columns. Trait placeholders stay zero.
+    ^rows: ^^chunk.rows.type_row
+    ^nominals: ^^chunk.rows.nominal
+    loop i in 0..<nominals.len() {
+        local: Int{nominals[i]}
+        rows[local] += if chunk.is_enum[i] { enums } else { structs }
+        nominals[i] += tys
     }
-    loop _ in chunk.rows.func_result { program.func_result.push(U32{0}) }
-    loop _ in chunk.rows.const_type { program.const_type.push(U32{0}) }
-    loop _ in chunk.rows.field_type { program.field_type.push(U32{0}) }
-    loop _ in chunk.rows.payload_type { program.payload_type.push(U32{0}) }
-    ^nom: 0
-    loop i in 0..<chunk.rows.type_kind.len() {
-        ^row: chunk.rows.type_row[i]
-        if nom < chunk.rows.nominal.len() && chunk.rows.nominal[nom] == U32{i} {
-            if chunk.is_enum[nom] { row += enums } else { row += structs }
-            program.nominal.push(tys + U32{i})
-            nom += 1
-        }
-        ty: shared5.type_made(^program, chunk.rows.type_kind[i], row)
-        program.type_error[Int{ty}] = chunk.rows.type_error[i]
-        program.marked_type[Int{ty}] = chunk.rows.marked_type[i]
-    }
+    program.nominal.extend(^^nominals)
+    program.type_row.extend(^^rows)
+    program.type_kind.extend(^^chunk.rows.type_kind)
+    program.marked_type.extend(^^chunk.rows.marked_type)
+    program.argument.extend(^^chunk.rows.argument)
+    program.type_error.extend(^^chunk.rows.type_error)
+    program.list_of.extend(^^chunk.rows.list_of)
+    program.option_of.extend(^^chunk.rows.option_of)
     loop key in chunk.rows.private_type.keys() { program.private_type[tys + key] = true }
     loop key in chunk.rows.layout_marked.keys() { program.layout_marked[tys + key] = true }
     loop key in chunk.rows.denied_equality.keys() { program.denied_equality[tys + key] = true }
@@ -2414,42 +2641,55 @@ priv core_merge_declarations: fn(program: ^shared5.Program, chunk: CoreDeclarati
 
 // Source extraction lends only user ASTs. The cold Core parse uses embedded
 // sources and its own interner, so it can run throughout extraction and declaration.
-priv core_prepare_sources: fn(modules: ^[shared3.RegistrationModule], indexes: ^[CoreItemIndex], files: ^[shared5.File], sources: ^[shared5.Source], item_first: ^[Int], item_row: ^[U32], fn_offsets: ^[U32], cur_fn: ^U32, base_fn: U32, aside: ^[CoreTypeAside]) {
-    files.try_reserve(modules.len()) !! ()
-    sources.try_reserve(modules.len()) !! ()
-    indexes.try_reserve(modules.len()) !! ()
-    item_first.try_reserve(modules.len()) !! ()
-    fn_offsets.try_reserve(modules.len()) !! ()
-    ^items: 0
-    loop source_module in modules { items += source_module.program.items.len() }
-    item_row.try_reserve(items) !! ()
-    loop at_module in 0..<modules.len() {
-        files.push(shared5.file_new([U8]{}))
-        item_first.push(item_row.len())
-        fn_offsets.push(cur_fn)
-        // Core's modules are sealed: a name that leads there stays the old checker's.
+// Extract only immutable declaration positions and signature sizes. Type
+// interning and dependent signatures still run in canonical source order.
+priv core_source_indexes: fn(modules: [shared3.RegistrationModule], first: Int, count: Int, workers: Int) -> [CoreItemIndex] {
+    if workers > 1 && count >= 4 {
+        left_workers: workers /% 2
+        ^weight: count
+        loop at in first..<(first + count) { weight += modules[at].program.items.len() }
+        target: weight * left_workers /% workers
+        ^covered: 0
+        ^mid: 0
+        loop mid < count - 1 && covered < target {
+            next_weight: 1 + modules[first + mid].program.items.len()
+            if mid > 0 && covered + next_weight /% 2 >= target { break }
+            covered += next_weight
+            mid += 1
+        }
+        if mid == 0 { mid = 1 }
+        ^left: [CoreItemIndex]{}
+        ^right: [CoreItemIndex]{}
+        index_group: #Task(.Group) {
+            head: #Task core_source_indexes(modules, first, mid, left_workers)
+            right = core_source_indexes(modules, first + mid, count - mid, workers - left_workers)
+            left = threads_mod.compiler_threads_joined(head)
+        }
+        left.extend(^^right)
+        return left
+    }
+    ^out: [CoreItemIndex]{}
+    out.try_reserve(count) !! ()
+    loop at_module in first..<(first + count) {
         if names_mod.module_is_core(modules[at_module].module_identity) {
-            indexes.push(CoreItemIndex{})
-            sources.push(core_source(at_module, "", "", items_mod.ast_program(), [foundation.Span]{}))
+            out.push(CoreItemIndex{})
             skip
         }
-        ^row: base_fn + cur_fn
-        // Index the same item positions while assigning function rows. This
-        // avoids spawning a task over the complete, still mutable source list.
         ^index: CoreItemIndex{}
+        index.owners.try_reserve(modules[at_module].program.items.len()) !! ()
         loop (i, item) in modules[at_module].program.items {
+            index.owners.push(U32{at_module + 1})
             if item == {
                 .Func(func) -> {
                     index.functions.push(i)
                     index.params += func.params.len()
-                    row += 1
-                    cur_fn += U32{1}
-                    item_row.push(row)
-                    skip
                 }
                 .Struct(def) -> {
-                    index.fields += def.fields.len()
-                    index.values.push(i)
+                    loop (sub, field) in def.fields {
+                        if field.default != None { index.defaults.push(index.field_items.len()) }
+                        index.field_items.push(i)
+                        index.field_subs.push(sub)
+                    }
                     index.payloads.push(i)
                     if def.methods.len() > 0 || def.trait_impls.len() > 0 { index.methods.push(i) }
                 }
@@ -2459,39 +2699,386 @@ priv core_prepare_sources: fn(modules: ^[shared3.RegistrationModule], indexes: ^
                     if def.methods.len() > 0 || def.trait_impls.len() > 0 { index.methods.push(i) }
                 }
                 .Trait(_) | .Impl(_) -> index.methods.push(i)
-                .TypeAlias(_) -> index.aliases.push(i)
-                .Const(_) -> index.values.push(i)
+                .TypeAlias(def) -> {
+                    if def.type_params.len() == 0 && def.choices.len() == 0 && def.markers.len() == 0 { index.aliases.push(i) }
+                }
+                .Const(_) -> index.constants.push(i)
                 .Distinct(_) | .UnitFamily(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
-            item_row.push(U32{0})
         }
-        ^lent: replace(^modules[at_module].program, items_mod.ast_program())
-        core_types_aside(^lent, index.values, at_module, ^aside)
-        indexes.push(^^index)
-        sources.push(core_source(at_module, modules[at_module].module_path, modules[at_module].package.name, ^^lent, modules[at_module].load_error_spans))
+        // Every item in a source has the same owner. Resolve duplicate
+        // names locally before the ordered alias interner pass.
+        if index.aliases.len() > 0 {
+            ^counts: [U32:Int]{}
+            loop item in modules[at_module].program.items {
+                nid: shared5.item_decl_name(item)
+                if nid != U32{0} { counts[nid] = (counts.get(nid) ?? 0) + 1 }
+            }
+            candidates: replace(^index.aliases, [Int]{})
+            loop idx in candidates {
+                nid: shared5.item_decl_name(modules[at_module].program.items[idx])
+                if counts.get(nid) == Val(1) { index.aliases.push(idx) }
+            }
+        }
+        out.push(^^index)
+    }
+    out
+}
+
+// Prefixes include only non-Core items. Each worker writes a private run
+// of one-based function rows, including zeros for non-function items.
+priv core_item_runs: fn(indexes: [CoreItemIndex], starts: [Int], offsets: [U32], base: U32, first: Int, count: Int, workers: Int) -> [[U32]] {
+    if workers > 1 && count >= 4 {
+        lw: workers /% 2
+        mid: core_declaration_split(indexes, first, count, workers)
+        ^left: [[U32]]{}
+        ^right: [[U32]]{}
+        item_runs_group: #Task(.Group) {
+            head: #Task core_item_runs(indexes, starts, offsets, base, first, mid, lw)
+            right = core_item_runs(indexes, starts, offsets, base, first + mid, count - mid, workers - lw)
+            left = threads_mod.compiler_threads_joined(head)
+        }
+        left.extend(^^right)
+        return left
+    }
+    last: first + count - 1
+    size: starts[last] - starts[first] + indexes[last].owners.len()
+    ^rows: [loop _ in 0..<size { U32{0} }]
+    loop at in first..<(first + count) {
+        start: starts[at] - starts[first]
+        loop (i, item) in indexes[at].functions {
+            rows[start + item] = base + offsets[at] + U32{i + 1}
+        }
+    }
+    [[U32]]{^^rows}
+}
+
+priv core_empty_files: fn(count: Int) -> [shared5.File] {
+    [loop _ in 0..<count { shared5.file_new([U8]{}) }]
+}
+
+priv core_index_sources: fn(modules: [shared3.RegistrationModule], workers: Int, files: ^[shared5.File]) -> [CoreItemIndex] {
+    if workers <= 1 || modules.len() < 32 {
+        files = core_empty_files(modules.len())
+        return core_source_indexes(modules, 0, modules.len(), workers)
+    }
+    ^indexes: [CoreItemIndex]{}
+    source_files_group: #Task(.Group) {
+        empty: #Task core_empty_files(modules.len())
+        indexes = core_source_indexes(modules, 0, modules.len(), workers - 1)
+        files = threads_mod.compiler_threads_joined(empty)
+    }
+    indexes
+}
+
+priv core_source_layout: fn(indexes: ^[CoreItemIndex], item_first: ^[Int], item_row: ^[U32], fn_offsets: ^[U32], cur_fn: ^U32, base_fn: U32, workers: Int) {
+    item_first.try_reserve(indexes.len()) !! ()
+    fn_offsets.try_reserve(indexes.len()) !! ()
+    ^items: 0
+    ^work: 0
+    loop at in 0..<indexes.len() {
+        work += 1 + indexes[at].owners.len() + indexes[at].params + indexes[at].field_items.len() + indexes[at].variants
+        indexes[at].work_end = work
+        item_first.push(items)
+        fn_offsets.push(cur_fn)
+        items += indexes[at].owners.len()
+        cur_fn += U32{indexes[at].functions.len()}
+    }
+    if workers > 1 && items >= 4096 {
+        runs: core_item_runs(indexes, item_first, fn_offsets, base_fn, 0, indexes.len(), workers)
+        item_row.try_reserve(items) !! ()
+        loop run in ^^runs { item_row.extend(^^run) }
+    } else {
+        item_row = [loop _ in 0..<items { U32{0} }]
+        loop (at, index) in indexes {
+            loop (i, item) in index.functions {
+                item_row[item_first[at] + item] = base_fn + fn_offsets[at] + U32{i + 1}
+            }
+        }
     }
 }
 
-priv core_seed_rows: fn(graph: RegistrationGraph, program: ^shared5.Program, names: ^names_mod.NameTable, row_symbol: ^[foundation.SymbolID]) {
-    // Every module of Core gets its number before a file names it.
-    ^core_mod_by_name: [String:Int]{}
+priv core_prepare_sources: fn(modules: ^[shared3.RegistrationModule], indexes: ^[CoreItemIndex], files: ^[shared5.File], sources: ^[shared5.Source], item_first: ^[Int], item_row: ^[U32], fn_offsets: ^[U32], cur_fn: ^U32, base_fn: U32, aside: ^[CoreTypeAside], workers: Int) {
+    sources.try_reserve(modules.len()) !! ()
+    if indexes.len() == 0 { indexes = core_index_sources(modules, workers, ^files) }
+    if item_first.len() == 0 {
+        core_source_layout(^indexes, ^item_first, ^item_row, ^fn_offsets, ^cur_fn, base_fn, workers)
+    }
+    loop at_module in 0..<modules.len() {
+        // Core's modules are sealed: a name that leads there stays the old checker's.
+        if names_mod.module_is_core(modules[at_module].module_identity) {
+            sources.push(core_source(at_module, "", "", items_mod.ast_program(), [foundation.Span]{}, [U32]{}))
+            skip
+        }
+        ^lent: replace(^modules[at_module].program, items_mod.ast_program())
+        core_types_aside(^lent, indexes[at_module].constants, at_module, ^aside)
+        owners: replace(^indexes[at_module].owners, [U32]{})
+        sources.push(core_source(at_module, modules[at_module].module_path, modules[at_module].package.name, ^^lent, modules[at_module].load_error_spans, ^^owners))
+    }
+}
+
+priv core_seed_rows: fn(workers: Int, graph: RegistrationGraph, program: ^shared5.Program, names: ^names_mod.NameTable, row_symbol: ^[foundation.SymbolID]) {
+    // Keep graph rows local to the compilation. The frozen index maps a
+    // module spelling to the same dense slot in every compilation.
+    guard: CORE_BUILTIN_CACHE.guard_read()
+    ^mounted: [loop _ in guard.value.meta.mod_name { -1 }]
     loop at_module in 0..<graph.modules.len() {
         if names_mod.module_is_core(graph.modules[at_module].module_identity) {
             _: names_mod.name_intern(^names, graph.modules[at_module].module_name)
-            core_mod_by_name[graph.modules[at_module].module_name] = at_module
+            mi: core_meta_module_index(guard.value.meta, graph.modules[at_module].module_name)
+            if mi >= 0 { mounted[mi] = at_module }
         }
     }
-    ^core_mods: [Int]{}
-    ^name_map: [U32]{}
-    ^shape_map: [U32]{}
-    core_facts_seed_builtin(graph, ^program, ^names, ^core_mods, ^name_map, ^shape_map)
-    // Populate Core method rows before `core_finish_payloads` so `core_failing_run` runs ONCE with complete Core rows.
+    core_mods: walk_core_module_indices(mounted, guard.value.meta)
+    ^name_map: [loop _ in guard.value.meta.texts { U32{0} }]
+    ^shape_map: [loop _ in guard.value.meta.shape_kind { U32{0} }]
+    core_records_from_meta(^program, ^names, guard.value.meta, core_mods, ^name_map, ^shape_map)
+    shared5.prelude_enums_apply(^program, ^names, guard.value.prelude_enum_names, guard.value.prelude_enum_variants)
     loop _ in 0..<program.methods.row_owner.len() { row_symbol.push(foundation.symbol_none()) }
-    core_facts_apply_rows(graph, ^program, ^names, core_mods, core_mod_by_name, ^name_map, ^shape_map, ^row_symbol)
+    core_install_rows(graph, guard.value.meta, ^program.methods, ^names, core_mods, mounted, ^name_map, ^shape_map, ^row_symbol, workers)
     program.methods.shape_known = [String:U32]{}
 }
 
-priv core_fill_and_finish: fn(program: ^shared5.Program, indexes: [CoreItemIndex], columns: ^shared5.Columns, names: names_mod.NameTable, files: ^[shared5.File], sources: [shared5.Source], trace_sink: trace.CompilerTraceSink?) {
+// Initial fill runs before aliases, callbacks, generic applications and
+// result types become visible. Keep the same resolver and its encounter order.
+// Only the suffix of the type table can introduce new identities.
+priv CoreSignatureChunk: struct {
+    rows: shared5.Program,
+    columns: shared5.Columns,
+    ids: [U32]{[U32]{}},
+    params: U32{0},
+    fields: U32{0},
+    variants: U32{0},
+    payloads: U32{0},
+}
+
+priv core_signature_empty: fn() -> CoreSignatureChunk {
+    CoreSignatureChunk{rows: shared5.program_empty(), columns: shared5.Columns{field_type: [U32]{}, payload_type: [U32]{}, constants: 0}}
+}
+
+priv core_signature_plans: fn(program: shared5.Program, indexes: [CoreItemIndex], names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], first: Int, count: Int, workers: Int) -> [CoreSignatureChunk] {
+    if workers <= 1 || count <= 4 {
+        ^chunk: core_signature_empty()
+        chunk.rows.initial_types = true
+        chunk.rows.heads = program.heads
+        // No methods, source buffers or declaration output columns are cloned.
+        chunk.rows.members = program.members.copy()
+        chunk.rows.type_kind = program.type_kind.copy()
+        chunk.rows.type_row = program.type_row.copy()
+        chunk.rows.marked_type = program.marked_type.copy()
+        chunk.rows.type_error = program.type_error.copy()
+        chunk.rows.argument = program.argument.copy()
+        chunk.rows.list_of = program.list_of.copy()
+        chunk.rows.option_of = program.option_of.copy()
+        chunk.rows.core_first = program.core_first.copy()
+        chunk.rows.core_head = program.core_head.copy()
+        chunk.rows.core_next = program.core_next.copy()
+        chunk.rows.core_start = program.core_start.copy()
+        chunk.rows.core_part = program.core_part.copy()
+        chunk.rows.core_types = program.core_types.copy()
+        chunk.rows.core_home = program.core_home.copy()
+        // The global start columns already contain their leading sentinel.
+        chunk.rows.func_start.clear()
+        chunk.rows.struct_start.clear()
+        chunk.rows.enum_start.clear()
+        chunk.rows.payload_start.clear()
+        ^params: 0
+        ^functions: 0
+        ^fields: 0
+        loop at in first..<(first + count) {
+            params += indexes[at].params
+            functions += indexes[at].functions.len()
+            fields += indexes[at].field_items.len()
+        }
+        chunk.rows.param_type.try_reserve(params) !! ()
+        chunk.rows.param_label.try_reserve(params) !! ()
+        chunk.rows.param_default.try_reserve(params) !! ()
+        chunk.rows.func_result.try_reserve(functions) !! ()
+        chunk.rows.func_start.try_reserve(functions) !! ()
+        chunk.rows.func_fresh.try_reserve(functions) !! ()
+        chunk.rows.func_marks.try_reserve(functions) !! ()
+        chunk.rows.func_extended.try_reserve(functions) !! ()
+        chunk.rows.field_name.try_reserve(fields) !! ()
+        chunk.columns.field_type.try_reserve(fields) !! ()
+        loop at in first..<(first + count) {
+            plan: shared5.signature_plan(program, names, sources[at], files[at], indexes[at].functions, indexes[at].params)
+            loop _ in indexes[at].functions { chunk.rows.func_result.push(U32{0}) }
+            loop _ in indexes[at].constants { chunk.rows.const_type.push(U32{0}) }
+            shared5.fill_planned(^chunk.rows, ^chunk.columns, names, sources[at], files[at], U32{at}, ^^plan)
+        }
+        chunk.rows.members = [Int:U32]{}
+        return [CoreSignatureChunk]{^^chunk}
+    }
+    lw: workers /% 2
+    mid: core_declaration_split(indexes, first, count, workers)
+    ^left: [CoreSignatureChunk]{}
+    ^right: [CoreSignatureChunk]{}
+    signature_plan_group: #Task(.Group) {
+        head: #Task core_signature_plans(program, indexes, names, files, sources, first, mid, lw)
+        right = core_signature_plans(program, indexes, names, files, sources, first + mid, count - mid, workers - lw)
+        left = threads_mod.compiler_threads_joined(head)
+    }
+    left.extend(^^right)
+    left
+}
+
+priv core_signature_id: fn(ids: [U32], base: Int, ty: U32) -> U32 {
+    if Int{ty} < base { ty } else { ids[Int{ty} - base] }
+}
+
+// Children are interned before parents, even when the enclosing head is
+// rejected. Replay all creations, including those with no surviving use.
+// Seed records are all Core records and cannot equal a written tuple.
+priv core_signature_ids: fn(program: ^shared5.Program, rows: shared5.Program, base: Int) -> [U32] {
+    ^ids: [U32]{}
+    ids.try_reserve(rows.type_kind.len() - base) !! ()
+    ^record: 0
+    loop i in base..<rows.type_kind.len() {
+        kind: rows.type_kind[i]
+        row: rows.type_row[i]
+        if kind == shared5.KIND_LIST {
+            ids.push(shared5.type_list(^program, core_signature_id(ids, base, row)))
+        } else if kind == shared5.KIND_OPTION {
+            ids.push(shared5.type_option(^program, core_signature_id(ids, base, row)))
+        } else if kind == shared5.KIND_CORE {
+            r: Int{row}
+            args: [loop k in Int{rows.core_start[r]}..<Int{rows.core_start[r + 1]} { core_signature_id(ids, base, rows.core_part[k]) }]
+            ids.push(shared5.type_core(^program, rows.core_head[r], args))
+        } else {
+            assert(kind == shared5.KIND_STRUCT && rows.record_type[record] == U32{i})
+            start: Int{rows.record_start[record]}
+            end: Int{rows.record_start[record + 1]}
+            args: [loop k in start..<end { core_signature_id(ids, base, rows.record_part[k]) }]
+            ids.push(shared5.type_record(^program, rows.record_name[start..<end], args))
+            record += 1
+        }
+    }
+    ids
+}
+
+priv core_signature_remap: fn(raw: ^^CoreSignatureChunk, base: Int) -> CoreSignatureChunk {
+    ^chunk: ^^raw
+    ids: replace(^chunk.ids, [U32]{})
+    loop i in 0..<chunk.rows.param_type.len() {
+        packed: chunk.rows.param_type[i]
+        chunk.rows.param_type[i] = (packed & ~shared5.PARAM_TYPE) | core_signature_id(ids, base, packed & shared5.PARAM_TYPE)
+    }
+    loop i in 0..<chunk.rows.func_result.len() { chunk.rows.func_result[i] = core_signature_id(ids, base, chunk.rows.func_result[i]) }
+    loop i in 0..<chunk.rows.const_type.len() { chunk.rows.const_type[i] = core_signature_id(ids, base, chunk.rows.const_type[i]) }
+    loop i in 0..<chunk.columns.field_type.len() { chunk.columns.field_type[i] = core_signature_id(ids, base, chunk.columns.field_type[i]) }
+    loop i in 0..<chunk.columns.payload_type.len() { chunk.columns.payload_type[i] = core_signature_id(ids, base, chunk.columns.payload_type[i]) }
+    loop i in 0..<chunk.rows.func_start.len() { chunk.rows.func_start[i] += chunk.params }
+    loop i in 0..<chunk.rows.struct_start.len() { chunk.rows.struct_start[i] += chunk.fields }
+    loop i in 0..<chunk.rows.enum_start.len() { chunk.rows.enum_start[i] += chunk.variants }
+    loop i in 0..<chunk.rows.payload_start.len() { chunk.rows.payload_start[i] += chunk.payloads }
+    chunk
+}
+
+priv core_signature_remap_all: fn(chunks: ^[CoreSignatureChunk], count: Int, base: Int) {
+    if count == 0 { return }
+    at: count - 1
+    last: replace(^chunks[at], core_signature_empty())
+    if at == 0 {
+        chunks[at] = core_signature_remap(^^last, base)
+        return
+    }
+    signature_remap_group: #Task(.Group) {
+        task: #Task core_signature_remap(^^last, base)
+        core_signature_remap_all(^chunks, at, base)
+        chunks[at] = threads_mod.compiler_threads_joined(task)
+    }
+}
+
+priv core_publish_signatures: fn(program: ^shared5.Program, columns: ^shared5.Columns, raw: ^^[CoreSignatureChunk]) {
+    ^chunks: ^^raw
+    base: program.type_kind.len()
+    ^params: U32{program.param_type.len()}
+    ^fields: U32{program.field_name.len()}
+    ^variants: U32{program.variant_name.len()}
+    ^payloads: U32{program.payload_name.len()}
+    loop i in 0..<chunks.len() {
+        chunks[i].ids = core_signature_ids(^program, chunks[i].rows, base)
+        chunks[i].params = params
+        chunks[i].fields = fields
+        chunks[i].variants = variants
+        chunks[i].payloads = payloads
+        params += U32{chunks[i].rows.param_type.len()}
+        fields += U32{chunks[i].rows.field_name.len()}
+        variants += U32{chunks[i].rows.variant_name.len()}
+        payloads += U32{chunks[i].rows.payload_name.len()}
+    }
+    count: chunks.len()
+    core_signature_remap_all(^chunks, count, base)
+    program.func_result.clear()
+    program.const_type.clear()
+    program.payload_name.try_reserve(Int{payloads}) !! ()
+    columns.payload_type.try_reserve(Int{payloads}) !! ()
+    loop chunk in ^^chunks {
+        fn_base: U32{program.func_result.len()}
+        const_base: U32{program.const_type.len()}
+        if chunk.rows.memory_linked { program.memory_linked = true }
+        loop key in chunk.rows.root_names.keys() { program.root_names[key] = true }
+        loop key in chunk.rows.func_pattern.keys() { program.func_pattern[fn_base + key] = U32{0} }
+        loop (key, views) in chunk.rows.func_views { program.func_views[fn_base + key] = views.copy() }
+        loop (key, value) in chunk.rows.const_text { program.const_text[const_base + key] = value.copy() }
+        columns.constants += chunk.columns.constants
+        columns.field_type.extend(^^chunk.columns.field_type)
+        columns.payload_type.extend(^^chunk.columns.payload_type)
+        program.diagnostic_sources.extend(^^chunk.rows.diagnostic_sources)
+        program.func_result.extend(^^chunk.rows.func_result)
+        program.func_start.extend(^^chunk.rows.func_start)
+        program.func_fresh.extend(^^chunk.rows.func_fresh)
+        program.func_marks.extend(^^chunk.rows.func_marks)
+        program.func_extended.extend(^^chunk.rows.func_extended)
+        program.param_type.extend(^^chunk.rows.param_type)
+        program.param_label.extend(^^chunk.rows.param_label)
+        program.param_default.extend(^^chunk.rows.param_default)
+        program.struct_start.extend(^^chunk.rows.struct_start)
+        program.field_name.extend(^^chunk.rows.field_name)
+        program.enum_start.extend(^^chunk.rows.enum_start)
+        program.variant_name.extend(^^chunk.rows.variant_name)
+        program.payload_start.extend(^^chunk.rows.payload_start)
+        program.payload_name.extend(^^chunk.rows.payload_name)
+        program.const_type.extend(^^chunk.rows.const_type)
+        program.const_late.extend(^^chunk.rows.const_late)
+        program.const_positive.extend(^^chunk.rows.const_positive)
+    }
+}
+
+priv core_import_chunk: fn(program: shared5.Program, names: names_mod.NameTable, raw: ^^[shared5.File], sources: [shared5.Source], lookup: shared5.SignaturePaths, first: Int) -> [shared5.File] {
+    ^files: ^^raw
+    shared5.signature_imports(program, names, ^files, sources, lookup, first)
+    files
+}
+
+// Alias mutations are local to a file. Each worker borrows the same global
+// package/path ambiguity maps and uses absolute source numbers.
+priv core_import_files: fn(program: shared5.Program, names: names_mod.NameTable, files: ^[shared5.File], sources: [shared5.Source], lookup: shared5.SignaturePaths, count: Int, workers: Int) {
+    first: if workers <= 1 { 0 } else { count * (workers - 1) /% workers }
+    tail: [loop i in first..<count { replace(^files[i], shared5.file_new([U8]{})) }]
+    if first == 0 {
+        ^linked: core_import_chunk(program, names, ^^tail, sources, lookup, first)
+        loop i in 0..<count { files[i] = replace(^linked[i], shared5.file_new([U8]{})) }
+        return
+    }
+    signature_import_group: #Task(.Group) {
+        task: #Task core_import_chunk(program, names, ^^tail, sources, lookup, first)
+        core_import_files(program, names, ^files, sources, lookup, first, workers - 1)
+        ^linked: threads_mod.compiler_threads_joined(task)
+        loop i in first..<count { files[i] = replace(^linked[i - first], shared5.file_new([U8]{})) }
+    }
+}
+
+// With graph imports already linked, signature_imports only consults
+// file metadata and package names. The raw path resolver needs Program
+// and stays after publication whenever a source carries raw imports.
+priv core_graph_imports: fn(names: names_mod.NameTable, raw: ^^[shared5.File], sources: [shared5.Source], workers: Int) -> [shared5.File] {
+    ^files: ^^raw
+    core_import_files(shared5.program_empty(), names, ^files, sources, shared5.SignaturePaths{}, sources.len(), workers)
+    files
+}
+
+priv core_fill_and_finish: fn(modules: [shared3.RegistrationModule], source_copies: ^[[U8]], position_runs: ^[CorePureEvalCache], program: ^shared5.Program, indexes: [CoreItemIndex], columns: ^shared5.Columns, names: names_mod.NameTable, files: ^[shared5.File], sources: [shared5.Source], workers: Int, trace_sink: trace.CompilerTraceSink?) {
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.fill", "", -1, -1) }
     // Fill appends one entry per declared function and parameter. Reserve
     // the parallel columns together before assigning their canonical rows.
@@ -2501,9 +3088,11 @@ priv core_fill_and_finish: fn(program: ^shared5.Program, indexes: [CoreItemIndex
     ^variants: 0
     loop index in indexes {
         params += index.params
-        fields += index.fields
+        fields += index.field_items.len()
         variants += index.variants
     }
+    program.const_late.try_reserve(program.const_type.len()) !! ()
+    program.const_positive.try_reserve(program.const_type.len()) !! ()
     program.late_field.try_reserve(fields) !! ()
     program.field_default.try_reserve(fields) !! ()
     program.copy_field.try_reserve(fields) !! ()
@@ -2518,11 +3107,65 @@ priv core_fill_and_finish: fn(program: ^shared5.Program, indexes: [CoreItemIndex
     program.param_type.try_reserve(params) !! ()
     program.param_label.try_reserve(params) !! ()
     program.param_default.try_reserve(params) !! ()
-    loop at in 0..<sources.len() { shared5.fill(^program, ^columns, names, sources[at], files[at], U32{at}) }
+    lanes: if sources.len() >= 16 { workers } else { 1 }
+    // Registration already linked graph imports. Only raw import rows
+    // consult the package/path maps used by the standalone Walk fixture.
+    ^graph_only: true
+    ^lookup: shared5.SignaturePaths{}
+    loop source in sources {
+        if source.imports.len() > 0 {
+            graph_only = false
+            lookup = shared5.signature_paths(sources)
+            break
+        }
+    }
+    if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.fill.plan", "", -1, -1) }
+    if lanes > 1 {
+        plans: core_signature_plans(program, indexes, names, files, sources, 0, sources.len(), lanes)
+        if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.fill.plan", functions) }
+        if graph_only {
+            if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.fill.publish_imports", "", -1, -1) }
+            raw_files: replace(^files, [shared5.File]{})
+            publish_import_group: #Task(.Group) {
+                linked: #Task core_graph_imports(names, ^^raw_files, sources, lanes)
+                core_publish_signatures(^program, ^columns, ^^plans)
+                files = threads_mod.compiler_threads_joined(linked)
+            }
+            if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.fill.publish_imports", sources.len()) }
+        } else {
+            core_publish_signatures(^program, ^columns, ^^plans)
+        }
+    } else {
+        plans: [loop at in 0..<sources.len() { shared5.signature_plan(program, names, sources[at], files[at], indexes[at].functions, indexes[at].params) }]
+        if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.fill.plan", functions) }
+        loop (at, plan) in ^^plans {
+            shared5.fill_planned(^program, ^columns, names, sources[at], files[at], U32{at}, ^^plan)
+        }
+    }
     if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.fill", sources.len()) }
     program.initial_types = false
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.finish", "", -1, -1) }
-    shared5.finish_signatures(^program, names, ^files, sources)
+    program.resolving = true
+    if lanes <= 1 || !graph_only {
+        if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.finish.imports", "", -1, -1) }
+        if lanes > 1 {
+            core_import_files(program, names, ^files, sources, lookup, sources.len(), lanes)
+        } else {
+            shared5.signature_imports(program, names, ^files, sources, lookup, 0)
+        }
+        if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.finish.imports", sources.len()) }
+    }
+    if lanes > 1 {
+        signature_sources: #Task(.Group) {
+            copied: #Task copy_module_sources_range(modules, 0, modules.len(), lanes)
+            positions: #Task core_position_chunks(indexes, 0, indexes.len(), lanes)
+            shared5.finish_linked_signatures(^program, names, ^files, sources)
+            position_runs = threads_mod.compiler_threads_joined(positions)
+            source_copies = threads_mod.compiler_threads_joined(copied)
+        }
+    } else {
+        shared5.finish_linked_signatures(^program, names, ^files, sources)
+    }
     if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.finish", sources.len()) }
 }
 
@@ -2531,15 +3174,201 @@ priv CoreWalkSeed: struct {
     program: shared5.Program,
 }
 
-priv core_walk_seed: fn(original: names_mod.NameTable) -> CoreWalkSeed {
-    ^names: original.copy()
+// Copy strings in independent runs. Keep every packed byte offset, hash
+// and probe slot intact so appending Walk names preserves registration IDs.
+priv core_seed_texts: fn(texts: [String], first: Int, count: Int, workers: Int) -> [[String]] {
+    if workers <= 1 || count < 4096 {
+        return [[String]]{[loop i in first..<(first + count) { texts[i].copy() }]}
+    }
+    lw: workers /% 2
+    mid: count * lw /% workers
+    ^left: [[String]]{}
+    ^right: [[String]]{}
+    seed_text_group: #Task(.Group) {
+        head: #Task core_seed_texts(texts, first, mid, lw)
+        right = core_seed_texts(texts, first + mid, count - mid, workers - lw)
+        left = threads_mod.compiler_threads_joined(head)
+    }
+    left.extend(^^right)
+    left
+}
+
+priv core_seed_names: fn(original: names_mod.NameTable, workers: Int) -> names_mod.NameTable {
+    if workers < 2 || original.texts.len() < 8192 { return original.copy() }
+    ^texts: [String]{}
+    texts.try_reserve(original.texts.len()) !! ()
+    ^names: names_mod.NameTable?{None}
+    seed_names_group: #Task(.Group) {
+        pending: #Task core_seed_texts(original.texts, 0, original.texts.len(), workers - 1)
+        bytes: original.bytes.copy()
+        ends: original.ends.copy()
+        hashes: original.hashes.copy()
+        slots: original.slots.copy()
+        runs: threads_mod.compiler_threads_joined(pending)
+        loop run in ^^runs { texts.extend(^^run) }
+        names = Val(names_mod.NameTable{texts: ^^texts, bytes: ^^bytes, ends: ^^ends, hashes: ^^hashes, slots: ^^slots, mask: original.mask})
+    }
+    ^^names ?? original.copy()
+}
+
+priv core_walk_seed: fn(original: names_mod.NameTable, workers: Int{1}) -> CoreWalkSeed {
+    ^names: core_seed_names(original, workers)
     program: shared5.program_new(^names)
     CoreWalkSeed{names: ^^names, program: ^^program}
+}
+
+// Sources own the lent module syntax. Borrow them through the group join.
+priv core_seed_and_declare: fn(graph: RegistrationGraph, sources: [shared5.Source], indexes: [CoreItemIndex], decl_chunks: Int, decl_workers: Int, program: ^shared5.Program, names: ^names_mod.NameTable, row_symbol: ^[foundation.SymbolID], chunks: ^[CoreDeclarations]) {
+    seed_and_declare: #Task(.Group) {
+        declared: #Task core_declare_range(graph.interner.names, sources, indexes, 0, sources.len(), decl_chunks - 1)
+        core_seed_rows(decl_workers, graph, ^program, ^names, ^row_symbol)
+        chunks = threads_mod.compiler_threads_joined(declared)
+    }
+}
+
+// Both readers share the same declaration maps until publication finishes.
+priv core_publish_declarations: fn(maps: [CoreOwnChunk], chunks: ^^[CoreDeclarations], program: ^shared5.Program, own: ^[[U32:U32]], base_fn: U32, base_const: U32, base_type: U32, functions: Int, constants: Int, structs: Int, enums: Int, type_count: Int) {
+    original_members: replace(^program.members, [Int:U32]{})
+    declaration_merge: #Task(.Group) {
+        public_rows: #Task core_merge_members(^^original_members, maps, base_fn, base_const, base_type)
+        rebased: #Task core_rebase_own(maps, 0, maps.len(), base_fn, base_const, base_type)
+        program.func_result.try_reserve(functions) !! ()
+        program.const_type.try_reserve(constants) !! ()
+        program.field_type.try_reserve(structs) !! ()
+        program.payload_type.try_reserve(enums) !! ()
+        program.nominal.try_reserve(type_count) !! ()
+        program.type_row.try_reserve(type_count) !! ()
+        program.type_kind.try_reserve(type_count) !! ()
+        program.marked_type.try_reserve(type_count) !! ()
+        program.argument.try_reserve(type_count) !! ()
+        program.type_error.try_reserve(type_count) !! ()
+        program.list_of.try_reserve(type_count) !! ()
+        program.option_of.try_reserve(type_count) !! ()
+        // Drop each local member/type index as soon as its rows are published.
+        loop chunk in ^^chunks { core_merge_declarations(^program, ^^chunk) }
+        program.members = threads_mod.compiler_threads_joined(public_rows)
+        own = threads_mod.compiler_threads_joined(rebased)
+    }
+}
+
+priv core_lending_positions: fn(runs: ^^[CorePureEvalCache], program: ^shared5.Program, names: ^names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], lending: String, pool_limit: Int, fn_offsets: [U32], cur_fn: U32, nc: Int, nf: Int, positions: ^CorePureEvalCache) {
+    lending_positions_group: #Task(.Group) {
+        prepared: #Task core_value_positions(^^runs, nc, nf)
+        core_lending(^program, ^names, files, sources, lending, pool_limit, fn_offsets, cur_fn)
+        positions = threads_mod.compiler_threads_joined(prepared)
+    }
+}
+
+// The seed task only needs spellings while the lead takes module syntax.
+priv core_prepare_parallel: fn(original: names_mod.NameTable, modules: ^[shared3.RegistrationModule], threads: threads_mod.CompilerThreads?, decl_workers: Int, decl_chunks: Int, indexes: ^[CoreItemIndex], files: ^[shared5.File], sources: ^[shared5.Source], item_first: ^[Int], item_row: ^[U32], fn_offsets: ^[U32], cur_fn: ^U32, base_fn: U32, aside: ^[CoreTypeAside], chunks: ^[CoreDeclarations]) -> CoreWalkSeed {
+    ^ready: CoreWalkSeed?{None}
+    prepare_group: #Task(.Group) {
+        seed_task: #Task core_walk_seed(original, decl_workers /% 2)
+        if !core_builtin_ready() {
+            cold_declarations: #Task(.Group) {
+                built: #Task build_core_builtin_data(threads)
+                core_prepare_sources(^modules, ^indexes, ^files, ^sources, ^item_first, ^item_row, ^fn_offsets, ^cur_fn, base_fn, ^aside, decl_chunks - 2)
+                chunks = core_declare_range(original, sources, indexes, 0, sources.len(), decl_chunks - 2)
+                core_builtin_store(threads_mod.compiler_threads_joined(built))
+            }
+        } else {
+            core_prepare_sources(^modules, ^indexes, ^files, ^sources, ^item_first, ^item_row, ^fn_offsets, ^cur_fn, base_fn, ^aside, decl_chunks - 1)
+        }
+        ready = Val(threads_mod.compiler_threads_joined(seed_task))
+    }
+    ^^ready ?? core_walk_seed(original)
+}
+
+// This prefix borrows registration. The rest of core_facts takes the
+// module programs, so it must wait for all pass readers to join.
+priv CorePrepared: struct {
+    sources: [shared5.Source],
+    seed: CoreWalkSeed,
+    indexes: [CoreItemIndex],
+    files: [shared5.File],
+    symbols: [foundation.SymbolID],
+    item_first: [Int],
+    item_row: [U32],
+    fn_offsets: [U32],
+    cur_fn: U32,
+}
+
+priv CoreSeedRows: struct { seed: CoreWalkSeed, symbols: [foundation.SymbolID] }
+
+// Only the seed installer owns the mutable Walk tables. Layout reads the
+// independently indexed syntax and assigns canonical source prefixes.
+priv core_prepare_seed_rows: fn(graph: RegistrationGraph, raw: ^^CoreWalkSeed, workers: Int) -> CoreSeedRows {
+    ^ready: ^^raw
+    ^symbols: [foundation.SymbolID]{}
+    core_seed_rows(workers, graph, ^ready.program, ^ready.names, ^symbols)
+    CoreSeedRows{seed: ^^ready, symbols: ^^symbols}
+}
+
+// Layout depends only on the item index. Do not hold it behind the cold
+// builtin cache, name copy or empty-file allocation.
+priv CoreSourceLayout: struct {
+    indexes: [CoreItemIndex],
+    item_first: [Int],
+    item_row: [U32],
+    fn_offsets: [U32],
+    cur_fn: U32,
+}
+
+priv core_index_layout: fn(modules: [shared3.RegistrationModule], workers: Int) -> CoreSourceLayout {
+    ^indexes: core_source_indexes(modules, 0, modules.len(), workers)
+    ^item_first: [Int]{}
+    ^item_row: [U32]{}
+    ^fn_offsets: [U32]{}
+    ^cur_fn: U32{0}
+    core_source_layout(^indexes, ^item_first, ^item_row, ^fn_offsets, ^cur_fn, U32{0}, workers)
+    CoreSourceLayout{indexes: ^^indexes, item_first: ^^item_first, item_row: ^^item_row, fn_offsets: ^^fn_offsets, cur_fn: cur_fn}
+}
+
+// Prepare the empty replacement programs and diagnostics while registration
+// is still borrowed. The exclusive section then only swaps the actual syntax.
+priv core_source_shells: fn(modules: [shared3.RegistrationModule]) -> [shared5.Source] {
+    ^sources: [shared5.Source]{}
+    sources.try_reserve(modules.len()) !! ()
+    loop at in 0..<modules.len() {
+        if names_mod.module_is_core(modules[at].module_identity) {
+            sources.push(core_source(at, "", "", items_mod.ast_program(), [foundation.Span]{}, [U32]{}))
+        } else {
+            sources.push(core_source(at, modules[at].module_path, modules[at].package.name, items_mod.ast_program(), modules[at].load_error_spans, [U32]{}))
+        }
+    }
+    sources
+}
+
+priv core_prepare_read: fn(graph: RegistrationGraph, threads: threads_mod.CompilerThreads) -> CorePrepared {
+    workers: threads_mod.compiler_threads_limit(threads)
+    ^files: [shared5.File]{}
+    ^shells: [shared5.Source]{}
+    ^layout_result: CoreSourceLayout?{None}
+    ^installed: CoreSeedRows?{None}
+    prepare_read_group: #Task(.Group) {
+        shell_task: #Task core_source_shells(graph.modules)
+        indexed: #Task core_index_layout(graph.modules, workers)
+        empty: #Task core_empty_files(graph.modules.len())
+        seed: #Task core_walk_seed(graph.interner.names, workers)
+        ensure_core_builtin_data(Val(threads))
+        ready: threads_mod.compiler_threads_joined(seed)
+        installed = Val(core_prepare_seed_rows(graph, ^^ready, workers))
+        files = threads_mod.compiler_threads_joined(empty)
+        layout_result = Val(threads_mod.compiler_threads_joined(indexed))
+        shells = threads_mod.compiler_threads_joined(shell_task)
+    }
+    layout: ^^layout_result ?? panic("missing Walk layout")
+    rows: ^^installed ?? panic("missing Walk rows")
+    CorePrepared{sources: ^^shells, seed: ^^rows.seed, indexes: ^^layout.indexes, files: ^^files, symbols: ^^rows.symbols, item_first: ^^layout.item_first, item_row: ^^layout.item_row, fn_offsets: ^^layout.fn_offsets, cur_fn: layout.cur_fn}
 }
 
 // The syntax is lent to the core's own fill, module by module, and put back:
 // nothing of it is copied.
 core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.CompilerThreads?{None}, landed: [U32:foundation.TComptimeValue]{[U32:foundation.TComptimeValue]{}}, trace_sink: trace.CompilerTraceSink?{None}) -> CoreFacts {
+    core_facts_prepared(^graph, lending, threads, landed, trace_sink, [CorePrepared]{})
+}
+
+priv core_facts_prepared: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.CompilerThreads?, landed: [U32:foundation.TComptimeValue], trace_sink: trace.CompilerTraceSink?, prepared: ^^[CorePrepared]) -> CoreFacts {
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.declare", "", -1, -1) }
     pool_limit: if threads == .Val(pool) { threads_mod.compiler_threads_limit(pool) } else { 1 }
     // Keep `file.source` empty during `core_facts` passes so worker copies never drag source bytes; attach at end.
@@ -2550,7 +3379,8 @@ core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.
     ^item_row: [U32]{}
     ^fn_offsets: [U32]{}
     ^cur_fn: U32{0}
-    decl_workers: if pool_limit > 20 { 20 } else { pool_limit }
+    decl_workers: pool_limit
+    decl_chunks: if decl_workers > 2 && graph.modules.len() >= 256 { decl_workers * 2 } else { decl_workers }
     parallel_decl: decl_workers > 1 && graph.modules.len() >= 16
     // program_new creates type rows only. User function numbering starts at zero.
     base_fn: U32{0}
@@ -2558,58 +3388,77 @@ core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.
     ^indexes: [CoreItemIndex]{}
     ^chunks: [CoreDeclarations]{}
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.declare.prepare", "", -1, -1) }
-    seed: if parallel_decl {
-        ^ready: CoreWalkSeed?{None}
-        prepare_group: #Task(.Group) {
-            seed_task: #Task core_walk_seed(graph.interner.names)
-            if !core_builtin_ready() {
-                cold_declarations: #Task(.Group) {
-                    built: #Task build_core_builtin_data(threads)
-                    core_prepare_sources(^graph.modules, ^indexes, ^files, ^sources, ^item_first, ^item_row, ^fn_offsets, ^cur_fn, base_fn, ^aside)
-                    chunks = core_declare_range(graph.interner.names, sources, 0, sources.len(), decl_workers - 2)
-                    core_builtin_store(threads_mod.compiler_threads_joined(built))
-                }
-            } else {
-                core_prepare_sources(^graph.modules, ^indexes, ^files, ^sources, ^item_first, ^item_row, ^fn_offsets, ^cur_fn, base_fn, ^aside)
-            }
-            ready = Val(threads_mod.compiler_threads_joined(seed_task))
+    ^row_symbol: [foundation.SymbolID]{}
+    ^prefix: ^^prepared
+    seeded: prefix.len() > 0
+    seed: if seeded {
+        ready: prefix.pop() ?? panic("missing Walk preparation")
+        indexes = ^^ready.indexes
+        files = ^^ready.files
+        row_symbol = ^^ready.symbols
+        item_first = ^^ready.item_first
+        item_row = ^^ready.item_row
+        fn_offsets = ^^ready.fn_offsets
+        cur_fn = ready.cur_fn
+        if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.declare.prepare.lend", "", -1, -1) }
+        sources = ^^ready.sources
+        loop at in 0..<sources.len() {
+            if names_mod.module_is_core(graph.modules[at].module_identity) { skip }
+            swap(^sources[at].parsed.program, ^graph.modules[at].program)
+            core_types_aside(^sources[at].parsed.program, indexes[at].constants, at, ^aside)
+            sources[at].items = replace(^sources[at].parsed.program.items, [foundation.Item]{})
+            sources[at].owners = replace(^indexes[at].owners, [U32]{})
         }
-        ^^ready ?? core_walk_seed(graph.interner.names)
+        if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.declare.prepare.lend", sources.len()) }
+        if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.declare.prepare.rows", "", -1, -1) }
+        chunks = core_declare_range(graph.interner.names, sources, indexes, 0, sources.len(), decl_chunks)
+        if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.declare.prepare.rows", chunks.len()) }
+        ^^ready.seed
+    } else if parallel_decl {
+        core_prepare_parallel(graph.interner.names, ^graph.modules, threads, decl_workers, decl_chunks, ^indexes, ^files, ^sources, ^item_first, ^item_row, ^fn_offsets, ^cur_fn, base_fn, ^aside, ^chunks)
     } else {
         ensure_core_builtin_data(threads)
-        core_prepare_sources(^graph.modules, ^indexes, ^files, ^sources, ^item_first, ^item_row, ^fn_offsets, ^cur_fn, base_fn, ^aside)
+        core_prepare_sources(^graph.modules, ^indexes, ^files, ^sources, ^item_first, ^item_row, ^fn_offsets, ^cur_fn, base_fn, ^aside, 1)
         core_walk_seed(graph.interner.names)
     }
     ^names: ^^seed.names
     ^program: ^^seed.program
     if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.declare.prepare", graph.modules.len()) }
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.declare.seed", "", -1, -1) }
-    ^row_symbol: [foundation.SymbolID]{}
     if parallel_decl && chunks.len() == 0 {
         // Declarations only read source spellings. Seed the mutable Walk
         // names and builtin rows while workers borrow registration names.
-        seed_and_declare: #Task(.Group) {
-            declared: #Task core_declare_range(graph.interner.names, sources, 0, sources.len(), decl_workers - 1)
-            core_seed_rows(graph, ^program, ^names, ^row_symbol)
-            chunks = threads_mod.compiler_threads_joined(declared)
-        }
-    } else {
-        core_seed_rows(graph, ^program, ^names, ^row_symbol)
+        core_seed_and_declare(graph, sources, indexes, decl_chunks, decl_workers, ^program, ^names, ^row_symbol, ^chunks)
+    } else if !seeded {
+        core_seed_rows(decl_workers, graph, ^program, ^names, ^row_symbol)
     }
     if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.declare.seed", graph.modules.len()) }
     if !parallel_decl {
         loop source in sources { own.push(shared5.declare(^program, names, source)) }
     } else {
         if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.declare.merge", "", -1, -1) }
-        // Both consumers borrow the chunks. Capture the original bases
-        // before appending rows, and keep both reductions in source order.
         base_const: U32{program.const_type.len()}
         base_type: U32{program.type_kind.len()}
-        declaration_merge: #Task(.Group) {
-            rebased: #Task core_rebase_own(chunks, 0, chunks.len(), base_fn, base_const, base_type)
-            loop chunk in chunks { core_merge_declarations(^program, chunk) }
-            own = threads_mod.compiler_threads_joined(rebased)
+        ^maps: [CoreOwnChunk]{}
+        maps.try_reserve(chunks.len()) !! ()
+        ^functions: 0
+        ^constants: 0
+        ^structs: 0
+        ^enums: 0
+        ^type_count: 0
+        loop i in 0..<chunks.len() {
+            nf: chunks[i].rows.func_result.len()
+            nc: chunks[i].rows.const_type.len()
+            functions += nf
+            constants += nc
+            structs += chunks[i].rows.field_type.len()
+            enums += chunks[i].rows.payload_type.len()
+            type_count += chunks[i].rows.type_kind.len()
+            local: replace(^chunks[i].own, [[U32:U32]]{})
+            members: replace(^chunks[i].members, [CoreLocalMember]{})
+            maps.push(CoreOwnChunk{members: ^^members, own: ^^local, funcs: U32{nf}, consts: U32{nc}, types_count: U32{chunks[i].rows.type_kind.len()}})
         }
+        core_publish_declarations(maps, ^^chunks, ^program, ^own, base_fn, base_const, base_type, functions, constants, structs, enums, type_count)
         if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.declare.merge", graph.modules.len()) }
     }
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.declare.links", "", -1, -1) }
@@ -2620,17 +3469,28 @@ core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.
         sink.begin("sema.bodies.core_facts.signatures", "", -1, -1)
     }
     ^columns: shared5.Columns{field_type: [U32]{}, payload_type: [U32]{}, constants: 0}
-    core_fill_and_finish(^program, indexes, ^columns, names, ^files, sources, trace_sink)
+    ^source_copies: [[U8]]{}
+    ^position_runs: [CorePureEvalCache]{}
+    core_fill_and_finish(graph.modules, ^source_copies, ^position_runs, ^program, indexes, ^columns, names, ^files, sources, decl_workers, trace_sink)
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.extra", "", -1, -1) }
-    core_resolve_extra_type_aliases(indexes, graph, ^program, names, ^files, sources, pool_limit)
-    core_type_methods(indexes, ^program, names, files, sources)
-    core_finish_extra_signatures(graph, indexes, ^program, names, files, sources, fn_offsets, decl_workers)
+    if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.extra.aliases", "", -1, -1) }
+    pending_heads: core_resolve_extra_type_aliases(indexes, graph, ^program, names, ^files, sources, fn_offsets, decl_workers)
+    if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.extra.aliases", pending_heads.len()) }
+    if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.extra.plans", "", -1, -1) }
+    method_plans: core_method_plans(indexes, program, names, files, sources, 0, sources.len(), decl_workers)
+    if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.extra.plans", method_plans.len()) }
+    if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.extra.methods", "", -1, -1) }
+    core_type_methods(indexes, method_plans, ^program, names, files, sources)
+    if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.extra.methods", program.func_result.len()) }
+    if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.extra.resolve", "", -1, -1) }
+    core_finish_extra_signatures(graph, indexes, method_plans, ^program, names, files, sources, pending_heads)
+    if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.extra.resolve", pending_heads.len()) }
     if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.extra", graph.modules.len()) }
     core_facts_apply_copy_words(^program)
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.payloads", "", -1, -1) }
     ^mixed_origin: [U32:U32]{}
     ^mixed_site: [U32:U32]{}
-    core_finish_payloads(graph, trace_sink, ^mixed_origin, ^mixed_site, indexes, ^program, ^columns, names, files, sources, fn_offsets, pool_limit)
+    core_finish_payloads(graph, trace_sink, ^mixed_origin, ^mixed_site, indexes, method_plans, ^program, ^columns, names, files, sources, fn_offsets, pool_limit)
     if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.payloads", graph.modules.len()) }
     if trace_sink == .Val(sink) {
         sink.end("sema.bodies.core_facts.signatures", graph.modules.len())
@@ -2647,19 +3507,25 @@ core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.
     }
     program.field_type = ^^columns.field_type
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.lending.solve", "", -1, -1) }
-    core_lending(^program, ^names, files, sources, lending, pool_limit, fn_offsets, cur_fn)
+    nc: program.const_type.len()
+    nf: program.field_type.len()
+    ^positions: CorePureEvalCache{}
+    if position_runs.len() == 0 { position_runs = core_position_chunks(indexes, 0, indexes.len(), spot_workers) }
+    if spot_workers > 1 {
+        core_lending_positions(^^position_runs, ^program, ^names, files, sources, lending, pool_limit, fn_offsets, cur_fn, nc, nf, ^positions)
+    } else {
+        core_lending(^program, ^names, files, sources, lending, pool_limit, fn_offsets, cur_fn)
+        positions = core_value_positions(^^position_runs, nc, nf)
+    }
     if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.lending.solve", sources.len()) }
     loop at_module in 0..<sources.len() {
         if names_mod.module_is_core(graph.modules[at_module].module_identity) { skip }
-        ^back: replace(^sources[at_module].parsed.program, items_mod.ast_program())
-        back.items = replace(^sources[at_module].items, [foundation.Item]{})
-        graph.modules[at_module].program = ^^back
+        swap(^graph.modules[at_module].program, ^sources[at_module].parsed.program)
+        swap(^graph.modules[at_module].program.items, ^sources[at_module].items)
     }
     loop kept in ^^aside {
-        if graph.modules[kept.at_module].program.items[kept.at] == .Const(definition) {
-            ^restored: definition.copy()
-            restored.ty = Val(^^kept.ty)
-            graph.modules[kept.at_module].program.items[kept.at] = foundation.Item.Const{value: restored}
+        if graph.modules[kept.at_module].program.items[kept.at].in_place() == .Const(definition) {
+            definition.ty = Val(^^kept.ty)
         }
     }
     ^facts: CoreFacts{mixed_origin: ^^mixed_origin, mixed_site: ^^mixed_site, program: ^^program, names: ^^names, files: ^^files, item_first: ^^item_first, item_row: ^^item_row, func_symbol: [foundation.SymbolID]{}, const_symbol: [foundation.SymbolID]{}, row_symbol: ^^row_symbol, type_id: [foundation.TypeID]{}, type_symbol: [foundation.SymbolID]{}, type_name: [String]{}, method_row: [U32:U32]{}, pool_limit: pool_limit}
@@ -2667,19 +3533,96 @@ core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.
         sink.end("sema.bodies.core_facts.lending", graph.modules.len())
         sink.begin("sema.bodies.core_facts.symbols_values", "", -1, -1)
     }
-    core_facts_finish_parallel(trace_sink, indexes, graph, own, landed, ^facts, pool_limit)
+    core_finish_symbols_values(trace_sink, indexes, graph, own, landed, ^facts, pool_limit, ^^positions)
+    if source_copies.len() == 0 { source_copies = copy_module_sources_range(graph.modules, 0, graph.modules.len(), 1) }
+    loop at_module in 0..<graph.modules.len() {
+        facts.files[at_module].source = replace(^source_copies[at_module], [U8]{})
+    }
     if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.symbols_values", graph.modules.len()) }
     facts
 }
 
-priv core_finish_symbols_values: fn(trace_sink: trace.CompilerTraceSink?, indexes: [CoreItemIndex], graph: RegistrationGraph, own: [[U32:U32]], landed: [U32:foundation.TComptimeValue], facts: ^CoreFacts, pool_limit: Int) {
+// Value positions depend only on the ordered source indexes. Build the
+// runs beside signature finishing, then pad anonymous record tails during lending.
+priv core_position_chunks: fn(indexes: [CoreItemIndex], first: Int, count: Int, workers: Int) -> [CorePureEvalCache] {
+    if workers > 1 && count >= 4 {
+        lw: workers /% 2
+        mid: core_declaration_split(indexes, first, count, workers)
+        ^left: [CorePureEvalCache]{}
+        ^right: [CorePureEvalCache]{}
+        positions_group: #Task(.Group) {
+            head: #Task core_position_chunks(indexes, first, mid, lw)
+            right = core_position_chunks(indexes, first + mid, count - mid, workers - lw)
+            left = threads_mod.compiler_threads_joined(head)
+        }
+        left.extend(^^right)
+        return left
+    }
+    ^rows: CorePureEvalCache{}
+    loop at in first..<(first + count) {
+        loop item in indexes[at].constants {
+            rows.c_mod.push(at)
+            rows.c_item.push(item)
+        }
+        loop (offset, item) in indexes[at].field_items {
+            rows.f_mod.push(at)
+            rows.f_item.push(item)
+            rows.f_sub.push(indexes[at].field_subs[offset])
+        }
+    }
+    [CorePureEvalCache]{^^rows}
+}
+
+priv core_value_positions: fn(chunks: ^^[CorePureEvalCache], nc: Int, nf: Int) -> CorePureEvalCache {
+    ^rows: CorePureEvalCache{}
+    rows.c_mod.try_reserve(nc) !! ()
+    rows.c_item.try_reserve(nc) !! ()
+    rows.f_mod.try_reserve(nf) !! ()
+    rows.f_item.try_reserve(nf) !! ()
+    rows.f_sub.try_reserve(nf) !! ()
+    loop chunk in ^^chunks {
+        rows.c_mod.extend(^^chunk.c_mod)
+        rows.c_item.extend(^^chunk.c_item)
+        rows.f_mod.extend(^^chunk.f_mod)
+        rows.f_item.extend(^^chunk.f_item)
+        rows.f_sub.extend(^^chunk.f_sub)
+    }
+    loop rows.c_mod.len() > nc {
+        _: rows.c_mod.pop()
+        _: rows.c_item.pop()
+    }
+    loop rows.f_mod.len() > nf {
+        _: rows.f_mod.pop()
+        _: rows.f_item.pop()
+        _: rows.f_sub.pop()
+    }
+    loop rows.c_mod.len() < nc {
+        rows.c_mod.push(-1)
+        rows.c_item.push(-1)
+    }
+    loop rows.f_mod.len() < nf {
+        rows.f_mod.push(-1)
+        rows.f_item.push(-1)
+        rows.f_sub.push(-1)
+    }
+    rows
+}
+
+priv core_plain_flags: fn(program: shared5.Program) -> [U8] {
+    ^body: shared5.body_new()
+    shared5.plain_nominals(^body, program)
+    replace(^body.plain_nominal, [U8]{})
+}
+
+priv core_finish_symbols_values: fn(trace_sink: trace.CompilerTraceSink?, indexes: [CoreItemIndex], graph: RegistrationGraph, own: [[U32:U32]], landed: [U32:foundation.TComptimeValue], facts: ^CoreFacts, pool_limit: Int, positions: ^^CorePureEvalCache) {
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.symbols_values.symbols", "", -1, -1) }
-    core_symbols(graph, own, landed, ^facts, pool_limit)
+    ^indexed: ^^positions
+    core_symbols_indexed(graph, own, landed, ^facts, pool_limit, ^indexed, graph.keep_direct)
     if trace_sink == .Val(sink) {
         sink.end("sema.bodies.core_facts.symbols_values.symbols", facts.func_symbol.len())
         sink.begin("sema.bodies.core_facts.symbols_values.values", "", -1, -1)
     }
-    core_value_gates(indexes, graph, landed, ^facts, pool_limit)
+    core_value_gates(indexes, graph, landed, ^facts, ^^indexed, pool_limit)
     if trace_sink == .Val(sink) {
         loop (field, state) in facts.program.field_default {
             if state == U8{2} && field < facts.default_ok.len() && !facts.default_ok[field] {
@@ -2687,29 +3630,6 @@ priv core_finish_symbols_values: fn(trace_sink: trace.CompilerTraceSink?, indexe
             }
         }
         sink.end("sema.bodies.core_facts.symbols_values.values", facts.const_symbol.len())
-    }
-    ^plain_body: shared5.body_new()
-    shared5.plain_nominals(^plain_body, facts.program)
-    facts.plain_nominal = replace(^plain_body.plain_nominal, [U8]{})
-}
-
-priv core_facts_finish_parallel: fn(trace_sink: trace.CompilerTraceSink?, indexes: [CoreItemIndex], graph: RegistrationGraph, own: [[U32:U32]], landed: [U32:foundation.TComptimeValue], facts: ^CoreFacts, pool_limit: Int) {
-    copy_workers: if pool_limit > 1 && graph.modules.len() >= 8 {
-        if graph.modules.len() < pool_limit { graph.modules.len() } else { pool_limit }
-    } else { 1 }
-    ^source_copies: [[U8]]{}
-    if pool_limit > 1 && graph.modules.len() >= 8 {
-        facts_tail_group: #Task(.Group) {
-            src_task: #Task copy_module_sources_range(graph.modules, 0, graph.modules.len(), copy_workers)
-            core_finish_symbols_values(trace_sink, indexes, graph, own, landed, ^facts, pool_limit)
-            source_copies = threads_mod.compiler_threads_joined(src_task)
-        }
-    } else {
-        core_finish_symbols_values(trace_sink, indexes, graph, own, landed, ^facts, pool_limit)
-        source_copies = copy_module_sources_range(graph.modules, 0, graph.modules.len(), 1)
-    }
-    loop at_module in 0..<graph.modules.len() {
-        facts.files[at_module].source = replace(^source_copies[at_module], [U8]{})
     }
 }
 
@@ -2743,7 +3663,8 @@ CORE_HTTP: #run embed_file("toolchain:Core/HTTP/HTTP.jet")
 
 priv core_row_symbol_key_ok: fn(symbols: types.SymbolTable, id: foundation.SymbolID) -> Bool {
     if types.symbol_is_none(id) { return false }
-    k: types.symbol_table_key(symbols, id)
+    at: types.symbol_table_range(symbols, id)
+    k: symbols.ranges[at].keys.texts[Int{id.id} - symbols.ranges[at].base]
     k.starts_with("function:<corelib>/") || k.starts_with("fn:<corelib>/") || k.starts_with("method:<corelib>/")
 }
 
@@ -2816,27 +3737,16 @@ core_row_symbol: fn(graph: RegistrationGraph, names: names_mod.NameTable, module
 
 // Maps, sets, and the modules the program names whose functions are called
 // like its own (CoreCalls.jet CORE_CALLED), as indices into `CORE_BUILTIN_CACHE`.
-walk_core_module_indices: fn(graph: RegistrationGraph, meta: CoreMetaPool) -> [Int] {
+walk_core_module_indices: fn(mounted: [Int], meta: CoreMetaPool) -> [Int] {
     ^out: [Int]{}
     map_idx: core_meta_module_index(meta, "core.collections.map")
     if map_idx >= 0 { out.push(map_idx) }
     set_idx: core_meta_module_index(meta, "core.collections.set")
     if set_idx >= 0 { out.push(set_idx) }
-    ^named: [String:Bool]{}
-    loop at_module in 0..<graph.modules.len() {
-        if names_mod.module_is_core(graph.modules[at_module].module_identity) { named[graph.modules[at_module].module_name.copy()] = true }
-    }
-    if named.get("core.files") != None { named["core.time"] = true }
-    ^asked: shared5.CORE_CALLED.copy()
-    // Types alone: what its functions ask stands beside their signatures.
-    asked.push("core.build")
-    asked.push("core.text.naming")
-    asked.push("core.package")
-    asked.push("core.http")
-    loop name in asked {
-        if named.get(name) == None { skip }
-        mi: core_meta_module_index(meta, name)
-        if mi >= 0 { out.push(mi) }
+    files: core_meta_module_index(meta, "core.files")
+    needs_time: files >= 0 && mounted[files] >= 0
+    loop mi in meta.called_modules {
+        if mounted[mi] >= 0 || (needs_time && meta.mod_name[mi] == "core.time") { out.push(mi) }
     }
     out
 }
@@ -2864,10 +3774,22 @@ priv lending_sources_chunk: fn(program: shared5.Program, files: [shared5.File], 
     lk.types = types_val
     lk.method = method_val
     lk.next_row = fn_offsets[from]
+    // Seed the three existing columns once. Only the suffix is blank.
+    lk.lends.try_reserve(room_count) !! ()
+    lk.holds.try_reserve(room_count) !! ()
+    lk.nominal.try_reserve(room_count) !! ()
+    lk.lends.extend(base_lends.copy())
+    lk.holds.extend(base_holds.copy())
+    lk.nominal.extend(base_nominal.copy())
+    lk.cause.try_reserve(room_count) !! ()
+    lk.whole.try_reserve(room_count) !! ()
+    loop _ in 0..<base_lends.len() {
+        lk.cause.push(U32{0})
+        lk.whole.push(U8{0})
+    }
+    lk.bound.try_reserve((room_count + 1) /% 2) !! ()
+    lk.alias.try_reserve((room_count + 1) /% 2) !! ()
     shared5.lending_room(^lk, room_count)
-    loop i in 0..<base_lends.len() { lk.lends[i] = base_lends[i] }
-    loop i in 0..<base_holds.len() { lk.holds[i] = base_holds[i] }
-    loop i in 0..<base_nominal.len() { lk.nominal[i] = base_nominal[i] }
     lk.shape = base_shape.copy()
     lk.vague = base_vague.copy()
     loop at in from..<(from + count) {
@@ -2917,7 +3839,7 @@ priv lending_sources_range: fn(program: shared5.Program, files: [shared5.File], 
         return [CoreLendingChunk]{lending_sources_chunk(program, files, names, sources, fn_offsets, base_val, types_val, method_val, room_count, base_lends, base_holds, base_nominal, base_shape, base_vague, from, count)}
     }
     left_workers: workers /% 2
-    mid: count * left_workers /% workers
+    mid: core_signature_split(fn_offsets, Int{types_val - base_val}, from, count, workers)
     ^left: [CoreLendingChunk]{}
     ^right: [CoreLendingChunk]{}
     walk_lending_sources: #Task(.Group) {
@@ -2967,7 +3889,7 @@ core_lending: fn(program: ^shared5.Program, names: ^names_mod.NameTable, files: 
             types_val: base_val + U32{program.func_result.len()}
             method_val: if program.method_name.len() > 0 { base_val + program.method_first } else { U32{0} }
             room_count: Int{types_val} + program.type_kind.len()
-            lend_workers: if workers > 20 { 20 } else { workers }
+            lend_workers: workers
             chunks: lending_sources_range(program, files, names, sources, fn_offsets, base_val, types_val, method_val, room_count, known.lends, known.holds, known.nominal, known.shape, known.vague, 0, sources.len(), lend_workers)
             ^any_values: false
             loop chunk in chunks {
@@ -2984,7 +3906,21 @@ core_lending: fn(program: ^shared5.Program, names: ^names_mod.NameTable, files: 
                 known.method = method_val
                 known.next_row = cur_fn
                 shared5.lending_room(^known, room_count)
+                ^calls: 0
+                ^types_count: 0
+                ^fields: 0
                 loop chunk in chunks {
+                    calls += chunk.call_from.len()
+                    types_count += chunk.type_from.len()
+                    fields += chunk.field_name.len()
+                }
+                known.call_from.try_reserve(calls) !! ()
+                known.call_to.try_reserve(calls) !! ()
+                known.type_from.try_reserve(types_count) !! ()
+                known.type_to.try_reserve(types_count) !! ()
+                known.field_name.try_reserve(fields) !! ()
+                known.field_type.try_reserve(fields) !! ()
+                loop chunk in ^^chunks {
                     loop u in chunk.lends_set { known.lends[Int{u}] = U8{1} }
                     loop u in chunk.holds_set { known.holds[Int{u}] = U8{1} }
                     loop u in chunk.nominal_set { known.nominal[Int{u}] = U8{1} }
@@ -2995,18 +3931,12 @@ core_lending: fn(program: ^shared5.Program, names: ^names_mod.NameTable, files: 
                         known.whole[slot] = if cur_w == U8{0} { wv } else { U8{2} }
                     }
                     loop ci in 0..<chunk.clause_k.len() { known.clause[chunk.clause_k[ci]] = chunk.clause_v[ci] }
-                    loop ei in 0..<chunk.call_from.len() {
-                        known.call_from.push(chunk.call_from[ei])
-                        known.call_to.push(chunk.call_to[ei])
-                    }
-                    loop ei in 0..<chunk.type_from.len() {
-                        known.type_from.push(chunk.type_from[ei])
-                        known.type_to.push(chunk.type_to[ei])
-                    }
-                    loop fi in 0..<chunk.field_name.len() {
-                        known.field_name.push(chunk.field_name[fi])
-                        known.field_type.push(chunk.field_type[fi])
-                    }
+                    known.call_from.extend(^^chunk.call_from)
+                    known.call_to.extend(^^chunk.call_to)
+                    known.type_from.extend(^^chunk.type_from)
+                    known.type_to.extend(^^chunk.type_to)
+                    known.field_name.extend(^^chunk.field_name)
+                    known.field_type.extend(^^chunk.field_type)
                 }
             }
         } else {
@@ -3017,10 +3947,9 @@ core_lending: fn(program: ^shared5.Program, names: ^names_mod.NameTable, files: 
     }
 }
 
-core_source: fn(at_module: Int, path: String, package: String, program: ^^foundation.Program, broken: [foundation.Span]) -> shared5.Source {
+core_source: fn(at_module: Int, path: String, package: String, program: ^^foundation.Program, broken: [foundation.Span], owners: ^^[U32]) -> shared5.Source {
     ^parsed: foundation.ParseResult{program: ^^program, diagnostics: [foundation.Diagnostic]{}}
     items: replace(^parsed.program.items, [foundation.Item]{})
-    owners: [loop _ in 0..<items.len() { U32{at_module + 1} }]
     // Where the parser or the loader reported an error, the syntax may be a repair.
     loop span in broken { parsed.diagnostics.push(error2("", span, "", "", "")) }
     shared5.Source{path: path.copy(), package: package.copy(), module_number: U32{at_module + 1}, parsed: ^^parsed, items: ^^items, owners: ^^owners, imports: [foundation.ImportDecl]{}}
@@ -3036,11 +3965,31 @@ priv CoreLinksImportOut: struct {
     memory_linked: Bool{false},
 }
 
-priv core_links_imports_range: fn(graph: RegistrationGraph, program: shared5.Program, names: names_mod.NameTable, own: [[U32:U32]], children: [String:U32], base_files: [shared5.File], from: Int, count: Int, workers: Int) -> CoreLinksImportOut {
-    if count <= 0 { return CoreLinksImportOut{} }
+// The same module can have few declarations and many imports. Weight
+// links by import rows and symbol scans by the declarations they visit.
+priv core_module_split: fn(modules: [RegistrationModule], from: Int, count: Int, workers: Int, links: Bool) -> Int {
+    ^total: count
+    loop i in from..<(from + count) {
+        total += if links { modules[i].imports.len() } else { modules[i].program.items.len() + modules[i].impls.len() }
+    }
+    target: total * (workers /% 2) /% workers
+    ^covered: 0
+    loop offset in 0..<(count - 1) {
+        i: from + offset
+        weight: 1 + (if links { modules[i].imports.len() } else { modules[i].program.items.len() + modules[i].impls.len() })
+        if offset > 0 && covered + weight /% 2 >= target { return offset }
+        covered += weight
+    }
+    count - 1
+}
+
+priv core_links_imports_range: fn(graph: RegistrationGraph, program: shared5.Program, names: names_mod.NameTable, own: [[U32:U32]], children: [String:U32], base_files: [shared5.File], from: Int, count: Int, workers: Int) -> [CoreLinksImportOut] {
+    if count <= 0 { return [CoreLinksImportOut]{} }
     if count <= 8 || workers <= 1 {
         ^mods: [Int]{}
         ^out_files: [shared5.File]{}
+        mods.try_reserve(count) !! ()
+        out_files.try_reserve(count) !! ()
         ^mem_linked: false
         loop at_module in from..<(from + count) {
             if names_mod.module_is_core(graph.modules[at_module].module_identity) { skip }
@@ -3054,20 +4003,19 @@ priv core_links_imports_range: fn(graph: RegistrationGraph, program: shared5.Pro
             mods.push(at_module)
             out_files.push(^^f)
         }
-        return CoreLinksImportOut{mods: ^^mods, files: ^^out_files, memory_linked: mem_linked}
+        return [CoreLinksImportOut]{CoreLinksImportOut{mods: ^^mods, files: ^^out_files, memory_linked: mem_linked}}
     }
     left_workers: workers /% 2
-    mid: count * left_workers /% workers
-    ^left: CoreLinksImportOut{}
-    ^right: CoreLinksImportOut{}
+    mid: core_module_split(graph.modules, from, count, workers, true)
+    ^left: [CoreLinksImportOut]{}
+    ^right: [CoreLinksImportOut]{}
     links_imports_group: #Task(.Group) {
         head: #Task core_links_imports_range(graph, program, names, own, children, base_files, from, mid, left_workers)
         right = core_links_imports_range(graph, program, names, own, children, base_files, from + mid, count - mid, workers - left_workers)
         left = threads_mod.compiler_threads_joined(head)
     }
-    left.mods.extend(^^right.mods)
-    left.files.extend(^^right.files)
-    if right.memory_linked { left.memory_linked = true }
+    // File rows stay in their leaf buffer through all intermediate joins.
+    left.extend(^^right)
     left
 }
 
@@ -3116,10 +4064,10 @@ core_links: fn(graph: RegistrationGraph, program: ^shared5.Program, names: names
     }
     if use_par {
         lw: if workers > 20 { 20 } else { workers }
-        ^res: core_links_imports_range(graph, program, names, own, children, files, 0, graph.modules.len(), lw)
-        if res.memory_linked { program.memory_linked = true }
-        loop i in 0..<res.mods.len() {
-            files[res.mods[i]] = replace(^res.files[i], shared5.file_new([U8]{}))
+        chunks: core_links_imports_range(graph, program, names, own, children, files, 0, graph.modules.len(), lw)
+        loop chunk in ^^chunks {
+            if chunk.memory_linked { program.memory_linked = true }
+            loop (i, file) in ^^chunk.files { files[chunk.mods[i]] = ^^file }
         }
     } else {
         loop at_module in 0..<graph.modules.len() {
@@ -3383,7 +4331,17 @@ priv core_symbols_modules_range: fn(graph: RegistrationGraph, own: [[U32:U32]], 
         }}
     }
     left_workers: workers /% 2
-    mid: count * left_workers /% workers
+    // item_first already contains the prefix of all non-Core declarations.
+    end: from + count
+    last: if end < item_first.len() { item_first[end] } else { item_row.len() }
+    target: (last - item_first[from] + count) * left_workers /% workers
+    ^mid: 1
+    ^hi: count - 1
+    loop mid < hi {
+        probe: (mid + hi) /% 2
+        if item_first[from + probe] - item_first[from] + probe < target { mid = probe + 1 } else { hi = probe }
+    }
+    if mid > 1 && item_first[from + mid] - item_first[from] + mid - target > target - (item_first[from + mid - 1] - item_first[from] + mid - 1) { mid -= 1 }
     ^left: [CoreSymbolsChunk]{}
     ^right: [CoreSymbolsChunk]{}
     symbols_mod_group: #Task(.Group) {
@@ -3446,7 +4404,7 @@ priv core_symbols_impls_range: fn(graph: RegistrationGraph, own: [[U32:U32]], pr
         }}
     }
     left_workers: workers /% 2
-    mid: count * left_workers /% workers
+    mid: core_module_split(graph.modules, from, count, workers, false)
     ^left: [CoreImplSymbolsChunk]{}
     ^right: [CoreImplSymbolsChunk]{}
     symbols_impl_group: #Task(.Group) {
@@ -3460,19 +4418,86 @@ priv core_symbols_impls_range: fn(graph: RegistrationGraph, own: [[U32:U32]], pr
 
 // The compiler's own number for each function, constant and declared type.
 core_symbols: fn(graph: RegistrationGraph, own: [[U32:U32]], landed: [U32:foundation.TComptimeValue], facts: ^CoreFacts, workers: Int{1}) {
+    ^unused: CorePureEvalCache{}
+    core_symbols_indexed(graph, own, landed, ^facts, workers, ^unused, false)
+}
+
+priv core_symbol_scans: fn(graph: RegistrationGraph, own: [[U32:U32]], facts: CoreFacts, lanes: Int, sym_workers: Int, positions: ^CorePureEvalCache, prepare_index: Bool) -> [CoreSymbolsChunk] {
+    ^mod_chunks: [CoreSymbolsChunk]{}
+    if prepare_index && sym_workers >= 4 && facts.program.func_result.len() >= 4096 {
+        // Both scans read the same settled method and item rows.
+        // Type-ID publication below only updates constant types.
+        symbol_index_group: #Task(.Group) {
+            pending: #Task core_symbols_modules_range(graph, own, facts.program, facts.files, facts.names, facts.item_first, facts.item_row, facts.program.type_kind.len(), facts.program.func_result.len(), 0, graph.modules.len(), lanes)
+            core_pure_index_functions(graph, facts.program, facts.files, facts.names, facts.item_first, facts.item_row, ^positions, sym_workers)
+            mod_chunks = threads_mod.compiler_threads_joined(pending)
+        }
+    } else {
+        mod_chunks = core_symbols_modules_range(graph, own, facts.program, facts.files, facts.names, facts.item_first, facts.item_row, facts.program.type_kind.len(), facts.program.func_result.len(), 0, graph.modules.len(), lanes)
+    }
+    mod_chunks
+}
+
+priv core_impls_and_ids: fn(graph: RegistrationGraph, own: [[U32:U32]], program: shared5.Program, files: [shared5.File], names: names_mod.NameTable, type_sym_to_walk: [U32:U32], type_delta: [foundation.InternerDelta], ids: ^[foundation.TypeID], workers: Int) -> [CoreImplSymbolsChunk] {
+    ^chunks: [CoreImplSymbolsChunk]{}
+    impl_ids_group: #Task(.Group) {
+        pending: #Task core_symbols_impls_range(graph, own, program, files, names, type_sym_to_walk, 0, graph.modules.len(), workers)
+        core_resolve_ids(graph, type_delta, program, names.texts, ^ids, workers)
+        chunks = threads_mod.compiler_threads_joined(pending)
+    }
+    chunks
+}
+
+priv CoreSymbolColumns: struct {
+    funcs: [foundation.SymbolID],
+    mods: [Int],
+    constants: [foundation.SymbolID],
+    settled: [foundation.TypeID],
+    ids: [foundation.TypeID],
+    symbols: [foundation.SymbolID],
+    names: [String],
+}
+
+priv core_blank_symbols: fn(nf: Int, nc: Int, nt: Int) -> CoreSymbolColumns {
+    CoreSymbolColumns{
+        funcs: [loop _ in 0..<nf { foundation.symbol_none() }],
+        mods: [loop _ in 0..<nf { -1 }],
+        constants: [loop _ in 0..<nc { foundation.symbol_none() }],
+        settled: [loop _ in 0..<nc { foundation.type_none() }],
+        ids: [loop _ in 0..<nt { foundation.type_none() }],
+        symbols: [loop _ in 0..<nt { foundation.symbol_none() }],
+        names: [loop _ in 0..<nt { "" }],
+    }
+}
+
+priv core_set_symbols: fn(facts: ^CoreFacts, settled: ^[foundation.TypeID], columns: ^^CoreSymbolColumns) {
+    facts.func_symbol = ^^columns.funcs
+    facts.func_module = ^^columns.mods
+    facts.const_symbol = ^^columns.constants
+    settled = ^^columns.settled
+    facts.type_id = ^^columns.ids
+    facts.type_symbol = ^^columns.symbols
+    facts.type_name = ^^columns.names
+}
+
+priv core_symbols_indexed: fn(graph: RegistrationGraph, own: [[U32:U32]], landed: [U32:foundation.TComptimeValue], facts: ^CoreFacts, workers: Int, positions: ^CorePureEvalCache, prepare_index: Bool) {
     if facts.program.heads.ordering != U32{0} { _: shared5.type_core(^facts.program, facts.program.heads.ordering, [U32]{}) }
-    facts.func_symbol = [loop _ in 0..<facts.program.func_result.len() { foundation.symbol_none() }]
-    facts.func_module = [loop _ in 0..<facts.program.func_result.len() { -1 }]
-    facts.const_symbol = [loop _ in 0..<facts.program.const_type.len() { foundation.symbol_none() }]
-    ^settled: [loop _ in 0..<facts.program.const_type.len() { foundation.type_none() }]
-    // Only looks up: what a resolved name would add is in no table.
+    ^settled: [foundation.TypeID]{}
     ^type_delta: [foundation.InternerDelta]{}
-    facts.type_id = [loop _ in 0..<facts.program.type_kind.len() { foundation.type_none() }]
-    facts.type_symbol = [loop _ in 0..<facts.program.type_kind.len() { foundation.symbol_none() }]
-    facts.type_name = [loop _ in 0..<facts.program.type_kind.len() { "" }]
     sym_workers: if workers > 20 { 20 } else if workers < 1 { 1 } else { workers }
     if sym_workers > 1 && graph.modules.len() >= 16 {
-        ^mod_chunks: core_symbols_modules_range(graph, own, facts.program, facts.files, facts.names, facts.item_first, facts.item_row, facts.type_id.len(), facts.func_symbol.len(), 0, graph.modules.len(), sym_workers)
+        lanes: if graph.modules.len() >= 256 { sym_workers * 3 } else { sym_workers }
+        ^mod_chunks: [CoreSymbolsChunk]{}
+        ^columns: CoreSymbolColumns?{None}
+        fn_len: facts.program.func_result.len()
+        const_len: facts.program.const_type.len()
+        type_len: facts.program.type_kind.len()
+        symbol_columns_group: #Task(.Group) {
+            blank_task: #Task core_blank_symbols(fn_len, const_len, type_len)
+            mod_chunks = core_symbol_scans(graph, own, facts, lanes, sym_workers, ^positions, prepare_index)
+            columns = Val(threads_mod.compiler_threads_joined(blank_task))
+        }
+        if ^^columns == .Val(built_columns) { core_set_symbols(^facts, ^settled, ^^built_columns) }
         loop ci in 0..<mod_chunks.len() {
             loop i in 0..<mod_chunks[ci].func_rows.len() {
                 fr: mod_chunks[ci].func_rows[i]
@@ -3497,6 +4522,8 @@ core_symbols: fn(graph: RegistrationGraph, own: [[U32:U32]], landed: [U32:founda
             }
         }
     } else {
+        columns: core_blank_symbols(facts.program.func_result.len(), facts.program.const_type.len(), facts.program.type_kind.len())
+        core_set_symbols(^facts, ^settled, ^^columns)
         loop at_module in 0..<graph.modules.len() {
             if names_mod.module_is_core(graph.modules[at_module].module_identity) {
                 mod_name: graph.modules[at_module].module_name
@@ -3576,7 +4603,7 @@ core_symbols: fn(graph: RegistrationGraph, own: [[U32:U32]], landed: [U32:founda
         }
     }
     if sym_workers > 1 && graph.modules.len() >= 16 {
-        impl_chunks: core_symbols_impls_range(graph, own, facts.program, facts.files, facts.names, type_sym_to_walk, 0, graph.modules.len(), sym_workers)
+        impl_chunks: core_impls_and_ids(graph, own, facts.program, facts.files, facts.names, type_sym_to_walk, type_delta, ^facts.type_id, sym_workers)
         loop ci in 0..<impl_chunks.len() {
             loop i in 0..<impl_chunks[ci].func_rows.len() {
                 fr: impl_chunks[ci].func_rows[i]
@@ -3623,7 +4650,7 @@ core_symbols: fn(graph: RegistrationGraph, own: [[U32:U32]], landed: [U32:founda
             }
         }
     }
-    core_type_ids(graph, type_delta, ^facts, workers)
+    if sym_workers <= 1 || graph.modules.len() < 16 { core_type_ids(graph, type_delta, ^facts, workers) }
     if type_delta.len() > 0 {
         base_types: type_delta[0].base.types
         loop ti in 0..<facts.type_id.len() {
@@ -4808,7 +5835,11 @@ priv param_defaults_range: fn(modules: [shared3.RegistrationModule], program: sh
         return CoreParamDefOut{ok_params: ^^ok_params, pure_rows: ^^pure_rows, pure_mods: ^^pure_mods, pure_exprs: ^^pure_exprs, pure_tys: ^^pure_tys}
     }
     left_workers: workers /% 2
-    mid: count * left_workers /% workers
+    // Count both functions and parameters. A run of zero-argument
+    // functions must still make progress at every split.
+    mid: if from + count < program.func_start.len() {
+        core_signature_split(program.func_start, program.param_type.len(), from, count, workers)
+    } else { count * left_workers /% workers }
     ^left: CoreParamDefOut{}
     ^right: CoreParamDefOut{}
     walk_param_defaults: #Task(.Group) {
@@ -4859,8 +5890,8 @@ priv CorePureFnScanOut: struct {
     sub: [Int]{[Int]{}},
 }
 
-priv core_pure_fn_scan_range: fn(modules: [shared3.RegistrationModule], program: shared5.Program, files: [shared5.File], names: names_mod.NameTable, item_first: [Int], item_row: [U32], nfn: Int, from: Int, count: Int, workers: Int) -> CorePureFnScanOut {
-    if count <= 0 { return CorePureFnScanOut{} }
+priv core_pure_fn_scan_range: fn(modules: [shared3.RegistrationModule], program: shared5.Program, files: [shared5.File], names: names_mod.NameTable, item_first: [Int], item_row: [U32], nfn: Int, from: Int, count: Int, workers: Int) -> [CorePureFnScanOut] {
+    if count <= 0 { return [CorePureFnScanOut]{} }
     if count <= 16 || workers <= 1 {
         ^out_fr: [Int]{}
         ^out_item: [Int]{}
@@ -4970,22 +6001,19 @@ priv core_pure_fn_scan_range: fn(modules: [shared3.RegistrationModule], program:
                 }
             }
         }
-        return CorePureFnScanOut{fr: ^^out_fr, item: ^^out_item, kind: ^^out_kind, blk: ^^out_blk, sub: ^^out_sub}
+        return [CorePureFnScanOut]{CorePureFnScanOut{fr: ^^out_fr, item: ^^out_item, kind: ^^out_kind, blk: ^^out_blk, sub: ^^out_sub}}
     }
     left_workers: workers /% 2
-    mid: count * left_workers /% workers
-    ^left: CorePureFnScanOut{}
-    ^right: CorePureFnScanOut{}
+    mid: core_module_split(modules, from, count, workers, false)
+    ^left: [CorePureFnScanOut]{}
+    ^right: [CorePureFnScanOut]{}
     pure_fn_scan_group: #Task(.Group) {
         head: #Task core_pure_fn_scan_range(modules, program, files, names, item_first, item_row, nfn, from, mid, left_workers)
         right = core_pure_fn_scan_range(modules, program, files, names, item_first, item_row, nfn, from + mid, count - mid, workers - left_workers)
         left = threads_mod.compiler_threads_joined(head)
     }
-    left.fr.extend(^^right.fr)
-    left.item.extend(^^right.item)
-    left.kind.extend(^^right.kind)
-    left.blk.extend(^^right.blk)
-    left.sub.extend(^^right.sub)
+    // Keep the five columns in their leaf buffers until ordered replay.
+    left.extend(^^right)
     left
 }
 
@@ -4997,32 +6025,42 @@ priv CorePureStmtRes: struct {
     jumped: U8,
 }
 
-core_pure_eval_cache_new: fn(graph: RegistrationGraph, program: shared5.Program, files: [shared5.File], names: names_mod.NameTable, item_first: [Int], item_row: [U32], c_mod: [Int], c_item: [Int], f_mod: [Int], f_item: [Int], f_sub: [Int], workers: Int{1}) -> CorePureEvalCache {
+core_pure_index_functions: fn(graph: RegistrationGraph, program: shared5.Program, files: [shared5.File], names: names_mod.NameTable, item_first: [Int], item_row: [U32], cache: ^CorePureEvalCache, workers: Int{1}) {
     nfn: program.func_result.len()
-    ^cache: CorePureEvalCache{
-        fn_item: [loop _ in 0..<nfn { -1 }],
-        fn_kind: [loop _ in 0..<nfn { U8{0} }],
-        fn_blk: [loop _ in 0..<nfn { -1 }],
-        fn_sub: [loop _ in 0..<nfn { -1 }],
-        c_mod: c_mod.copy(),
-        c_item: c_item.copy(),
-        f_mod: f_mod.copy(),
-        f_item: f_item.copy(),
-        f_sub: f_sub.copy(),
-    }
     sw: if workers > 20 { 20 } else if workers < 1 { 1 } else { workers }
-    scan: core_pure_fn_scan_range(graph.modules, program, files, names, item_first, item_row, nfn, 0, graph.modules.len(), sw)
-    loop i in 0..<scan.fr.len() {
-        fr: scan.fr[i]
-        k: scan.kind[i]
-        if k == U8{1} || cache.fn_kind[fr] == U8{0} {
-            cache.fn_item[fr] = scan.item[i]
-            cache.fn_kind[fr] = k
-            if scan.blk[i] >= 0 { cache.fn_blk[fr] = scan.blk[i] }
-            if scan.sub[i] >= 0 { cache.fn_sub[fr] = scan.sub[i] }
+    // The scan reads the graph and signatures only. Prepare the four
+    // destination columns concurrently, then replay collisions in order.
+    ^chunks: [CorePureFnScanOut]{}
+    if sw >= 4 && nfn >= 4096 {
+        pure_index_group: #Task(.Group) {
+            pending: #Task core_pure_fn_scan_range(graph.modules, program, files, names, item_first, item_row, nfn, 0, graph.modules.len(), sw - 3)
+            blocks: #Task core_blank_nodes(nfn)
+            subs: #Task core_blank_nodes(nfn)
+            cache.fn_kind = [loop _ in 0..<nfn { U8{0} }]
+            cache.fn_item = core_blank_nodes(nfn)
+            cache.fn_blk = threads_mod.compiler_threads_joined(blocks)
+            cache.fn_sub = threads_mod.compiler_threads_joined(subs)
+            chunks = threads_mod.compiler_threads_joined(pending)
+        }
+    } else {
+        cache.fn_item = core_blank_nodes(nfn)
+        cache.fn_kind = [loop _ in 0..<nfn { U8{0} }]
+        cache.fn_blk = core_blank_nodes(nfn)
+        cache.fn_sub = core_blank_nodes(nfn)
+        chunks = core_pure_fn_scan_range(graph.modules, program, files, names, item_first, item_row, nfn, 0, graph.modules.len(), sw)
+    }
+    loop scan in ^^chunks {
+        loop i in 0..<scan.fr.len() {
+            fr: scan.fr[i]
+            k: scan.kind[i]
+            if k == U8{1} || cache.fn_kind[fr] == U8{0} {
+                cache.fn_item[fr] = scan.item[i]
+                cache.fn_kind[fr] = k
+                if scan.blk[i] >= 0 { cache.fn_blk[fr] = scan.blk[i] }
+                if scan.sub[i] >= 0 { cache.fn_sub[fr] = scan.sub[i] }
+            }
         }
     }
-    cache
 }
 
 priv core_pure_find_core_type: fn(program: shared5.Program, head: U32, args: [U32]) -> U32 {
@@ -6609,90 +7647,196 @@ priv core_pass2_fields_range: fn(modules: [shared3.RegistrationModule], program:
     left
 }
 
+// Classify independent scalar and array values on workers. Leave recursive
+// type proofs to the ordered pass so the depth-sensitive cache sees exactly
+// the same sequence of requests as a single worker.
+priv CoreValueSeed: struct {
+    row: Int,
+    number: Int{0},
+    settled: Bool{false},
+    accepted: Bool{false},
+    check_type: Bool{false},
+    plain_string: Bool{false},
+    retry: Bool{false},
+}
+
+// Workers publish dense row runs. Only checks sharing the recursive type
+// cache and unresolved retries must be visited in original order.
+priv CoreSeedColumns: struct {
+    settled: [Bool],
+    numbers: [Int],
+    accepted: [Bool],
+    strings: [Bool],
+    pending: [CoreValueSeed]{[CoreValueSeed]{}},
+}
+
+// Same acceptance as core_value_numbers followed by core_numbers_fit.
+// The seed pass needs only the verdict, so never materialize a second
+// copy of a landed list or widen a byte buffer to an Int array.
+priv core_seed_numbers_fit: fn(program: shared5.Program, ty: U32, value: foundation.TComptimeValue) -> Bool {
+    list: program.type_kind[Int{ty}] == shared5.KIND_LIST
+    elem: if list { program.type_row[Int{ty}] } else { ty }
+    if value == .List(items) {
+        if !list && items.len() != 1 { return false }
+        loop item in items {
+            number: core_landed_number(item) ?? return false
+            if !core_number_in_reach(elem, number) { return false }
+        }
+        return true
+    }
+    if value == .Bytes(bytes) {
+        if !list && bytes.len() != 1 { return false }
+        loop byte in bytes {
+            if !core_number_in_reach(elem, Int{byte}) { return false }
+        }
+        return true
+    }
+    number: core_landed_number(value) ?? return false
+    core_number_in_reach(elem, number)
+}
+
+priv core_value_seeds: fn(modules: [shared3.RegistrationModule], program: shared5.Program, symbols: [foundation.SymbolID], landed: [U32:foundation.TComptimeValue], mods: [Int], items: [Int], first: Int, count: Int, workers: Int) -> [CoreSeedColumns] {
+    ^chunks: [CoreSeedColumns]{}
+    if workers > 1 && count > 64 {
+        lw: workers /% 2
+        mid: count * lw /% workers
+        ^right: [CoreSeedColumns]{}
+        value_seed_group: #Task(.Group) {
+            head: #Task core_value_seeds(modules, program, symbols, landed, mods, items, first, mid, lw)
+            right = core_value_seeds(modules, program, symbols, landed, mods, items, first + mid, count - mid, workers - lw)
+            chunks = threads_mod.compiler_threads_joined(head)
+        }
+        chunks.extend(^^right)
+        return chunks
+    }
+    ^out: CoreSeedColumns{
+        settled: [loop _ in 0..<count { false }],
+        numbers: [loop _ in 0..<count { 0 }],
+        accepted: [loop _ in 0..<count { false }],
+        strings: [loop _ in 0..<count { false }],
+    }
+    loop row in first..<(first + count) {
+        if row >= symbols.len() || mods[row] < 0 || items[row] < 0 { skip }
+        ty: program.const_type[row]
+        sym: symbols[row]
+        if ty == shared5.TYPE_NONE || types.symbol_is_none(sym) { skip }
+        if modules[mods[row]].program.items[items[row]] == .Const(def) {
+            if def.mutable || def.is_persist { skip }
+            ^seed: CoreValueSeed{row: row, retry: !def.is_comptime && def.resolved_output == None}
+            if landed.get(sym.id) == .Val(val) {
+                if core_landed_number(val) == .Val(num) && core_number_in_reach(ty, num) {
+                    if ty != shared5.TYPE_INT || (num >= -CORE_SMALL_INT_HI - 1 && num <= CORE_SMALL_INT_HI) {
+                        seed.settled = true
+                        seed.number = num
+                    }
+                }
+                // Avoid constructing singleton numeric arrays for settled
+                // scalars. String and float proofs never touch the type cache.
+                if seed.settled && (ty == shared5.TYPE_INT || ty == shared5.TYPE_BOOL || ty == shared5.TYPE_CHAR || shared5.type_sized(ty)) {
+                    seed.accepted = true
+                } else if ty == shared5.TYPE_STRING && val == .String(_) {
+                    seed.accepted = true
+                    seed.plain_string = true
+                } else if ty == shared5.TYPE_FLOAT && val == .Float(_, _) {
+                    seed.accepted = true
+                } else if val == .Bytes(_) && program.type_kind[Int{ty}] == shared5.KIND_LIST && program.type_row[Int{ty}] == shared5.TYPE_SIZED {
+                    seed.accepted = true
+                } else if core_seed_numbers_fit(program, ty, val) {
+                    seed.accepted = true
+                } else { seed.check_type = true }
+            }
+            at: row - first
+            out.settled[at] = seed.settled
+            out.numbers[at] = seed.number
+            out.accepted[at] = seed.accepted
+            out.strings[at] = seed.plain_string
+            if seed.check_type || (!seed.accepted && seed.retry) { out.pending.push(seed) }
+        }
+    }
+    [CoreSeedColumns]{^^out}
+}
+
+// Core modules have empty item indexes. The prefix counts written fields
+// only, leaving synthesized fields after the last source row untouched.
+priv core_open_fields: fn(indexes: [CoreItemIndex], defaults: [U8], nf: Int) -> [Int] {
+    ^open_fields: [Int]{}
+    ^f_row: 0
+    loop at_module in 0..<indexes.len() {
+        // The parallel item scan recorded field positions before lending
+        // syntax. Only written defaults need the settled signature bit.
+        loop offset in indexes[at_module].defaults {
+            row: f_row + offset
+            if row < nf && row < defaults.len() && defaults[row] != U8{0} {
+                open_fields.push(row)
+            }
+        }
+        f_row += indexes[at_module].field_items.len()
+    }
+    open_fields
+}
+
 // Precomputes `const_ok`, `const_settled`, `const_number`, `default_ok`, and
 // `param_default_ok` with multi-pass constant propagation so cross-module
 // constant references and constant expressions settle upfront.
-priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, landed: [U32:foundation.TComptimeValue], facts: ^CoreFacts, workers: Int{1}) {
+priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, landed: [U32:foundation.TComptimeValue], facts: ^CoreFacts, positions: ^^CorePureEvalCache, workers: Int{1}) {
     nc: facts.program.const_type.len()
     nf: facts.program.field_type.len()
-    facts.const_ok = [loop _ in 0..<nc { false }]
-    facts.const_settled = [loop _ in 0..<nc { false }]
-    facts.const_number = [loop _ in 0..<nc { 0 }]
+    facts.const_ok = [Bool]{}
+    facts.const_ok.try_reserve(nc) !! ()
+    facts.const_settled = [Bool]{}
+    facts.const_settled.try_reserve(nc) !! ()
+    facts.const_number = [Int]{}
+    facts.const_number.try_reserve(nc) !! ()
     facts.default_ok = [loop _ in 0..<nf { false }]
     facts.pure_const = [Int:foundation.TComptimeValue]{}
     facts.pure_field = [Int:foundation.TComptimeValue]{}
     facts.pure_param = [Int:foundation.TComptimeValue]{}
     ^type_ok_cache: [loop _ in 0..<facts.program.type_kind.len() { U8{0} }]
-    ^const_plain_str: [loop _ in 0..<nc { false }]
+    ^const_plain_str: [Bool]{}
+    const_plain_str.try_reserve(nc) !! ()
     ^default_writable: [loop _ in 0..<nf { false }]
-    ^c_mod: [loop _ in 0..<nc { -1 }]
-    ^c_item: [loop _ in 0..<nc { -1 }]
-    ^f_mod: [loop _ in 0..<nf { -1 }]
-    ^f_item: [loop _ in 0..<nf { -1 }]
-    ^f_sub: [loop _ in 0..<nf { -1 }]
+    ^pure_base: ^^positions
     ^open_consts: [Int]{}
     ^open_fields: [Int]{}
-    ^c_row: 0
-    ^f_row: 0
-    loop at_module in 0..<graph.modules.len() {
-        if names_mod.module_is_core(graph.modules[at_module].module_identity) { skip }
-        loop idx in indexes[at_module].values {
-            if graph.modules[at_module].program.items[idx] == .Const(def) {
-                if c_row < nc && c_row < facts.const_symbol.len() {
-                    c_mod[c_row] = at_module
-                    c_item[c_row] = idx
-                    cty: facts.program.const_type[c_row]
-                    sym: facts.const_symbol[c_row]
-                    if !def.mutable && !def.is_persist && cty != shared5.TYPE_NONE && !types.symbol_is_none(sym) {
-                        if landed.get(sym.id) == .Val(val) {
-                            if core_landed_number(val) == .Val(num) && core_number_in_reach(cty, num) {
-                                if cty != shared5.TYPE_INT || (num >= -CORE_SMALL_INT_HI - 1 && num <= CORE_SMALL_INT_HI) {
-                                    facts.const_settled[c_row] = true
-                                    facts.const_number[c_row] = num
-                                }
-                            }
-                            // Byte arrays already prove every element fits U8. Expand only if retained.
-                            if val == .Bytes(_) && facts.program.type_kind[Int{cty}] == shared5.KIND_LIST && facts.program.type_row[Int{cty}] == shared5.TYPE_SIZED {
-                                facts.const_ok[c_row] = true
-                            } else if core_value_numbers(val) == .Val(nums) && core_numbers_fit(facts.program, cty, nums) {
-                                facts.const_ok[c_row] = true
-                            } else if facts.const_settled[c_row] && (cty == shared5.TYPE_INT || cty == shared5.TYPE_BOOL || cty == shared5.TYPE_CHAR || shared5.type_sized(cty)) {
-                                facts.const_ok[c_row] = true
-                            } else if core_landed_fits(facts.program, facts.type_id, facts.names, cty, val, 12, ^type_ok_cache) {
-                                facts.const_ok[c_row] = true
-                                if cty == shared5.TYPE_STRING && val == .String(_) {
-                                    const_plain_str[c_row] = true
-                                }
-                            }
-                        }
-                        if !facts.const_ok[c_row] && !def.is_comptime && def.resolved_output == None {
-                            open_consts.push(c_row)
-                        }
-                    }
-                }
-                c_row += 1
-            } else if graph.modules[at_module].program.items[idx] == .Struct(def) {
-                loop fi in 0..<def.fields.len() {
-                    if f_row < nf {
-                        f_mod[f_row] = at_module
-                        f_item[f_row] = idx
-                        f_sub[f_row] = fi
-                        if f_row < facts.program.field_default.len() && facts.program.field_default[f_row] != U8{0} && def.fields[fi].default != None {
-                            open_fields.push(f_row)
-                        }
-                    }
-                    f_row += 1
+    pure_workers: if workers < 1 { 1 } else { workers }
+    ^seeds: [CoreSeedColumns]{}
+    if pure_workers >= 2 && nf >= 512 {
+        ^plain: [U8]{}
+        value_seed_flags: #Task(.Group) {
+            flags: #Task core_plain_flags(facts.program)
+            pending: #Task core_open_fields(indexes, facts.program.field_default, nf)
+            seeds = core_value_seeds(graph.modules, facts.program, facts.const_symbol, landed, pure_base.c_mod, pure_base.c_item, 0, nc, pure_workers)
+            open_fields = threads_mod.compiler_threads_joined(pending)
+            plain = threads_mod.compiler_threads_joined(flags)
+        }
+        facts.plain_nominal = ^^plain
+    } else {
+        facts.plain_nominal = core_plain_flags(facts.program)
+        seeds = core_value_seeds(graph.modules, facts.program, facts.const_symbol, landed, pure_base.c_mod, pure_base.c_item, 0, nc, pure_workers)
+        open_fields = core_open_fields(indexes, facts.program.field_default, nf)
+    }
+    loop chunk in ^^seeds {
+        facts.const_settled.extend(^^chunk.settled)
+        facts.const_number.extend(^^chunk.numbers)
+        facts.const_ok.extend(^^chunk.accepted)
+        const_plain_str.extend(^^chunk.strings)
+        loop seed in chunk.pending {
+            row: seed.row
+            if seed.check_type && landed.get(facts.const_symbol[row].id) == .Val(val) {
+                ty: facts.program.const_type[row]
+                if core_landed_fits(facts.program, facts.type_id, facts.names, ty, val, 12, ^type_ok_cache) {
+                    facts.const_ok[row] = true
                 }
             }
+            if !facts.const_ok[row] && seed.retry { open_consts.push(row) }
         }
     }
-    pure_workers: if workers > 20 { 20 } else if workers < 1 { 1 } else { workers }
     // Pass 1: settle non-struct constants (up to 8 parallel compacted iterations for const-to-const chains).
     ^active_consts: ^^open_consts
     loop _ in 0..<8 {
         if active_consts.len() == 0 { break }
         if pure_workers > 1 && active_consts.len() >= 64 {
-            p1: core_pass1_consts_range(graph.modules, facts.program, facts.type_id, facts.files, facts.names, c_mod, c_item, facts.const_ok, facts.const_settled, facts.const_number, const_plain_str, default_writable, type_ok_cache, active_consts, 0, active_consts.len(), pure_workers)
+            p1: core_pass1_consts_range(graph.modules, facts.program, facts.type_id, facts.files, facts.names, pure_base.c_mod, pure_base.c_item, facts.const_ok, facts.const_settled, facts.const_number, const_plain_str, default_writable, type_ok_cache, active_consts, 0, active_consts.len(), pure_workers)
             settled_n: p1.rows.len()
             loop i in 0..<settled_n {
                 cr: p1.rows[i]
@@ -6711,8 +7855,8 @@ priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, la
             loop cr in active_consts {
                 if facts.const_ok[cr] { skip }
                 cty: facts.program.const_type[cr]
-                m_idx: c_mod[cr]
-                if graph.modules[m_idx].program.items[c_item[cr]] == .Const(def) {
+                m_idx: pure_base.c_mod[cr]
+                if graph.modules[m_idx].program.items[pure_base.c_item[cr]] == .Const(def) {
                     if cty == shared5.TYPE_INT || cty == shared5.TYPE_BOOL || cty == shared5.TYPE_CHAR || shared5.type_sized(cty) {
                         allow_wide_c: cty == shared5.TYPE_SIZED + U32{6} || cty == shared5.TYPE_SIZED + U32{7}
                         ^oty: shared5.TYPE_NONE
@@ -6759,7 +7903,7 @@ priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, la
         loop _ in 0..<8 {
             if active_fields.len() == 0 { break }
             if pure_workers > 1 && active_fields.len() >= 64 {
-                p2: core_pass2_fields_range(graph.modules, facts.program, facts.type_id, facts.files, facts.names, f_mod, f_item, f_sub, facts.const_ok, facts.const_settled, facts.const_number, const_plain_str, facts.default_ok, default_writable, type_ok_cache, active_fields, 0, active_fields.len(), pure_workers)
+                p2: core_pass2_fields_range(graph.modules, facts.program, facts.type_id, facts.files, facts.names, pure_base.f_mod, pure_base.f_item, pure_base.f_sub, facts.const_ok, facts.const_settled, facts.const_number, const_plain_str, facts.default_ok, default_writable, type_ok_cache, active_fields, 0, active_fields.len(), pure_workers)
                 loop fr in p2.ok_rows {
                     facts.default_ok[fr] = true
                     default_writable[fr] = true
@@ -6779,9 +7923,9 @@ priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, la
                 ^next_f: [Int]{}
                 loop fr in active_fields {
                     if facts.default_ok[fr] && default_writable[fr] { skip }
-                    m_idx: f_mod[fr]
-                    if graph.modules[m_idx].program.items[f_item[fr]] == .Struct(def) {
-                        if def.fields[f_sub[fr]].default == .Val(val_expr) {
+                    m_idx: pure_base.f_mod[fr]
+                    if graph.modules[m_idx].program.items[pure_base.f_item[fr]] == .Struct(def) {
+                        if def.fields[pure_base.f_sub[fr]].default == .Val(val_expr) {
                             fty: facts.program.field_type[fr]
                             if !facts.default_ok[fr] && core_value_expr_safe(facts.program, facts.type_id, facts.files[m_idx], facts.names, graph.modules[m_idx].program.tables, facts.const_ok, facts.const_settled, facts.const_number, const_plain_str, default_writable, val_expr.id, fty, 12, true, ^type_ok_cache) {
                                 facts.default_ok[fr] = true
@@ -6809,8 +7953,8 @@ priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, la
             loop cr in rem_consts {
                 if facts.const_ok[cr] { skip }
                 cty: facts.program.const_type[cr]
-                m_idx: c_mod[cr]
-                if graph.modules[m_idx].program.items[c_item[cr]] == .Const(def) {
+                m_idx: pure_base.c_mod[cr]
+                if graph.modules[m_idx].program.items[pure_base.c_item[cr]] == .Const(def) {
                     if core_value_expr_safe(facts.program, facts.type_id, facts.files[m_idx], facts.names, graph.modules[m_idx].program.tables, facts.const_ok, facts.const_settled, facts.const_number, const_plain_str, default_writable, def.value.id, cty, 12, false, ^type_ok_cache) {
                         facts.const_ok[cr] = true
                         changed = true
@@ -6832,9 +7976,9 @@ priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, la
     ^pure_f_tys: [U32]{}
     loop fr in active_fields {
         if facts.default_ok[fr] { skip }
-        m_idx: f_mod[fr]
-        if graph.modules[m_idx].program.items[f_item[fr]] == .Struct(def) {
-            if def.fields[f_sub[fr]].default == .Val(val_expr) {
+        m_idx: pure_base.f_mod[fr]
+        if graph.modules[m_idx].program.items[pure_base.f_item[fr]] == .Struct(def) {
+            if def.fields[pure_base.f_sub[fr]].default == .Val(val_expr) {
                 pure_f_rows.push(fr)
                 pure_f_mods.push(m_idx)
                 pure_f_exprs.push(val_expr.id)
@@ -6848,20 +7992,21 @@ priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, la
     ^pure_c_tys: [U32]{}
     loop cr in rem_consts {
         if facts.const_ok[cr] { skip }
-        m_idx: c_mod[cr]
-        if graph.modules[m_idx].program.items[c_item[cr]] == .Const(def) {
+        m_idx: pure_base.c_mod[cr]
+        if graph.modules[m_idx].program.items[pure_base.c_item[cr]] == .Const(def) {
             pure_c_rows.push(cr)
             pure_c_mods.push(m_idx)
             pure_c_exprs.push(def.value.id)
             pure_c_tys.push(facts.program.const_type[cr])
         }
     }
-    ^pure_base_ready: false
-    ^pure_base: CorePureEvalCache{}
+    ^pure_base_ready: pure_base.fn_item.len() > 0
     ^pure_settled_any: false
     if pure_f_rows.len() > 0 || pure_c_rows.len() > 0 {
-        pure_base = core_pure_eval_cache_new(graph, facts.program, facts.files, facts.names, facts.item_first, facts.item_row, c_mod, c_item, f_mod, f_item, f_sub, pure_workers)
-        pure_base_ready = true
+        if !pure_base_ready {
+            core_pure_index_functions(graph, facts.program, facts.files, facts.names, facts.item_first, facts.item_row, ^pure_base, pure_workers)
+            pure_base_ready = true
+        }
         ^fc_out: core_pure_eval_fields_and_consts(graph, facts.program, facts.type_id, facts.files, facts.names, facts.func_module, facts.const_symbol, facts.const_settled, facts.const_number, landed, pure_base, type_ok_cache, pure_f_rows, pure_f_mods, pure_f_exprs, pure_f_tys, pure_c_rows, pure_c_mods, pure_c_exprs, pure_c_tys, pure_workers)
         loop i in 0..<fc_out.fields.rows.len() {
             fr: fc_out.fields.rows[i]
@@ -6896,7 +8041,7 @@ priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, la
         loop _ in 0..<4 {
             ^outer_changed: false
             if pure_workers > 1 && active_fields.len() >= 64 {
-                unlocked: core_pass2_fields_range(graph.modules, facts.program, facts.type_id, facts.files, facts.names, f_mod, f_item, f_sub, facts.const_ok, facts.const_settled, facts.const_number, const_plain_str, facts.default_ok, default_writable, type_ok_cache, active_fields, 0, active_fields.len(), pure_workers)
+                unlocked: core_pass2_fields_range(graph.modules, facts.program, facts.type_id, facts.files, facts.names, pure_base.f_mod, pure_base.f_item, pure_base.f_sub, facts.const_ok, facts.const_settled, facts.const_number, const_plain_str, facts.default_ok, default_writable, type_ok_cache, active_fields, 0, active_fields.len(), pure_workers)
                 loop fr in unlocked.ok_rows {
                     facts.default_ok[fr] = true
                     default_writable[fr] = true
@@ -6907,9 +8052,9 @@ priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, la
             } else {
                 loop fr in active_fields {
                     if facts.default_ok[fr] && default_writable[fr] { skip }
-                    m_idx: f_mod[fr]
-                    if graph.modules[m_idx].program.items[f_item[fr]] == .Struct(def) {
-                        if def.fields[f_sub[fr]].default == .Val(val_expr) {
+                    m_idx: pure_base.f_mod[fr]
+                    if graph.modules[m_idx].program.items[pure_base.f_item[fr]] == .Struct(def) {
+                        if def.fields[pure_base.f_sub[fr]].default == .Val(val_expr) {
                             fty: facts.program.field_type[fr]
                             if !facts.default_ok[fr] && core_value_expr_safe(facts.program, facts.type_id, facts.files[m_idx], facts.names, graph.modules[m_idx].program.tables, facts.const_ok, facts.const_settled, facts.const_number, const_plain_str, default_writable, val_expr.id, fty, 12, true, ^type_ok_cache) {
                                 facts.default_ok[fr] = true
@@ -6926,8 +8071,8 @@ priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, la
             loop cr in rem_consts {
                 if facts.const_ok[cr] { skip }
                 cty: facts.program.const_type[cr]
-                m_idx: c_mod[cr]
-                if graph.modules[m_idx].program.items[c_item[cr]] == .Const(def) {
+                m_idx: pure_base.c_mod[cr]
+                if graph.modules[m_idx].program.items[pure_base.c_item[cr]] == .Const(def) {
                     if core_value_expr_safe(facts.program, facts.type_id, facts.files[m_idx], facts.names, graph.modules[m_idx].program.tables, facts.const_ok, facts.const_settled, facts.const_number, const_plain_str, default_writable, def.value.id, cty, 12, false, ^type_ok_cache) {
                         facts.const_ok[cr] = true
                         outer_changed = true
@@ -6981,7 +8126,7 @@ priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, la
     // Pass 4b: pure-call parameter defaults in parallel (e.g. `compiler_threads_single()`, `MemberUses.empty()`).
     if pure_p_rows.len() > 0 {
         if !pure_base_ready {
-            pure_base = core_pure_eval_cache_new(graph, facts.program, facts.files, facts.names, facts.item_first, facts.item_row, c_mod, c_item, f_mod, f_item, f_sub, pure_workers)
+            core_pure_index_functions(graph, facts.program, facts.files, facts.names, facts.item_first, facts.item_row, ^pure_base, pure_workers)
         }
         pw: if pure_workers > 1 && pure_p_rows.len() >= 8 { pure_workers } else { 1 }
         ^p_out: core_pure_eval_batch_range(graph, facts.program, facts.type_id, facts.files, facts.names, facts.func_module, facts.const_symbol, facts.const_settled, facts.const_number, landed, pure_base, type_ok_cache, pure_p_rows, pure_p_mods, pure_p_exprs, pure_p_tys, 0, pure_p_rows.len(), pw, true)
@@ -6992,14 +8137,9 @@ priv core_value_gates: fn(indexes: [CoreItemIndex], graph: RegistrationGraph, la
         }
     }
     if graph.keep_direct {
-        if pure_base.fn_item.len() == 0 {
-            pure_base.c_mod = ^^c_mod
-            pure_base.c_item = ^^c_item
-            pure_base.f_mod = ^^f_mod
-            pure_base.f_item = ^^f_item
-            pure_base.f_sub = ^^f_sub
-        }
-        facts.value_fields = f_row
+        ^written_fields: 0
+        loop idx in indexes { written_fields += idx.field_items.len() }
+        facts.value_fields = written_fields
         facts.value_index = ^^pure_base
     }
 }
@@ -7262,13 +8402,17 @@ priv core_type_ids_pass_range: fn(interner: foundation.Interner, type_delta: [fo
 }
 
 core_type_ids: fn(graph: RegistrationGraph, type_delta: [foundation.InternerDelta], facts: ^CoreFacts, workers: Int{1}) {
-    facts.type_id[Int{shared5.TYPE_UNIT}] = foundation.TYPE_ID_UNIT
-    facts.type_id[Int{shared5.TYPE_BOOL}] = foundation.TYPE_ID_BOOL
-    facts.type_id[Int{shared5.TYPE_INT}] = foundation.TYPE_ID_INT
-    facts.type_id[Int{shared5.TYPE_FLOAT}] = foundation.TYPE_ID_FLOAT
-    facts.type_id[Int{shared5.TYPE_STRING}] = foundation.TYPE_ID_STRING
-    facts.type_id[Int{shared5.TYPE_CHAR}] = foundation.TYPE_ID_CHAR
-    facts.type_id[Int{shared5.TYPE_NEVER}] = foundation.TYPE_ID_NEVER
+    core_resolve_ids(graph, type_delta, facts.program, facts.names.texts, ^facts.type_id, workers)
+}
+
+priv core_resolve_ids: fn(graph: RegistrationGraph, type_delta: [foundation.InternerDelta], program: shared5.Program, texts: [String], ids: ^[foundation.TypeID], workers: Int) {
+    ids[Int{shared5.TYPE_UNIT}] = foundation.TYPE_ID_UNIT
+    ids[Int{shared5.TYPE_BOOL}] = foundation.TYPE_ID_BOOL
+    ids[Int{shared5.TYPE_INT}] = foundation.TYPE_ID_INT
+    ids[Int{shared5.TYPE_FLOAT}] = foundation.TYPE_ID_FLOAT
+    ids[Int{shared5.TYPE_STRING}] = foundation.TYPE_ID_STRING
+    ids[Int{shared5.TYPE_CHAR}] = foundation.TYPE_ID_CHAR
+    ids[Int{shared5.TYPE_NEVER}] = foundation.TYPE_ID_NEVER
     ^range_id: type_views.type_find_view(graph.interner, foundation.TypeView.Named{name: "Range"})
     if foundation.type_is_none(range_id) {
         range_id = type_views.type_find_view(graph.interner, foundation.TypeView.Named{name: "{names_mod.MODULE_CORE_PREFIX}core.prelude.Range"})
@@ -7276,7 +8420,7 @@ core_type_ids: fn(graph: RegistrationGraph, type_delta: [foundation.InternerDelt
     if foundation.type_is_none(range_id) {
         range_id = type_views.type_find_view(graph.interner, foundation.TypeView.Named{name: "core.prelude.Range"})
     }
-    facts.type_id[Int{shared5.TYPE_RANGE}] = range_id
+    ids[Int{shared5.TYPE_RANGE}] = range_id
     ^dyn_id: type_views.type_find_view(graph.interner, foundation.TypeView.Named{name: "Dyn"})
     if foundation.type_is_none(dyn_id) {
         dyn_id = type_views.type_find_view(graph.interner, foundation.TypeView.Named{name: "{names_mod.MODULE_CORE_PREFIX}core.encoding.Dyn"})
@@ -7287,7 +8431,7 @@ core_type_ids: fn(graph: RegistrationGraph, type_delta: [foundation.InternerDelt
     if foundation.type_is_none(dyn_id) {
         dyn_id = type_views.type_find_view(graph.interner, foundation.TypeView.Named{name: "{names_mod.MODULE_CORE_PREFIX}core.prelude.Dyn"})
     }
-    facts.type_id[Int{shared5.TYPE_DYN}] = dyn_id
+    ids[Int{shared5.TYPE_DYN}] = dyn_id
     ^err_id_base: type_views.type_find_view(graph.interner, foundation.TypeView.Named{name: "Err"})
     if foundation.type_is_none(err_id_base) {
         err_id_base = type_views.type_find_view(graph.interner, foundation.TypeView.Named{name: "{names_mod.MODULE_CORE_PREFIX}core.prelude.Err"})
@@ -7295,41 +8439,41 @@ core_type_ids: fn(graph: RegistrationGraph, type_delta: [foundation.InternerDelt
     if foundation.type_is_none(err_id_base) {
         err_id_base = type_views.type_find_view(graph.interner, foundation.TypeView.Named{name: "core.prelude.Err"})
     }
-    facts.type_id[Int{shared5.TYPE_ERR}] = err_id_base
-    facts.type_id[Int{shared5.TYPE_ERR_INFERRED}] = err_id_base
+    ids[Int{shared5.TYPE_ERR}] = err_id_base
+    ids[Int{shared5.TYPE_ERR_INFERRED}] = err_id_base
     sized: [foundation.TypeID]{foundation.TYPE_ID_U8, foundation.TYPE_ID_I8, foundation.TYPE_ID_U16, foundation.TYPE_ID_I16, foundation.TYPE_ID_U32, foundation.TYPE_ID_I32, foundation.TYPE_ID_U64, foundation.TYPE_ID_I64}
-    loop at in 0..<sized.len() { facts.type_id[Int{shared5.TYPE_SIZED} + at] = sized[at] }
+    loop at in 0..<sized.len() { ids[Int{shared5.TYPE_SIZED} + at] = sized[at] }
     // Pre-resolve Core nominal structs/enums/opaques so composite types built
     // over them (List, Option, Result, Apply, Record, Fn) resolve in one pass.
     prefix_len: names_mod.MODULE_CORE_PREFIX.len()
     tid_workers: if workers > 20 { 20 } else if workers < 1 { 1 } else { workers }
     ^home_ctys: [Int]{}
     ^home_nids: [U32]{}
-    loop (cty_u, home_id) in facts.program.core_home {
+    loop (cty_u, home_id) in program.core_home {
         cty: Int{cty_u}
-        if cty < Int{shared5.TYPE_USER} || cty >= facts.type_id.len() || !foundation.type_is_none(facts.type_id[cty]) { skip }
-        if Int{home_id} >= facts.names.texts.len() { skip }
+        if cty < Int{shared5.TYPE_USER} || cty >= ids.len() || !foundation.type_is_none(ids[cty]) { skip }
+        if Int{home_id} >= texts.len() { skip }
         home_ctys.push(cty)
         home_nids.push(home_id)
     }
     if tid_workers > 1 && home_ctys.len() >= 32 {
-        found_homes: core_home_ids_range(graph.interner, facts.names.texts, home_nids, prefix_len, 0, home_nids.len(), tid_workers)
-        loop i in 0..<home_ctys.len() { facts.type_id[home_ctys[i]] = found_homes[i] }
+        found_homes: core_home_ids_range(graph.interner, texts, home_nids, prefix_len, 0, home_nids.len(), tid_workers)
+        loop i in 0..<home_ctys.len() { ids[home_ctys[i]] = found_homes[i] }
     } else {
         loop i in 0..<home_ctys.len() {
-            facts.type_id[home_ctys[i]] = core_home_id_one(graph.interner, facts.names.texts, home_nids[i], prefix_len)
+            ids[home_ctys[i]] = core_home_id_one(graph.interner, texts, home_nids[i], prefix_len)
         }
     }
     // Precompute O(1) anonymous-record bitmap and compact active unresolved list.
-    ^is_record_type: [loop _ in 0..<facts.program.type_kind.len() { false }]
-    loop rt in facts.program.record_type {
+    ^is_record_type: [loop _ in 0..<program.type_kind.len() { false }]
+    loop rt in program.record_type {
         rti: Int{rt}
         if rti >= 0 && rti < is_record_type.len() { is_record_type[rti] = true }
     }
     ^open_tys: [Int]{}
-    loop ty in Int{shared5.TYPE_USER}..<facts.program.type_kind.len() {
-        if !foundation.type_is_none(facts.type_id[ty]) { skip }
-        k: facts.program.type_kind[ty]
+    loop ty in Int{shared5.TYPE_USER}..<program.type_kind.len() {
+        if !foundation.type_is_none(ids[ty]) { skip }
+        k: program.type_kind[ty]
         if (k == shared5.KIND_STRUCT && !is_record_type[ty]) || k == shared5.KIND_ENUM || k == shared5.KIND_OPAQUE { skip }
         open_tys.push(ty)
     }
@@ -7337,10 +8481,10 @@ core_type_ids: fn(graph: RegistrationGraph, type_delta: [foundation.InternerDelt
     loop pass_idx in 0..<12 {
         if open_tys.len() == 0 { break }
         pw: if tid_workers > 1 && open_tys.len() >= 64 { tid_workers } else { 1 }
-        out: core_type_ids_pass_range(graph.interner, type_delta, facts.program, facts.names.texts, facts.type_id, is_record_type, open_tys, pass_idx, prefix_len, 0, open_tys.len(), pw)
+        out: core_type_ids_pass_range(graph.interner, type_delta, program, texts, ids, is_record_type, open_tys, pass_idx, prefix_len, 0, open_tys.len(), pw)
         resolved_n: out.resolved_ty.len()
         loop i in 0..<resolved_n {
-            facts.type_id[out.resolved_ty[i]] = out.resolved_id[i]
+            ids[out.resolved_ty[i]] = out.resolved_id[i]
         }
         open_tys = ^^out.next_open
         if resolved_n == 0 || open_tys.len() == 0 { break }

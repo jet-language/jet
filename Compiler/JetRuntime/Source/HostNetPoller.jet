@@ -1,7 +1,7 @@
-// One shared epoll worker, with scheduler ParkSlots (never per-wait threads).
-// Root80: worker-start mutex0, epollfd8, shards16, state buckets24, ID
+// One shared completion worker, with scheduler ParkSlots (never per-wait threads).
+// Root88: worker-start mutex0, epollfd8, shards16, state buckets24, ID
 // buckets32, started40, startup errno48, and what the worker owns until the
-// process ends: its events56, its woken words64, its thread handle72.
+// process ends: its events56, its woken words64, its thread handle72, optional ring80.
 // The 1024 state and 1024 ID buckets are split over 16 Shard64 locks by the
 // low four bits of the bucket index: a state's bucket and its node's ID
 // bucket share those bits (an ID is counter<<4 | shard), so one shard lock
@@ -9,10 +9,10 @@
 // meet on one lock.
 // Shard64: mutex0, ID counter8, packed epoll_event scratch16..27, reserved.
 // Node64: ID-next0, state-next8, ID16, borrowed FD72 state24,
-// waiters32, armed mask40, closed48, reserved56. Each linked waiter retains
+// waiters32, cached mask40, closed48, registered56. Each linked waiter retains
 // FD72, so explicit close cannot recycle its descriptor before deregistration.
-// A node and its EPOLLONESHOT registration outlive their waiters: the next
-// wait on the descriptor re-arms it with one MOD instead of DEL then ADD.
+// One persistent EPOLLET registration watches both directions until close.
+// ID16 is its generation. Only its shard consumes or clears cached edges.
 // The descriptor's close (net_fd_closed) deregisters and frees the node once
 // no waiter remains, and always before its FD72 state can be freed.
 // Waiter48: next0, node8, ParkSlot16, interest24, ready32, failure40.
@@ -20,13 +20,16 @@
 // freed nodes.
 ^net_poller_root: I64{0}
 
+// The poller's descriptor must never survive exec.
+net_epoll_create: fn() -> I64 { host_sys_epoll_create1(I64{524288}) }
+
 #[Export(c), Startup(4, if_linked: [net_poller_root])]
 priv jet_rt_net_poller_init: fn() {
     if (net_poller_root != I64{0}) {
         return
     }
-    root: jet_rt_alloc(I64{80}, I64{8})
-    thread_zero(root, I64{80})
+    root: jet_rt_alloc(I64{88}, I64{8})
+    thread_zero(root, I64{88})
     // One cache line per shard, so neighboring shard locks never share one.
     shards: jet_rt_alloc(I64{1024}, I64{64})
     states: jet_rt_alloc(I64{8192}, I64{8})
@@ -39,10 +42,11 @@ priv jet_rt_net_poller_init: fn() {
         net_put(wrapping(shards + shard * I64{64}), I64{8}, I64{1})
         shard += I64{1}
     }
-    net_put(root, I64{8}, host_sys_epoll_create1(I64{524288}))
+    net_put(root, I64{8}, net_epoll_create())
     net_put(root, I64{16}, shards)
     net_put(root, I64{24}, states)
     net_put(root, I64{32}, ids)
+    if (net_word(root, I64{8}) >= I64{0}) { net_ring_attach(root, net_ring_open()) }
     net_poller_root = root
 }
 
@@ -86,21 +90,31 @@ net_node_for_id: fn(root: I64, id: I64) -> I64 {
     I64{0}
 }
 
-net_node_interest: fn(node: I64) -> I64 {
-    ^interest: I64{0}
-    ^waiter: net_word(node, I64{32})
-    loop waiter != (I64{0}) {
-        if (net_word(waiter, I64{32}) == I64{0} && net_word(waiter, I64{40}) == I64{0}) {
-            interest |= net_word(waiter, I64{24})
-        }
-        waiter = net_word(waiter, I64{0})
+// An edge may have arrived before the waiter linked. A cached edge
+// remains valid across short reads/writes until the direction drains.
+// Confirm it with a zero-time level probe: another reader can drain the
+// socket even through a duplicate fd. The shard spans probe and clear,
+// so an edge after EAGAIN is queued or delivered to the linked waiter.
+// Shard scratch32..39 is a pollfd, separate from its packed epoll_event.
+net_edge_probe: fn(shard: I64, node: I64, interest: I64) -> I64 {
+    scratch: wrapping(shard + I64{32})
+    net_store_uint(scratch, I64{4}, net_word(net_word(node, I64{24}), I64{8}))
+    net_store_uint(wrapping(scratch + I64{4}), I64{4}, interest | I64{8192})
+    loop {
+        count: host_sys_call_poll(HostSysArray{address: scratch, count: I64{1}}, I64{0})
+        if (count == I64{-4}) { skip }
+        if (count < I64{0}) { return count }
+        bits: net_load_uint(wrapping(scratch + I64{6}), I64{2})
+        if ((bits & I64{32}) != I64{0}) { return I64{-9} }
+        ready: net_edge_mask(bits) & interest
+        net_put(node, I64{40}, (net_word(node, I64{40}) & (I64{5} - interest)) | ready)
+        return ready
     }
-    interest
 }
 
 net_epoll_ctl: fn(root: I64, shard: I64, node: I64, operation: I64, interest: I64) -> I64 {
     event_value: wrapping(shard + I64{16})
-    net_store_uint(event_value, I64{4}, interest | I64{1073741824} | I64{8192})
+    net_store_uint(event_value, I64{4}, interest | I64{2147483648} | I64{8192})
     net_store_uint(wrapping(event_value + I64{4}), I64{8}, net_word(node, I64{16}))
     // The shard lock owns a packed 12B epoll_event; state retains the native fd
     // through this synchronous call.
@@ -116,19 +130,6 @@ net_node_fail: fn(node: I64, failure: I64) {
     }
 }
 
-net_node_rearm: fn(root: I64, shard: I64, node: I64) {
-    if (net_word(node, I64{48}) != I64{0}) {
-        return
-    }
-    interest: net_node_interest(node)
-    if (interest == I64{0}) {
-        net_put(node, I64{40}, I64{0})
-        return
-    }
-    result: net_epoll_ctl(root, shard, node, I64{3}, interest)
-    if (result < I64{0}) { net_node_fail(node, result) } else { net_put(node, I64{40}, interest) }
-}
-
 // Each event is handled under its node's shard lock. Ready waiters'
 // ParkSlots are retained there and woken after the batch, so no futex wake
 // runs inside a critical section.
@@ -140,9 +141,13 @@ net_node_rearm: fn(root: I64, shard: I64, node: I64) {
     sync_store(wrapping(root + I64{56}), events)
     sync_store(wrapping(root + I64{64}), woken)
     loop {
+        ring: net_word(root, I64{80})
+        via_ring: ring != I64{0} && net_ring_wait(ring, net_word(root, I64{8}), I64{60000000000})
+        if (ring != I64{0} && !via_ring) { net_ring_release(root) }
+        timeout: if via_ring { I64{0} } else { I64{-1} }
         // events owns 64 packed epoll_event entries; epoll_wait retains no
         // buffer pointer.
-        count: host_sys_epoll_wait(HostSysFd{number: net_word(root, I64{8})}, HostSysArray{address: events, count: I64{64}}, I64{-1})
+        count: host_sys_epoll_wait(HostSysFd{number: net_word(root, I64{8})}, HostSysArray{address: events, count: I64{64}}, timeout)
         if (count == I64{-4}) { skip }
         if (count < I64{0}) {
             // Published before any shard is failed: a wait that locks its
@@ -162,6 +167,7 @@ net_node_rearm: fn(root: I64, shard: I64, node: I64) {
             }
             sync_store(wrapping(root + I64{56}), I64{0})
             sync_store(wrapping(root + I64{64}), I64{0})
+            net_ring_release(root)
             scheduler_words_drop(woken)
             jet_rt_free(events, I64{768}, I64{8})
             return I64{0}
@@ -175,20 +181,19 @@ net_node_rearm: fn(root: I64, shard: I64, node: I64) {
             sync_mutex_lock(shard)
             node: net_node_for_id(root, id)
             if (node != I64{0} && net_word(node, I64{48}) == I64{0}) {
+                mask: net_edge_mask(bits)
+                net_put(node, I64{40}, net_word(node, I64{40}) | mask)
                 ^waiter: net_word(node, I64{32})
                 loop waiter != (I64{0}) {
-                    // HUP/ERR satisfy every interest; the subsequent socket
-                    // syscall supplies EOF or the real SO_ERROR/errno fact.
-                    ready: (bits & net_word(waiter, I64{24})) | (if ((bits & I64{8216}) != I64{0}) { net_word(waiter, I64{24}) } else { I64{0} })
-                    if (ready != I64{0}) {
-                        net_put(waiter, I64{32}, ready)
+                    ready: mask & net_word(waiter, I64{24})
+                    if (ready != I64{0} && net_word(waiter, I64{32}) == I64{0}) {
+                        sync_store(wrapping(waiter + I64{32}), ready)
                         slot: net_word(waiter, I64{16})
                         sync_park_retain(slot)
                         scheduler_words_push(woken, slot)
                     }
                     waiter = net_word(waiter, I64{0})
                 }
-                net_node_rearm(root, shard, node)
             }
             sync_mutex_unlock(shard)
             at += I64{1}
@@ -284,8 +289,7 @@ net_node_free: fn(root: I64, node: I64) {
     jet_rt_free(node, I64{64}, I64{8})
 }
 
-// The last waiter of an open descriptor leaves its node registered (a fired
-// EPOLLONESHOT stays disarmed); a closed descriptor's node goes with it.
+// Only a closed descriptor loses its registration and node.
 // Returns the waiter's outcome, read in the same critical section: the
 // failure errno (negative) or the ready mask.
 net_waiter_remove: fn(root: I64, waiter: I64) -> I64 {
@@ -298,7 +302,7 @@ net_waiter_remove: fn(root: I64, waiter: I64) -> I64 {
     net_chain_unlink(wrapping(node + I64{32}), waiter, I64{0})
     if (net_word(node, I64{32}) == I64{0} && net_word(node, I64{48}) != I64{0}) {
         net_node_free(root, node)
-    } else { net_node_rearm(root, shard, node) }
+    }
     sync_mutex_unlock(shard)
     sync_park_drop(net_word(waiter, I64{16}))
     jet_rt_free(waiter, I64{48}, I64{8})
@@ -315,7 +319,10 @@ net_poller_start: fn(root: I64) {
     sync_mutex_lock(root)
     if (sync_load(wrapping(root + I64{40})) == I64{0} && sync_load(wrapping(root + I64{48})) >= I64{0}) {
         worker: thread_spawn(rt_net_poller_worker_address(), root)
-        if (worker < I64{0}) { sync_store(wrapping(root + I64{48}), worker) } else {
+        if (worker < I64{0}) {
+            net_ring_release(root)
+            sync_store(wrapping(root + I64{48}), worker)
+        } else {
             sync_store(wrapping(root + I64{40}), I64{1})
             sync_store(wrapping(root + I64{72}), worker)
             ^_: thread_detach(worker)
@@ -387,10 +394,17 @@ host_net_wait_named: fn(state: I64, interest: I64, timeout_ns: I64, wait_kind: I
     net_put(waiter, I64{24}, interest & I64{5})
     net_put(node, I64{32}, waiter)
     fd_put(state, I64{64}, fd_word(state, I64{64}) + I64{1})
-    if fresh {
-        added: net_epoll_ctl(root, shard, node, I64{1}, interest & I64{5})
-        if (added < I64{0}) { net_node_fail(node, added) }
-    } else { net_node_rearm(root, shard, node) }
+    registering: net_word(node, I64{56}) == I64{0}
+    if registering {
+        ^added: net_epoll_ctl(root, shard, node, I64{1}, I64{5})
+        loop added == (I64{-4}) { added = net_epoll_ctl(root, shard, node, I64{1}, I64{5}) }
+        if (added < I64{0}) { net_node_fail(node, added) } else { net_put(node, I64{56}, I64{1}) }
+    }
+    wanted: interest & I64{5}
+    if (net_word(node, I64{56}) != I64{0} && (registering || timeout_ns == I64{0} || (net_word(node, I64{40}) & wanted) != I64{0})) {
+        ready: net_edge_probe(shard, node, wanted)
+        if (ready < I64{0}) { net_put(waiter, I64{40}, ready) } else { net_put(waiter, I64{32}, ready) }
+    }
     sync_mutex_unlock(shard)
     fd_unlock(state)
     deadline: sync_deadline(timeout_ns)
@@ -417,4 +431,276 @@ host_net_wait_named: fn(state: I64, interest: I64, timeout_ns: I64, wait_kind: I
     if (outcome == I64{0} && scheduler_root_cancel_observed()) { return fd_error(I64{-125}, error) }
     ^_: fd_error(I64{0}, error)
     outcome
+}
+
+// Test helpers for a single packed event and one-byte nonblocking reads.
+priv net_test_edge: fn(epfd: HostSysFd, events: HostSysArray, timeout: I64) -> I64 {
+    count: host_sys_epoll_wait(epfd, events, timeout)
+    if (count == I64{0}) { return I64{0} }
+    assert(count == I64{1})
+    assert(net_load_uint(wrapping(events.address + I64{4}), I64{8}) == I64{129})
+    net_load_uint(events.address, I64{4})
+}
+
+priv net_test_read: fn(reader: HostSysFd, byte: HostSysBuffer) -> I64 {
+    host_sys_call_read(reader, byte, HOST_SYS_PROGRAM)
+}
+
+priv net_test_close: fn(fd: HostSysFd) {
+    assert(host_sys_call_close(fd, HOST_SYS_PROGRAM) == I64{0})
+}
+
+#Test("persistent socket edges survive partial reads, repeated bursts and peer EOF") {
+    scratch: jet_rt_alloc(I64{256}, I64{8})
+    thread_zero(scratch, I64{256})
+    root: scratch
+    shard: wrapping(scratch + I64{16})
+    node: wrapping(scratch + I64{80})
+    state: wrapping(scratch + I64{144})
+    pair: wrapping(scratch + I64{224})
+    event_value: wrapping(scratch + I64{232})
+    data_value: wrapping(scratch + I64{248})
+    assert(host_sys_call_socketpair(I64{1}, I64{526337}, I64{0}, HostSysOutput{address: pair}, HOST_SYS_PROGRAM) == I64{0})
+    reader: HostSysFd{number: net_load_uint(pair, I64{4})}
+    writer: HostSysFd{number: net_load_uint(wrapping(pair + I64{4}), I64{4})}
+    epfd: HostSysFd{number: net_epoll_create()}
+    assert(epfd.number >= I64{0})
+    net_put(root, I64{8}, epfd.number)
+    net_put(state, I64{8}, reader.number)
+    net_put(node, I64{16}, I64{129})
+    net_put(node, I64{24}, state)
+    assert(net_epoll_ctl(root, shard, node, I64{1}, I64{1}) == I64{0})
+    events: HostSysArray{address: event_value, count: I64{1}}
+    byte: HostSysBuffer{address: data_value, length: I64{1}}
+    ^burst: I64{0}
+    loop burst < (I64{16}) {
+        assert(host_sys_call_write(writer, HostSysBytes{address: data_value, length: I64{2}}, HOST_SYS_PROGRAM) == I64{2})
+        assert((net_test_edge(epfd, events, I64{1000}) & I64{1}) != I64{0})
+        assert(net_test_read(reader, byte) == I64{1})
+        assert(net_test_edge(epfd, events, I64{0}) == I64{0})
+        assert(net_edge_probe(shard, node, I64{1}) == I64{1})
+        assert(net_test_read(reader, byte) == I64{1})
+        assert(net_test_read(reader, byte) == I64{-11})
+        assert(net_edge_probe(shard, node, I64{1}) == I64{0})
+        burst += I64{1}
+    }
+    net_test_close(writer)
+    assert((net_test_edge(epfd, events, I64{1000}) & I64{8192}) != I64{0})
+    assert(net_edge_probe(shard, node, I64{1}) == I64{1})
+    assert(net_test_read(reader, byte) == I64{0})
+    assert(net_epoll_ctl(root, shard, node, I64{2}, I64{0}) == I64{0})
+    net_test_close(epfd)
+    net_test_close(reader)
+    jet_rt_free(scratch, I64{256}, I64{8})
+}
+
+// Single producer and consumer. Params occupy 0..119, fd120, three
+// (mapping, length) pairs at 128,144,160, staged tail176, generation184,
+// completion token192, signed result200 and kernel timespec208..223.
+// Default setup has 64-byte SQEs, 16-byte CQEs and no SQ polling thread.
+priv net_ring_map: fn(ring: I64, field: I64, size: I64, offset: I64) -> Bool {
+    pages: HostSysPages{address: I64{0}, size: size}
+    address: host_sys_call_mmap(pages, I64{3}, I64{1}, HostSysFd{number: net_word(ring, I64{120})}, offset, HOST_SYS_PROGRAM)
+    if (address < I64{0}) { return false }
+    net_put(ring, field, address)
+    net_put(ring, field + I64{8}, size)
+    address != I64{0}
+}
+
+// Any failed probe leaves the persistent epoll descriptor untouched.
+priv net_ring_attach: fn(root: I64, probe: I64) {
+    net_put(root, I64{80}, if (probe > I64{0}) { probe } else { I64{0} })
+}
+
+priv net_ring_release: fn(root: I64) {
+    ring: net_word(root, I64{80})
+    net_put(root, I64{80}, I64{0})
+    if (ring != I64{0}) { net_ring_drop(ring) }
+}
+
+priv net_ring_drop: fn(ring: I64) {
+    ^field: I64{160}
+    loop field >= (I64{128}) {
+        size: net_word(ring, field + I64{8})
+        if (size != I64{0}) {
+            ^_: host_sys_munmap(HostSysPages{address: net_word(ring, field), size: size})
+        }
+        field -= I64{16}
+    }
+    fd: net_word(ring, I64{120})
+    if (fd >= I64{0}) { ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM) }
+    jet_rt_free(ring, I64{224}, I64{8})
+}
+
+priv net_ring_open: fn() -> I64 {
+    ring: jet_rt_alloc(I64{224}, I64{8})
+    thread_zero(ring, I64{224})
+    fd: host_sys_io_uring_setup(I64{256}, HostSysInOut{address: ring})
+    net_put(ring, I64{120}, fd)
+    if (fd < I64{0}) {
+        net_ring_drop(ring)
+        return fd
+    }
+    // SUBMIT_STABLE makes the timeout argument reusable after enter,
+    // including on the failure path that abandons the ring.
+    sq: sync_load_u32(ring)
+    cq: sync_load_u32(wrapping(ring + I64{4}))
+    if ((sync_load_u32(wrapping(ring + I64{20})) & I64{4}) == I64{0} || sq != I64{256} || cq < sq) {
+        net_ring_drop(ring)
+        return I64{-95}
+    }
+    sq_bytes: sync_load_u32(wrapping(ring + I64{64})) + sq * I64{4}
+    cq_bytes: sync_load_u32(wrapping(ring + I64{100})) + cq * I64{16}
+    if (!net_ring_map(ring, I64{128}, sq_bytes, I64{0}) || !net_ring_map(ring, I64{144}, cq_bytes, I64{134217728}) || !net_ring_map(ring, I64{160}, sq * I64{64}, I64{268435456})) {
+        net_ring_drop(ring)
+        return I64{-12}
+    }
+    ring
+}
+
+// The kernel supplies byte offsets within the two mappings. Tail and head
+// are aligned shared u32s. On x86 aligned loads acquire and xchg releases.
+priv net_ring_field: fn(ring: I64, field: I64) -> I64 {
+    base: if (field < I64{80}) { I64{128} } else { I64{144} }
+    wrapping(net_word(ring, base) + sync_load_u32(wrapping(ring + field)))
+}
+
+priv net_ring_stage: fn(ring: I64, opcode: I64, fd: I64, offset: I64, address: I64, length: I64, flags: I64, token: I64) -> Bool {
+    tail: net_word(ring, I64{176})
+    head: sync_load_u32(net_ring_field(ring, I64{40}))
+    if ((wrapping(tail - head) & I64{4294967295}) >= sync_load_u32(ring)) { return false }
+    index: tail & sync_load_u32(net_ring_field(ring, I64{48}))
+    sqe: wrapping(net_word(ring, I64{160}) + index * I64{64})
+    thread_zero(sqe, I64{64})
+    net_store_uint(sqe, I64{1}, opcode)
+    net_store_uint(wrapping(sqe + I64{4}), I64{4}, fd)
+    net_put(sqe, I64{8}, offset)
+    net_put(sqe, I64{16}, address)
+    net_store_uint(wrapping(sqe + I64{24}), I64{4}, length)
+    net_store_uint(wrapping(sqe + I64{28}), I64{4}, flags)
+    net_put(sqe, I64{32}, token)
+    net_store_uint(wrapping(net_ring_field(ring, I64{64}) + index * I64{4}), I64{4}, index)
+    net_put(ring, I64{176}, (tail + I64{1}) & I64{4294967295})
+    true
+}
+
+priv net_ring_enter: fn(ring: I64, count: I64, wait: I64) -> I64 {
+    host_sys_io_uring_enter(HostSysFd{number: net_word(ring, I64{120})}, count, wait, wait, HostSysBytes{address: I64{0}, length: I64{0}})
+}
+
+priv net_ring_flush: fn(ring: I64) -> I64 {
+    tail: net_word(ring, I64{176})
+    ^_: sync_swap_u32(net_ring_field(ring, I64{44}), tail)
+    loop {
+        head: sync_load_u32(net_ring_field(ring, I64{40}))
+        pending: wrapping(tail - head) & I64{4294967295}
+        if (pending == I64{0}) { return I64{0} }
+        sent: net_ring_enter(ring, pending, I64{0})
+        if (sent == I64{-4}) { skip }
+        if (sent < I64{0}) { return sent }
+        if (sent == I64{0}) { return I64{-5} }
+    }
+}
+
+priv net_ring_reap: fn(ring: I64) -> I64 {
+    cursor: net_ring_field(ring, I64{80})
+    head: sync_load_u32(cursor)
+    loop head == sync_load_u32(net_ring_field(ring, I64{84})) {
+        waited: net_ring_enter(ring, I64{0}, I64{1})
+        if (waited < I64{0} && waited != I64{-4}) { return waited }
+    }
+    index: head & sync_load_u32(net_ring_field(ring, I64{88}))
+    cqe: wrapping(net_ring_field(ring, I64{100}) + index * I64{16})
+    bits: sync_load_u32(wrapping(cqe + I64{8}))
+    net_put(ring, I64{192}, net_word(cqe, I64{0}))
+    net_put(ring, I64{200}, if (bits >= I64{2147483648}) { bits - I64{4294967296} } else { bits })
+    ^_: sync_swap_u32(cursor, (head + I64{1}) & I64{4294967295})
+    I64{0}
+}
+
+// The persistent EPOLLET set aggregates descriptor generations. A one-shot
+// POLL_ADD watches it without losing edges while the worker dispatches.
+// Count one on TIMEOUT completes it with the first poll CQE. On idle expiry
+// remove the poll and drain both CQEs, including a racing successful poll.
+// Individual wait deadlines and cancellation remain owned by ParkSlots.
+priv net_ring_wait: fn(ring: I64, epfd: I64, nanos: I64) -> Bool {
+    generation: wrapping(net_word(ring, I64{184}) + I64{4})
+    net_put(ring, I64{184}, generation)
+    net_put(ring, I64{208}, nanos / I64{1000000000})
+    net_put(ring, I64{216}, nanos % I64{1000000000})
+    if !net_ring_stage(ring, I64{11}, I64{-1}, I64{1}, wrapping(ring + I64{208}), I64{1}, I64{0}, wrapping(generation + I64{1})) { return false }
+    if !net_ring_stage(ring, I64{6}, epfd, I64{0}, I64{0}, I64{0}, I64{1}, generation) { return false }
+    if (net_ring_flush(ring) < I64{0}) { return false }
+    ^pending: I64{3}
+    loop pending != (I64{0}) {
+        if (net_ring_reap(ring) < I64{0}) { return false }
+        tag: wrapping(net_word(ring, I64{192}) - generation)
+        if (tag < I64{0} || tag > I64{2}) { return false }
+        bit: I64{1} << tag
+        if ((pending & bit) == I64{0}) { return false }
+        pending -= bit
+        result: net_word(ring, I64{200})
+        if (tag == I64{0} && result < I64{0} && result != I64{-125}) { return false }
+        if (tag == I64{2} && result < I64{0} && result != I64{-2} && result != I64{-114}) { return false }
+        if (tag == I64{1} && result < I64{0}) {
+            if (result != I64{-62}) { return false }
+            if ((pending & I64{1}) != I64{0}) {
+                if !net_ring_stage(ring, I64{7}, I64{-1}, I64{0}, generation, I64{0}, I64{0}, wrapping(generation + I64{2})) { return false }
+                if (net_ring_flush(ring) < I64{0}) { return false }
+                pending |= I64{4}
+            }
+        }
+    }
+    true
+}
+
+#Test("ring probe preserves epoll on refusal and drains timeout, removal and data completions") {
+    root: jet_rt_alloc(I64{112}, I64{8})
+    thread_zero(root, I64{112})
+    epfd: HostSysFd{number: net_epoll_create()}
+    assert(epfd.number >= I64{0})
+    net_put(root, I64{8}, epfd.number)
+    net_ring_attach(root, I64{-38})
+    assert(net_word(root, I64{80}) == I64{0})
+    net_ring_attach(root, I64{-1})
+    assert(net_word(root, I64{80}) == I64{0})
+    net_ring_attach(root, I64{-13})
+    assert(net_word(root, I64{80}) == I64{0})
+    net_ring_attach(root, I64{-22})
+    assert(net_word(root, I64{80}) == I64{0})
+    probe: net_ring_open()
+    net_ring_attach(root, probe)
+    ring: net_word(root, I64{80})
+    pair: wrapping(root + I64{88})
+    buffer: wrapping(root + I64{96})
+    assert(net_word(root, I64{8}) == epfd.number)
+    assert(host_sys_epoll_wait(epfd, HostSysArray{address: buffer, count: I64{1}}, I64{0}) == I64{0})
+    if (ring == I64{0}) {
+        assert(probe == I64{-38} || probe == I64{-1} || probe == I64{-13} || probe == I64{-22} || probe == I64{-95})
+    } else {
+        assert(net_ring_wait(ring, epfd.number, I64{1000000}))
+        assert(host_sys_call_socketpair(I64{1}, I64{526337}, I64{0}, HostSysOutput{address: pair}, HOST_SYS_PROGRAM) == I64{0})
+        reader: HostSysFd{number: net_load_uint(pair, I64{4})}
+        writer: HostSysFd{number: net_load_uint(wrapping(pair + I64{4}), I64{4})}
+        net_store_uint(buffer, I64{4}, I64{1})
+        net_store_uint(wrapping(buffer + I64{4}), I64{8}, I64{129})
+        assert(host_sys_epoll_ctl(epfd, I64{1}, reader, HostSysInput{address: buffer}) == I64{0})
+        net_put(buffer, I64{0}, I64{42})
+        sent: host_io_ring_submit(ring, writer, buffer, I64{1}, true)
+        assert(sent > I64{0})
+        assert(host_io_ring_finish(ring, sent) == I64{1})
+        assert(net_ring_wait(ring, epfd.number, I64{1000000000}))
+        assert((net_test_edge(epfd, HostSysArray{address: buffer, count: I64{1}}, I64{0}) & I64{1}) != I64{0})
+        net_put(buffer, I64{0}, I64{0})
+        received: host_io_ring_submit(ring, reader, buffer, I64{1}, false)
+        assert(received > sent)
+        assert(host_io_ring_finish(ring, sent) == I64{-22})
+        assert(host_io_ring_finish(ring, received) == I64{1})
+        assert(net_word(buffer, I64{0}) == I64{42})
+        net_test_close(writer)
+        net_test_close(reader)
+        net_ring_release(root)
+    }
+    net_test_close(epfd)
+    jet_rt_free(root, I64{112}, I64{8})
 }

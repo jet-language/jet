@@ -4,6 +4,8 @@
 // Registers: rax, rcx and rdx are free inside one row; rbp holds the frame, so
 // a backtrace and the frame description are the old path's; everything else
 // belongs to values (Place.jet).
+use encoder: jet_backend.encoder
+
 machine: module {
 
 RAX: I64{0}
@@ -785,18 +787,85 @@ pass: fn(w: ^Work, from: I64, n: I64, hidden: I64) {
     }
 }
 
+result_plan: fn(w: Work, id: Int) -> I64 {
+    if id >= 0 && id < w.reg_returns.len() { I64{w.reg_returns[id]} } else { 0 }
+}
+
+result_register: fn(k: I64) -> I64 { if k == 0 { RAX } else if k == 1 { RCX } else { 8 } }
+
+read_lane: fn(w: ^Work, reg: I64, size: I64, off: I64) {
+    left: size - off
+    if left >= 8 || left == 1 || left == 2 || left == 4 {
+        load_mem(^w, reg, R11, off, if left >= 8 { 8 } else { left }, 0)
+    } else {
+        ^byte: size - 1
+        load_mem(^w, reg, R11, byte, 1, 0)
+        loop byte > off {
+            byte -= 1
+            shift(^w, 4, reg, 8)
+            load_mem(^w, 10, R11, byte, 1, 0)
+            rr(^w, 9, 10, reg)
+        }
+    }
+}
+
+pack_arguments: fn(w: ^Work, id: Int, receive: Bool) {
+    if id < 0 || id >= w.reg_args.len() { return }
+    loop index in 0..<w.reg_args[id].len() {
+        arg: w.reg_args[id][index].copy()
+        first: I64{arg.first}
+        area: home(w, w.reg_area + 32 * index)
+        if !receive { mov(^w, R11, first) }
+        if receive && arg.lane == 4 && arg.size == 12 { store_imm(^w, RBP, area + 12, 4, 0) }
+        step: if arg.lane > 0 { arg.lane } else { 8 }
+        loop k in 0..<((arg.size + step - 1) /% step) {
+            off: I64{k * step}
+            if arg.lane > 0 {
+                sse_mem(^w, if step == 4 { 243 } else { 242 }, if receive { 17 } else { 16 }, I64{arg.extra + k}, if receive { RBP } else { R11 }, if receive { area + off } else { off })
+            } else {
+                reg: if k == 0 { first } else { ARGUMENTS[arg.extra + k - 1] }
+                if receive { store_mem(^w, reg, RBP, area + off, 8) } else { read_lane(^w, reg, I64{arg.size}, off) }
+            }
+        }
+        if receive { lea(^w, first, RBP, area) }
+    }
+}
+
+// Returns borrow the source address just long enough to read the bytes.
+// The caller owns its existing per-call materialization, with no new clone.
+register_result: fn(w: ^Work, plan: I64, size: I64, area: I64, receive: Bool) {
+    step: if plan < 0 { 0 - plan } else { 8 }
+    ^off: I64{0}
+    ^k: I64{0}
+    payload: if plan == -4 && size == 16 { 12 } else { size }
+    if receive && payload < size { store_imm(^w, RBP, area + 12, 4, 0) }
+    loop off < payload {
+        reg: result_register(k)
+        if plan < 0 {
+            sse_mem(^w, if step == 4 { 243 } else { 242 }, if receive { 17 } else { 16 }, k, if receive { RBP } else { R11 }, area + off)
+        } else if receive {
+            store_mem(^w, reg, RBP, area + off, 8)
+        } else { read_lane(^w, reg, size, off) }
+        off += step
+        k += 1
+    }
+}
+
 emit_call: fn(w: ^Work, i: I64) {
     d: w.rows[i].d
     big: d >= 0 && w.vals[d].kind == KIND_AGGREGATE
     who: w.rows[i].a
+    plan: if big && who >= 0 && (who & 3) == SYM_FUNCTION { result_plan(w, w.rows[i].reg_target) } else { 0 }
     if who < 0 {
         // the code address first: an argument register may hold it
         load_to(^w, -1 - who, RAX)
         frame_store(^w, RAX, w.out_args * 8 + TEMP + 56)
     }
-    pass(^w, w.rows[i].b, w.rows[i].c, if big { 1 } else { 0 })
+    pass(^w, w.rows[i].b, w.rows[i].c, if big && plan == 0 { 1 } else { 0 })
+    target_id: w.rows[i].reg_target
+    if target_id >= 0 { pack_arguments(^w, target_id, false) }
     area: if big { home(w, w.area[i]) } else { 0 }
-    if big { lea(^w, 7, RBP, area) }
+    if big && plan == 0 { lea(^w, 7, RBP, area) }
     if who < 0 {
         frame_load(^w, RAX, w.out_args * 8 + TEMP + 56)
         if w.streams { fence(^w) }
@@ -809,6 +878,7 @@ emit_call: fn(w: ^Work, i: I64) {
     if w.alloc_rows.len() > 0 { allocated(^w, i) }
     if d < 0 || (w.vals[d].uses == 0 && !big) { return }
     if big {
+        if plan != 0 { register_result(^w, plan, w.vals[d].size, area, true) }
         if w.vals[d].place < -1 { return }
         r: target(w, d)
         lea(^w, r, RBP, area)
@@ -866,8 +936,10 @@ put_aside: fn(w: ^Work, i: I64, l: I64) {
     loop v in w.stack { w.aside_stack.push(v) }
 }
 
-// the End of the If at row i
+// The End of the construct at row i. Placement indexes these once for
+// both the hot pass and the later emission of nested cold arms.
 skip_arm: fn(w: Work, i: I64) -> I64 {
+    if i < w.calls.len() && w.calls[i] < 0 { return -1 - w.calls[i] }
     ^depth: I64{0}
     ^k: i
     loop k < w.rows.len() {
@@ -1109,7 +1181,11 @@ emit_rows: fn(w: ^Work, from: I64, end: I64) {
                         jump(^w, w.exit)
                     } else {
                         if a >= 0 {
-                            if w.result_kind == KIND_AGGREGATE {
+                            if w.result_kind == KIND_AGGREGATE && result_plan(w, w.reg_self) != 0 {
+                                load_to(^w, a, R11)
+                                plan: result_plan(w, w.reg_self)
+                                register_result(^w, plan, w.result_size, 0, false)
+                            } else if w.result_kind == KIND_AGGREGATE {
                                 source: in_reg(^w, a, RAX)
                                 to: in_reg(^w, w.vals.len() - 1, RCX)
                                 // the address of the result is read once more
@@ -1200,6 +1276,23 @@ emit_rows: fn(w: ^Work, from: I64, end: I64) {
                 }
                 O_ADD | O_SUB | O_MUL | O_DIV | O_REM | O_FLOORDIV | O_MOD | O_BITAND | O_BITOR | O_BITXOR | O_SHL | O_SHR -> math(^w, i)
                 O_NEG -> negate(^w, i)
+                O_BIT_COUNT -> {
+                    kind: Int{w.rows[i].b >> 8}
+                    bits: Int{w.rows[i].b & 255}
+                    load_to(^w, a, RAX)
+                    ^code: encoder.x64_code()
+                    code.bytes = replace(^w.code, [U8]{})
+                    encoder.x64_count_input(^code, kind, bits)
+                    if kind == 2 || kind == 3 || kind == 5 {
+                        encoder.x64_count_scan(^code, kind, bits)
+                    } else {
+                        // Direct has no module SIMD feature cell.
+                        encoder.x64_popcount_base(^code)
+                        if kind == 1 { encoder.x64_count_complement(^code, bits) }
+                    }
+                    w.code = ^^code.bytes
+                    put(^w, d, RAX)
+                }
                 O_NOT -> {
                     t: target(w, d)
                     load_to(^w, a, t)
@@ -1446,7 +1539,9 @@ emit: fn(w: ^Work) {
     frame: w.total - 8 * w.saved.len()
     alu(^w, 5, RSP, frame)
     w.steady = true
-    hidden: if w.result_kind == KIND_AGGREGATE { 1 } else { 0 }
+    self_row: w.reg_self
+    pack_arguments(^w, self_row, true)
+    hidden: if w.result_kind == KIND_AGGREGATE && result_plan(w, w.reg_self) == 0 { 1 } else { 0 }
     if hidden == 1 { put(^w, w.vals.len() - 1, 7) }
     ^q: hidden
     ^came: I64{0}
@@ -1536,6 +1631,7 @@ emit: fn(w: ^Work) {
         if w.labels[l] < -1 { w.labels[l] = label_at(w, l) }
     }
     shorten(^w)
+    w.calls.clear()
 }
 
 // The slow paths, then the ways out: a stub enters cleanup and runs its chain.
@@ -1810,6 +1906,15 @@ chains: fn(w: ^Work, leave_at: I64) {
         if w.reach[k] == 1 { w.reach[if k == 1 || w.parent[k] < 0 { 0 } else { w.parent[k] }] = 1 }
         k -= 1
     }
+    // Parents precede children. Cache the cleanup root in bit 1 so a
+    // chain of n requested stubs costs n visits instead of n(n+1)/2.
+    w.reach[1] = w.reach[1] | 2
+    k = 2
+    loop k < nodes {
+        parent: w.parent[k]
+        if parent >= 1 { w.reach[k] = w.reach[k] | (w.reach[parent] & 2) }
+        k += 1
+    }
     k = nodes - 1
     loop k >= 1 {
         // a stub only where a stop point asked for it
@@ -1817,9 +1922,7 @@ chains: fn(w: ^Work, leave_at: I64) {
             no: w.node_line[k] - 1
             stands(^w, no)
             bind(^w, 1 + k)
-            ^root: k
-            loop root > 1 { root = w.parent[root] }
-            if root == 1 {
+            if (w.reach[k] & 2) != 0 {
                 call(^w, -1, w.routine[R_ENTER])
                 frame_store(^w, RAX, token)
             }
@@ -1829,7 +1932,7 @@ chains: fn(w: ^Work, leave_at: I64) {
     }
     k = nodes - 1
     loop k >= 2 {
-        if w.reach[k] == 1 {
+        if (w.reach[k] & 1) != 0 {
             no: source_line(w.way_line[k])
             stands(^w, no)
             bind(^w, 1 + nodes + k)
@@ -1837,12 +1940,12 @@ chains: fn(w: ^Work, leave_at: I64) {
             how: w.how[k]
             end_value(^w, -1, s, how)
             ^next: k - 1
-            loop next > 0 && w.reach[next] == 0 { next -= 1 }
+            loop next > 0 && (w.reach[next] & 1) == 0 { next -= 1 }
             if w.parent[k] != next { jump(^w, 1 + nodes + w.parent[k]) }
         }
         k -= 1
     }
-    if w.reach[1] == 1 {
+    if (w.reach[1] & 1) != 0 {
         bind(^w, 1 + nodes + 1)
         frame_load(^w, 7, token)
         call(^w, -1, w.routine[R_LEAVE])
@@ -1856,4 +1959,14 @@ chains: fn(w: ^Work, leave_at: I64) {
         jump(^w, w.labels.len() - 1)
     }
 }
+}
+
+#Test("Direct three-word returns read RAX RCX R8 and reserve RDX for stops") {
+    ^w: machine.work_new()
+    w.index = -1
+    machine.register_result(^w, 24, 24, 0, false)
+    assert(w.code == [U8]{0x49, 0x8b, 0x03, 0x49, 0x8b, 0x4b, 0x08, 0x4d, 0x8b, 0x43, 0x10})
+    w.code.clear()
+    machine.register_result(^w, -4, 16, 0, false)
+    assert(w.code == [U8]{0xf3, 0x41, 0x0f, 0x10, 0x03, 0xf3, 0x41, 0x0f, 0x10, 0x4b, 4, 0xf3, 0x41, 0x0f, 0x10, 0x53, 8})
 }

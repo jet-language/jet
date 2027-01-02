@@ -36,7 +36,9 @@ Layouts: struct {
     enum_boxed: [Bool]{[Bool]{}},
     // whether payload_offset/variant_size were computed by lay_enum (false for externally seeded enums)
     enum_payloads_known: [Bool]{[Bool]{}},
-    // Result<T, E>: 8B heap box pointer holding {selector: U64 (1=Ok, 0=Err), payload: max(sz(T), sz(E))}
+    // Inline Results are placed. The aligned payload offset is zero for
+    // non-Results and opaque carriers without a known representation.
+    result_offset: [Int]{[Int]{}},
     result_boxed: [Bool]{[Bool]{}},
     result_box_size: [Int]{[Int]{}},
     // what ends a value (machine.DROP_*, or the symbol of its GLUE_FREE)
@@ -67,23 +69,43 @@ Layouts: struct {
     base: Int{0},
 }
 
-// Whether `T?` is one inline 8-byte word (BuildTypes.jet option_int_payload &
-// option_scalar_payload), not a heap box: Int, Bool, Char, U8/U16/U32, or a
-// payload-free Enum. Signed fixed widths, U64, Float, and all others are boxed.
-option_word: fn(program: check.Program, inner: U32) -> Bool {
-    if inner == check.TYPE_INT || inner == check.TYPE_BOOL || inner == check.TYPE_CHAR { return true }
-    if check.type_sized(inner) {
-        step: Int{inner - check.TYPE_SIZED}
-        return (step & 1) == 0 && step < 6
+// Peel the entire chain so every level reserves a distinct sentinel.
+direct_option_layout: fn(program: check.Program, payload: U32) -> layout_mod.SumLayoutDescriptor {
+    ^inner: payload
+    ^depth: 1
+    loop program.type_kind[Int{inner}] == check.KIND_OPTION {
+        inner = program.type_row[Int{inner}]
+        depth += 1
+        if depth > 254 || depth > program.type_kind.len() { return layout_mod.jet_target_layout_option(.Other) }
     }
+    if inner == check.TYPE_BOOL { return layout_mod.jet_target_layout_native_option(.Boolean, 0, depth) }
+    if inner == check.TYPE_CHAR { return layout_mod.jet_target_layout_native_option(.Character, 0, depth) }
     if program.type_kind[Int{inner}] == check.KIND_ENUM {
         row: Int{program.type_row[Int{inner}]}
-        return program.payload_start[Int{program.enum_start[row]}] == program.payload_start[Int{program.enum_start[row + 1]}]
+        first: Int{program.enum_start[row]}
+        end: Int{program.enum_start[row + 1]}
+        if program.payload_start[first] == program.payload_start[end] {
+            return layout_mod.jet_target_layout_native_option(.Index, end - first, depth)
+        }
     }
     if program.type_kind[Int{inner}] == check.KIND_CORE && program.core_head[Int{program.type_row[Int{inner}]}] == program.heads.ordering {
-        return true
+        return layout_mod.jet_target_layout_native_option(.Index, 3, depth)
     }
-    false
+    if depth != 1 { return layout_mod.jet_target_layout_option(.Other) }
+    if inner == check.TYPE_INT { return layout_mod.jet_target_layout_option(.Exact) }
+    if check.type_sized(inner) {
+        step: Int{inner - check.TYPE_SIZED}
+        if (step & 1) == 0 { return layout_mod.jet_target_layout_option(.Unsigned, 8 << (step >> 1)) }
+    }
+    layout_mod.jet_target_layout_option(.Other)
+}
+
+option_word: fn(program: check.Program, inner: U32) -> Bool {
+    direct_option_layout(program, inner).storage == .Niche
+}
+
+option_none: fn(program: check.Program, inner: U32) -> Int {
+    direct_option_layout(program, inner).sentinel ?? 0
 }
 
 glue: fn(l: Layouts, ty: U32, what: Int) -> Int { machine.symbol(l.base + Int{ty} * GLUES + what, machine.SYM_FUNCTION) }
@@ -115,6 +137,7 @@ lay_ensure: fn(l: ^Layouts, at: Int) {
         l.enum_inline.push(false)
         l.enum_boxed.push(false)
         l.enum_payloads_known.push(false)
+        l.result_offset.push(0)
         l.result_boxed.push(false)
         l.result_box_size.push(0)
         l.drop.push(machine.DROP_NONE)
@@ -146,6 +169,11 @@ lay_seed_external: fn(l: ^Layouts, program: check.Program, ty: U32, size: Int, a
     at: Int{ty}
     lay_ensure(^l, at)
     l.placed[at] = placed
+    if program.type_kind[at] == check.KIND_RESULT && placed {
+        l.result_offset[at] = align
+        l.result_boxed[at] = false
+        l.result_box_size[at] = 0
+    }
     l.enum_inline[at] = enum_inline
     l.enum_boxed[at] = enum_boxed
     l.enum_payloads_known[at] = false
@@ -199,10 +227,10 @@ lay_seed_enum_payloads: fn(l: ^Layouts, program: check.Program, ty: U32, is_inli
             part: program.payload_type[p]
             if part == check.TYPE_NONE || Int{part} >= l.known.len() || (l.known[Int{part}] != LAY_KNOWN && l.known[Int{part}] != 3) { return false }
             psize: l.size[Int{part}]
-            is_pb: !marked && l.placed[Int{part}] && psize > 48
+            is_pb: !marked && l.placed[Int{part}] && psize > layout_mod.JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES
             l.payload_boxed[p] = is_pb
             slot_size: if is_pb { 8 } else { psize }
-            palign: if is_pb || l.placed[Int{part}] { 8 } else { l.align[Int{part}] }
+            palign: if is_pb { 8 } else { l.align[Int{part}] }
             if slot_size > 0 { cursor = (cursor + palign - 1) /% palign * palign }
             l.payload_offset[p] = cursor
             cursor += slot_size
@@ -279,7 +307,11 @@ apply_field_metrics: fn(l: ^Layouts, program: check.Program, fty: U32, args: [U3
         return {ok: true, size: l.size[Int{sub}], align: l.align[Int{sub}], placed: l.placed[Int{sub}]}
     }
     if fk == check.KIND_LIST { return {ok: true, size: 24, align: 8, placed: true} }
-    if fk == check.KIND_OPTION || fk == check.KIND_RESULT || fk == check.KIND_FN { return {ok: true, size: 8, align: 8, placed: false} }
+    if fk == check.KIND_OPTION {
+        bytes: direct_option_layout(program, program.type_row[Int{fty}]).bytes
+        return {ok: true, size: bytes.size, align: bytes.alignment, placed: false}
+    }
+    if fk == check.KIND_FN { return {ok: true, size: 8, align: 8, placed: false} }
     if fk == check.KIND_CORE {
         head: program.core_head[Int{program.type_row[Int{fty}]}]
         if head == program.heads.map || head == program.heads.view || head == program.heads.range { return {ok: true, size: 24, align: 8, placed: true} }
@@ -324,7 +356,7 @@ lay_apply_struct: fn(l: ^Layouts, program: check.Program, ty: U32) -> Bool {
         m: apply_field_metrics(^l, program, raw, args)
         if !m.ok { return false }
         fsizes.push(m.size)
-        faligns.push(if m.placed { 8 } else { m.align })
+        faligns.push(m.align)
     }
     reorder: program.layout_marked.get(base) == None
     placed: layout_mod.jet_target_layout_place(fsizes, faligns, 0, reorder) ?? return false
@@ -470,33 +502,63 @@ lay: fn(l: ^Layouts, program: check.Program, ty: U32) -> Bool {
     if kind == check.KIND_OPTION {
         inner: program.type_row[at]
         if inner == check.TYPE_NONE || !lay(^l, program, inner) { return false }
-        if option_word(program, inner) {
-            if inner == check.TYPE_INT { return lay_set(^l, ty, 8, 8, machine.DROP_INT, 1) }
-            return lay_set(^l, ty, 8, 8, machine.DROP_NONE, 0)
+        plan: direct_option_layout(program, inner)
+        if plan.storage == .Niche {
+            if plan.bytes.size < 8 {
+                l.scalar_kind[at] = Int{machine.KIND_WORD}
+                l.scalar_bits[at] = 8 * plan.bytes.size
+                l.scalar_signed[at] = 0
+            }
+            if plan.bytes.needs_drop { return lay_set(^l, ty, plan.bytes.size, plan.bytes.alignment, machine.DROP_INT, 1) }
+            return lay_set(^l, ty, plan.bytes.size, plan.bytes.alignment, machine.DROP_NONE, 0)
         }
-        return lay_set(^l, ty, 8, 8, free, -1)
+        return lay_set(^l, ty, plan.bytes.size, plan.bytes.alignment, free, -1)
     }
     if kind == check.KIND_RESULT {
         ok_ty: program.type_row[at]
         err_ty: program.argument[at]
-        if err_ty == check.TYPE_NONE || err_ty == check.TYPE_NEVER || err_ty == check.TYPE_UNIT { return false }
-        ok_sz: if ok_ty == check.TYPE_UNIT {
+        if err_ty == check.TYPE_NONE || ok_ty == check.TYPE_NONE { return false }
+        no_ok: ok_ty == check.TYPE_UNIT || ok_ty == check.TYPE_NEVER
+        no_err: err_ty == check.TYPE_UNIT || err_ty == check.TYPE_NEVER
+        ok_sz: if no_ok {
             0
         } else {
-            if ok_ty == check.TYPE_NONE || !lay(^l, program, ok_ty) { return false }
+            if !lay(^l, program, ok_ty) { return false }
             l.size[Int{ok_ty}]
         }
-        if !lay(^l, program, err_ty) { return false }
-        err_sz: l.size[Int{err_ty}]
+        if !no_err && !lay(^l, program, err_ty) { return false }
+        err_sz: if no_err { 0 } else { l.size[Int{err_ty}] }
         payload: if ok_sz > err_sz { ok_sz } else { err_sz }
         aligned: (payload + 7) /% 8 * 8
-        l.result_boxed[at] = true
-        l.result_box_size[at] = 8 + aligned
-        return lay_set(^l, ty, 8, 8, free, -1)
+        ok: if no_ok { layout_mod.jet_target_layout_scalar(0) } else {
+            layout_mod.ByteLayout{size: ok_sz, alignment: l.align[Int{ok_ty}], stride: ok_sz, needs_drop: l.drop[Int{ok_ty}] != machine.DROP_NONE}
+        }
+        err: if no_err { layout_mod.jet_target_layout_scalar(0) } else {
+            layout_mod.ByteLayout{size: err_sz, alignment: l.align[Int{err_ty}], stride: err_sz, needs_drop: l.drop[Int{err_ty}] != machine.DROP_NONE}
+        }
+        plan: layout_mod.jet_target_layout_inline_result(ok, err, l.result_boxed[at], false)
+        l.result_offset[at] = plan.payload_offsets[0]
+        l.result_boxed[at] = plan.storage == .Boxed
+        if plan.storage == .InlineTagged {
+            l.placed[at] = true
+            l.result_box_size[at] = 0
+            return lay_set(^l, ty, plan.bytes.size, plan.bytes.alignment, if plan.bytes.needs_drop { free } else { machine.DROP_NONE }, if plan.bytes.needs_drop { -1 } else { 0 })
+        }
+        if plan.storage != .Boxed || plan.payload_offsets[0] != plan.payload_offsets[1] { return false }
+        l.placed[at] = false
+        l.result_box_size[at] = plan.payload_offsets[0] + aligned
+        return lay_set(^l, ty, plan.bytes.size, plan.bytes.alignment, free, -1)
     }
     if kind == check.KIND_ENUM { return lay_enum(^l, program, ty, row) }
     if kind == check.KIND_STRUCT { return lay_record(^l, program, ty, row) }
     false
+}
+
+direct_never_result: fn(l: Layouts, ok: U32) -> layout_mod.SumLayoutDescriptor {
+    zero: layout_mod.jet_target_layout_scalar(0)
+    if ok == check.TYPE_UNIT { return layout_mod.jet_target_layout_inline_result(zero, zero) }
+    arm: layout_mod.ByteLayout{size: l.size[Int{ok}], alignment: l.align[Int{ok}], stride: l.size[Int{ok}]}
+    layout_mod.jet_target_layout_inline_result(arm, zero)
 }
 
 // Unit enum: 1 word (0-based variant index).
@@ -527,7 +589,7 @@ lay_enum: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
             part: program.payload_type[p]
             if part == check.TYPE_NONE || !lay(^l, program, part) { return false }
             psize: l.size[Int{part}]
-            is_boxed: !marked && l.placed[Int{part}] && psize > 48
+            is_boxed: !marked && l.placed[Int{part}] && psize > layout_mod.JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES
             l.payload_boxed[p] = is_boxed
             if is_boxed {
                 any_boxed = true
@@ -537,7 +599,7 @@ lay_enum: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
             if l.drop[Int{part}] != machine.DROP_NONE { has_drop = true }
             if l.needs_settle[Int{part}] { settle_needed = true }
             slot_size: if is_boxed { 8 } else { psize }
-            palign: if is_boxed || l.placed[Int{part}] { 8 } else { l.align[Int{part}] }
+            palign: if is_boxed { 8 } else { l.align[Int{part}] }
             if slot_size > 0 { cursor = (cursor + palign - 1) /% palign * palign }
             l.payload_offset[p] = cursor
             cursor += slot_size
@@ -548,11 +610,12 @@ lay_enum: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
     }
     at: Int{ty}
     free: glue(l, ty, GLUE_FREE)
-    if !marked && !any_boxed && widest <= 64 {
+    plan: layout_mod.jet_target_layout_sum(widest, has_drop, end - first, marked || any_boxed, false)
+    if plan.storage == .InlineTagged {
         l.placed[at] = true
         l.enum_inline[at] = true
         l.enum_payloads_known[at] = true
-        ok: lay_set(^l, ty, widest, 8, if has_drop { free } else { machine.DROP_NONE }, if has_drop { -1 } else { 0 })
+        ok: lay_set(^l, ty, plan.bytes.size, plan.bytes.alignment, if has_drop { free } else { machine.DROP_NONE }, if has_drop { -1 } else { 0 })
         l.needs_settle[at] = settle_needed
         return ok
     }
@@ -568,7 +631,7 @@ lay_enum: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
     }
     l.enum_boxed[at] = true
     l.enum_payloads_known[at] = true
-    lay_set(^l, ty, 8, 8, free, -1)
+    lay_set(^l, ty, plan.bytes.size, plan.bytes.alignment, free, -1)
 }
 
 // Anonymous tuples and `#Layout` structs keep declaration order (BuildTypes.jet:1834, 1876);
@@ -598,7 +661,7 @@ lay_record: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
         loop field in first..<end {
             part: Int{program.field_type[field]}
             boxed: field_is_boxed(l, field)
-            falign: if boxed || l.placed[part] { 8 } else { l.align[part] }
+            falign: if boxed { 8 } else { l.align[part] }
             fsize: if boxed { 8 } else { l.size[part] }
             if fsize > 0 && falign > 1 { at = (at + falign - 1) /% falign * falign }
             l.offset[field] = at
@@ -610,7 +673,7 @@ lay_record: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
             loop field in first..<end {
                 part: Int{program.field_type[field]}
                 boxed: field_is_boxed(l, field)
-                falign: if boxed || l.placed[part] { 8 } else { l.align[part] }
+                falign: if boxed { 8 } else { l.align[part] }
                 if falign != align { skip }
                 fsize: if boxed { 8 } else { l.size[part] }
                 if fsize > 0 && falign > 1 { at = (at + falign - 1) /% falign * falign }
@@ -629,3 +692,33 @@ lay_record: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
 }
 
 machine: module {}
+
+#Test("Direct compact Option storage distinguishes nested absence and leaves String boxed") {
+    ^program: check.program_empty()
+    loop _ in 0..<64 {
+        program.type_kind.push(U8{0})
+        program.type_row.push(U32{0})
+    }
+    program.type_kind.push(check.KIND_OPTION)
+    program.type_row.push(check.TYPE_BOOL)
+    program.type_kind.push(check.KIND_OPTION)
+    program.type_row.push(U32{64})
+    program.type_kind.push(check.KIND_OPTION)
+    program.type_row.push(check.TYPE_CHAR)
+    program.type_kind.push(check.KIND_ENUM)
+    program.type_row.push(U32{0})
+    program.enum_start.push(U32{3})
+    loop _ in 0..<3 { program.payload_start.push(U32{0}) }
+    ^layouts: feed.Layouts{}
+    assert(feed.lay(^layouts, program, U32{65}))
+    assert(feed.lay(^layouts, program, U32{66}))
+    assert_eq(layouts.size[64], 1)
+    assert_eq(layouts.size[65], 1)
+    assert_eq(layouts.size[66], 4)
+    assert_eq(feed.option_none(program, check.TYPE_BOOL), 2)
+    assert_eq(feed.option_none(program, U32{64}), 3)
+    assert_eq(feed.option_none(program, check.TYPE_CHAR), 1114112)
+    assert_eq(feed.option_none(program, U32{67}), 3)
+    assert_eq(feed.direct_option_layout(program, U32{67}).bytes.size, 1)
+    assert(!feed.option_word(program, check.TYPE_STRING))
+}
