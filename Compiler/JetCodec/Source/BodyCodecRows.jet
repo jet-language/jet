@@ -55,7 +55,31 @@ body_codec_put_uvarint: fn(out: ^shared.BodyCodecOut, value: Int) {
 // -1 is not a uvarint; it marks truncation exactly at the record boundary.
 #Inline body_codec_next: fn(bytes: [U8], at: ^Int, end: Int) -> Int {
     start: at
-    if start >= end { return -1 }
+    if start < 0 || start >= end { return -1 }
+    if end <= bytes.len() {
+        #Raw("0 <= start < end <= bytes.len() is checked; each subsequent offset is checked < end") {
+            #Unchecked(bounds) {
+                first: Int{bytes[start]}
+                if first < 128 {
+                    at = start + 1
+                    return first
+                }
+                if start + 1 >= end { at = end; return -1 }
+                second: Int{bytes[start + 1]}
+                low: (first & 127) | ((second & 127) << 7)
+                if second < 128 {
+                    at = start + 2
+                    return low
+                }
+                if start + 2 >= end { at = end; return -1 }
+                third: Int{bytes[start + 2]}
+                at = start + 3
+                value: low | ((third & 127) << 14)
+                if third < 128 { return value }
+                return body_codec_uvarint_tail(bytes, ^at, end, value)
+            }
+        }
+    }
     first: Int{bytes[start]}
     if first < 128 {
         at = start + 1

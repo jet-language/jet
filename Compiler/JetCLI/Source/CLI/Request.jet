@@ -4913,11 +4913,38 @@ priv maybe_core_jci_lend: fn(want: Bool) -> CoreJCILent? {
     core_jci_lend()
 }
 
+priv core_bodies_lent_missing: fn() -> CoreBodiesLent {
+    CoreBodiesLent{bodies: None, records_at: None, problem: Val("this jet's Core bodies part `{CORE_BODIES_FILE}` has no header a compile reads")}
+}
+
 priv core_bodies_lend_prepare: fn() -> CoreBodiesLent {
+    part: loader_mod.x64_image_part_file("{RUNTIME_PART_PREFIX}{CORE_BODIES_FILE}")
+    if part == .Val(found) && found.size >= 64 {
+        probe_len: min(found.size, 512)
+        probe: loader_mod.x64_self_read(found.at, probe_len) ?? return core_bodies_lent_missing()
+        head: core_bodies.head3(probe, total_size: found.size) ?? return core_bodies_lent_missing()
+        keys_end: if head.count == 0 {
+            head.table
+        } else {
+            rec0_pos: head.table + core_bodies.OFFSET_BYTES
+            rec0_off: if rec0_pos + core_bodies.OFFSET_BYTES <= probe.len() {
+                core_bodies.word2(probe, rec0_pos)
+            } else {
+                rec0_buf: loader_mod.x64_self_read(found.at + rec0_pos, core_bodies.OFFSET_BYTES) ?? return core_bodies_lent_missing()
+                if rec0_buf.len() < core_bodies.OFFSET_BYTES { return core_bodies_lent_missing() }
+                core_bodies.word2(rec0_buf, 0)
+            }
+            keys_start: head.table + head.count * core_bodies.ENTRY_BYTES
+            if rec0_off < keys_start || rec0_off > found.size { return core_bodies_lent_missing() }
+            rec0_off
+        }
+        header_bytes: loader_mod.x64_self_read(found.at, keys_end) ?? return core_bodies_lent_missing()
+        bodies: core_bodies.read_header(^^header_bytes, found.size) ?? return core_bodies_lent_missing()
+        return CoreBodiesLent{bodies: Val(^^bodies), records_at: Val(found.at), problem: None}
+    }
     lent: runtime_part(CORE_BODIES_FILE)
     size: lent.len()
-    bodies: core_bodies.read3(^^lent) ?? return CoreBodiesLent{bodies: None, records_at: None, problem: Val("this jet's Core bodies part `{CORE_BODIES_FILE}` has no header a compile reads")}
-    part: loader_mod.x64_image_part_file("{RUNTIME_PART_PREFIX}{CORE_BODIES_FILE}")
+    bodies: core_bodies.read3(^^lent) ?? return core_bodies_lent_missing()
     if part == .Val(found) && found.size == size {
         return CoreBodiesLent{bodies: Val(^^bodies), records_at: Val(found.at), problem: None}
     }
@@ -5774,14 +5801,13 @@ core_bodies_context: fn(context: String, profile: String) -> String {
 // is jet's own defect.
 core_bodies_lend: fn(request: ^shared4.CompileRequest) -> String? {
     if request.deep_checks.all || request.deep_checks.scopes.len() > 0 { return None }
-    lent: runtime_part(CORE_BODIES_FILE)
-    size: lent.len()
-    ^bodies: core_bodies.read3(^^lent) ?? return Val("this jet's Core bodies part `{CORE_BODIES_FILE}` has no header a compile reads")
-    bodies.head.context = core_bodies_context(bodies.head.context, request.profile)
-    part: loader_mod.x64_image_part_file("{RUNTIME_PART_PREFIX}{CORE_BODIES_FILE}")
-    request.host_hooks.core_bodies = Val(^^bodies)
-    if part == .Val(found) && found.size == size {
-        request.host_hooks.core_bodies_records = Val(CoreBodiesRecords{at: found.at})
+    lent: core_bodies_lend_prepare()
+    if ^^lent.problem == .Val(problem) { return Val(problem) }
+    if ^^lent.bodies == .Val(bodies) {
+        ^b: ^^bodies
+        b.head.context = core_bodies_context(b.head.context, request.profile)
+        request.host_hooks.core_bodies = Val(^^b)
+        request.host_hooks.core_bodies_records = if lent.records_at == .Val(offset) { Val(CoreBodiesRecords{at: offset}) } else { None }
     }
     None
 }

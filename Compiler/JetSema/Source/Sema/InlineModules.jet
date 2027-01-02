@@ -115,6 +115,7 @@ inline_mapped_name: fn(rewrite: shared3.InlineRewrite, name: String) -> String {
 }
 
 inline_mapped_names: fn(ast_names: ^names_mod.NameTable, rewrite: shared3.InlineRewrite, names: [foundation.NamedSpan]) -> [foundation.NamedSpan] {
+    if names.len() == 0 || names_mod.name_count(rewrite.types.names) <= 1 { return names.copy() }
     mapped: [loop entry in names { foundation.NamedSpan{name: names_mod.name_intern(^ast_names, inline_mapped_name(rewrite, names_mod.ast_name_text(ast_names, entry.name))), span: entry.span} }]
     mapped
 }
@@ -350,6 +351,10 @@ inline_is_local: fn(rewrite: shared3.InlineRewrite, name: String) -> Bool {
 // Calls and first-class reads share one lexical function binding.
 inline_function_name: fn(rewrite: shared3.InlineRewrite, name: String) -> String? {
     if inline_is_local(rewrite, name) { return None }
+    inline_function_name_nonlocal(rewrite, name)
+}
+
+inline_function_name_nonlocal: fn(rewrite: shared3.InlineRewrite, name: String) -> String? {
     if names_mod.name_find(rewrite.siblings, name) != None {
         return Val(shared3.inline_member_name(rewrite.sibling_module, name))
     }
@@ -370,9 +375,11 @@ inline_type_path: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTab
             member: foundation.ast_expr_field(tables, base).member
             span: foundation.ast_expr_field(tables, base).span
             node: foundation.ast_expr_field(tables, base).id
-            if inline_is_local(rewrite, names_mod.ast_name_text(ast_names, alias)) { return None }
-            if shared3.inline_type_of(rewrite.types, "{names_mod.ast_name_text(ast_names, alias)}.{names_mod.ast_name_text(ast_names, member)}") == .Val(.Named(name)) {
-                inline_private_type(^rewrite, "{names_mod.ast_name_text(ast_names, alias)}.{names_mod.ast_name_text(ast_names, member)}", span)
+            alias_text: names_mod.ast_name_text(ast_names, alias)
+            if inline_is_local(rewrite, alias_text) { return None }
+            full: "{alias_text}.{names_mod.ast_name_text(ast_names, member)}"
+            if shared3.inline_type_of(rewrite.types, full) == .Val(.Named(name)) {
+                inline_private_type(^rewrite, full, span)
                 interned_name_936_0: names_mod.name_intern(^ast_names, name)
                 return Val(foundation.ast_add_expr_ident(^tables, interned_name_936_0, span, node))
             }
@@ -383,6 +390,10 @@ inline_type_path: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTab
 
 inline_surface: fn(rewrite: shared3.InlineRewrite, name: String) -> Int? {
     if inline_is_local(rewrite, name) { return None }
+    inline_surface_nonlocal(rewrite, name)
+}
+
+inline_surface_nonlocal: fn(rewrite: shared3.InlineRewrite, name: String) -> Int? {
     loop (row, surface) in rewrite.modules {
         if surface.name == name { return Val(row) }
     }
@@ -757,11 +768,12 @@ inline_rewrite_or_fallback: fn(ast_names: ^names_mod.NameTable, tables: ^foundat
 inline_rewrite_lambda: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, lambda: foundation.Lambda) -> foundation.Lambda {
     ^updated: lambda
     saved: rewrite.locals.len()
+    has_types: shared3.inline_has_type_rewrites(rewrite)
     loop index in 0..<updated.params.len() {
-        updated.params[index].ty = shared3.inline_rewrite_optional_type(rewrite, updated.params[index].ty)
-        rewrite.locals.push(names_mod.ast_name_text(ast_names, updated.params[index].name))
+        if has_types { updated.params[index].ty = shared3.inline_rewrite_optional_type(rewrite, updated.params[index].ty) }
+        shared3.inline_push_local_name(ast_names, ^rewrite, updated.params[index].name)
     }
-    updated.result = shared3.inline_rewrite_optional_type(rewrite, lambda.result)
+    if has_types { updated.result = shared3.inline_rewrite_optional_type(rewrite, lambda.result) }
     updated.body = if lambda.body == {
         .Expr(value) -> foundation.LambdaBody.Expr{value: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)}
         .Block(body) -> foundation.LambdaBody.Block{body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)}
@@ -1039,8 +1051,8 @@ inline_private_step: fn(ast_names: ^names_mod.NameTable, rewrite: shared3.Inline
 inline_declare_names: fn(ast_names: names_mod.NameTable, rewrite: ^shared3.InlineRewrite, names: [foundation.BindName]) {
     loop field in names {
         if field.rename == {
-            .Val(rename) -> { rewrite.locals.push(names_mod.ast_name_text(ast_names, rename.name)) }
-            .None -> rewrite.locals.push(names_mod.ast_name_text(ast_names, field.name))
+            .Val(rename) -> { shared3.inline_push_local_name(ast_names, ^rewrite, rename.name) }
+            .None -> shared3.inline_push_local_name(ast_names, ^rewrite, field.name)
         }
     }
 }
@@ -1062,7 +1074,7 @@ inline_declare_condition: fn(ast_names: names_mod.NameTable, tables: foundation.
 }
 
 inline_declare_binding: fn(ast_names: names_mod.NameTable, rewrite: ^shared3.InlineRewrite, binding: foundation.Binding) {
-    rewrite.locals.push(names_mod.ast_name_text(ast_names, binding.name))
+    shared3.inline_push_local_name(ast_names, ^rewrite, binding.name)
     if binding.pattern == .Val(pattern) {
         names: if pattern == {
             .Struct(_, _, fields, _, _) -> fields
@@ -1107,6 +1119,7 @@ inline_rewrite_binding: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.
 // `geo.Point`) and a struct pattern's head (`geo.Point{x, y}`). A bare arm
 // (`.Point`) stays as written, since it may name an enum case.
 inline_rewrite_pattern: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: shared3.InlineRewrite, pattern: foundation.PatternNode) -[]> foundation.PatternNode {
+    if names_mod.name_count(rewrite.types.names) <= 1 { return pattern }
     if foundation.ast_pattern_kind(tables, pattern) == {
         .Variant -> {
             variant: foundation.ast_pattern_variant(tables, pattern).variant
@@ -1262,16 +1275,17 @@ inline_rewrite_place: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AS
         // it does (sema_inline_bind_constants); a name that reads as a
         // compile-time value is no place, so it stays as written.
         kind == .Ident -> {
-            ident_view: foundation.ast_expr_ident(tables, place)
-            text: names_mod.ast_name_text(ast_names, ident_view.name)
-            span: ident_view.span
+            p_row: Int{place.id - tables.expr_base}
+            p_name: names_mod.Name{id: tables.expr_a[p_row]}
+            if (shared3.inline_interest_mask(rewrite, Int{p_name.id}) & shared3.INLINE_INTEREST_VALUE) == U8{0} {
+                return place
+            }
+            text: names_mod.ast_name_text(ast_names, p_name)
+            span: foundation.Span{start: Int{tables.expr_span_start[p_row]}, end: Int{tables.expr_span_end[p_row]}}
             if !inline_is_local(rewrite, text) && shared3.inline_value_of(rewrite.values, text) == .Val(member) && foundation.ast_expr_kind(tables, member) == .Ident {
                 return inline_value_at(ast_names, ^tables, member, span)
             }
-            // copy: the rewrite walks the module program by borrowed payload views (Jet has no
-            // consuming match), so an unchanged assigned name is copied into the rebuilt program,
-            // while the caller's program keeps the original.
-            place.copy()
+            place
         }
         // copy: as an unchanged assigned name above.
         else -> place.copy()
@@ -1279,15 +1293,26 @@ inline_rewrite_place: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AS
 }
 
 inline_rewrite_stmt: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, stmt: foundation.StmtNode) -> foundation.StmtNode {
-    if foundation.ast_stmt_kind(tables, stmt) == {
+    stmt_row: Int{stmt.id - tables.stmt_base}
+    if tables.stmt_tag[stmt_row] == {
         .Expr -> {
-            expr_view: foundation.ast_stmt_expr(tables, stmt)
-            value: expr_view.expr
+            value: foundation.ExprNode{id: tables.stmt_a[stmt_row]}
             expr_expr: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if expr_expr.id == value.id { return stmt }
             views.ast_add_stmt_expr(^tables, expr_expr)
         }
         .Val -> {
+            b_row: Int{tables.stmt_a[stmt_row]}
+            if tables.bindings[b_row].extra == U32{0} {
+                orig_init: tables.bindings[b_row].init
+                b_name: tables.bindings[b_row].name
+                mapped_init: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig_init)
+                shared3.inline_push_local_name(ast_names, ^rewrite, b_name)
+                if mapped_init.id == orig_init.id { return stmt }
+                ^binding: foundation.ast_stmt_val(tables, stmt).binding
+                binding.init = mapped_init
+                return views.ast_add_stmt_val(^tables, ^^binding)
+            }
             val_view: foundation.ast_stmt_val(tables, stmt)
             binding: val_view.binding
             mapped: inline_rewrite_binding(^ast_names, ^tables, ^rewrite, binding)
@@ -1296,15 +1321,14 @@ inline_rewrite_stmt: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             views.ast_add_stmt_val(^tables, mapped)
         }
         .Assign -> {
-            assign_view: foundation.ast_stmt_assign(tables, stmt)
-            place: assign_view.place
-            op: assign_view.op
-            op_span: assign_view.op_span
-            value: assign_view.value
+            ebase: Int{tables.stmt_a[stmt_row]}
+            place: foundation.ExprNode{id: tables.extra[ebase + 0]}
+            value: foundation.ExprNode{id: tables.extra[ebase + 4]}
             assign_place: inline_rewrite_place(^ast_names, ^tables, ^rewrite, place)
             assign_value: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if assign_place.id == place.id && assign_value.id == value.id { return stmt }
-            views.ast_add_stmt_assign(^tables, assign_place, op, op_span, assign_value)
+            assign_view: foundation.ast_stmt_assign(tables, stmt)
+            views.ast_add_stmt_assign(^tables, assign_place, assign_view.op, assign_view.op_span, assign_value)
         }
         .Return -> {
             return_view: foundation.ast_stmt_return(tables, stmt)
@@ -1315,26 +1339,128 @@ inline_rewrite_stmt: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             views.ast_add_stmt_return(^tables, return_value, span)
         }
         .Switch -> {
-            subject: foundation.ast_stmt_switch(tables, stmt).subject
-            arms: foundation.ast_stmt_switch(tables, stmt).arms
-            else_body: views.ast_list_owned(foundation.ast_stmt_switch(tables, stmt).else_body)
-            span: foundation.ast_stmt_switch(tables, stmt).span
+            ebase: Int{tables.stmt_a[stmt_row]}
+            subject: foundation.ExprNode{id: tables.extra[ebase + 0]}
+            arm_start: Int{tables.extra[ebase + 1]}
+            arm_len: Int{tables.extra[ebase + 2]}
+            else_start_raw: tables.extra[ebase + 3]
+            else_len: Int{tables.extra[ebase + 4]}
+            span: foundation.Span{start: Int{tables.extra[ebase + 5]}, end: Int{tables.extra[ebase + 6]}}
             switch_subject: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, subject)
-            switch_arms: inline_rewrite_arms(^ast_names, ^tables, ^rewrite, arms)
-            switch_else_body: inline_rewrite_optional_body(^ast_names, ^tables, ^rewrite, else_body)
-            if switch_subject.id == subject.id && inline_same_arms(arms, switch_arms) && inline_same_optional_body(else_body, switch_else_body) { return stmt }
-            views.ast_add_stmt_switch(^tables, switch_subject, switch_arms, switch_else_body, span)
+            ^arms_changed: false
+            ^new_arms: [foundation.SwitchArm]{}
+            loop ai in 0..<arm_len {
+                arm_cond: tables.list_switch_arm[arm_start + ai].cond
+                arm_body_start: Int{tables.list_switch_arm[arm_start + ai].body.start}
+                arm_body_len: Int{tables.list_switch_arm[arm_start + ai].body.len}
+                saved: rewrite.locals.len()
+                mapped_cond: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, arm_cond)
+                inline_declare_condition(ast_names, tables, ^rewrite, arm_cond)
+                arm_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, arm_body_start, arm_body_len)
+                shared3.inline_restore_locals(^rewrite, saved)
+                if !arms_changed && (mapped_cond.id != arm_cond.id || arm_res.changed) {
+                    arms_changed = true
+                    new_arms.try_reserve(arm_len) !! ()
+                    loop aj in 0..<ai {
+                        prev_arm: tables.list_switch_arm[arm_start + aj]
+                        ps: Int{prev_arm.body.start}
+                        pl: Int{prev_arm.body.len}
+                        prev_body: [loop k in 0..<pl { tables.list_stmt[ps + k] }]
+                        new_arms.push(foundation.SwitchArm{cond: prev_arm.cond, body: ^^prev_body, span: prev_arm.span, through: prev_arm.through.copy()})
+                    }
+                }
+                if arms_changed {
+                    cur_arm: tables.list_switch_arm[arm_start + ai]
+                    body_vec: if arm_res.changed { ^^arm_res.stmts } else { [loop k in 0..<arm_body_len { tables.list_stmt[arm_body_start + k] }] }
+                    new_arms.push(foundation.SwitchArm{cond: mapped_cond, body: ^^body_vec, span: cur_arm.span, through: cur_arm.through.copy()})
+                }
+            }
+            ^else_changed: false
+            ^new_else: [foundation.StmtNode]?{None}
+            if else_start_raw != foundation.AST_NO_RANGE {
+                es: Int{else_start_raw}
+                else_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, es, else_len)
+                else_changed = else_res.changed
+                if else_changed { new_else = Val(^^else_res.stmts) }
+            }
+            if switch_subject.id == subject.id && !arms_changed && !else_changed { return stmt }
+            if !arms_changed {
+                new_arms.try_reserve(arm_len) !! ()
+                loop ai in 0..<arm_len {
+                    cur_arm: tables.list_switch_arm[arm_start + ai]
+                    bs: Int{cur_arm.body.start}
+                    bl: Int{cur_arm.body.len}
+                    body_vec: [loop k in 0..<bl { tables.list_stmt[bs + k] }]
+                    new_arms.push(foundation.SwitchArm{cond: cur_arm.cond, body: ^^body_vec, span: cur_arm.span, through: cur_arm.through.copy()})
+                }
+            }
+            if else_start_raw != foundation.AST_NO_RANGE && !else_changed {
+                es: Int{else_start_raw}
+                new_else = Val([loop k in 0..<else_len { tables.list_stmt[es + k] }])
+            }
+            views.ast_add_stmt_switch(^tables, switch_subject, ^^new_arms, ^^new_else, span)
         }
         .ComptimeSwitch -> {
-            subject: foundation.ast_stmt_comptime_switch(tables, stmt).subject
-            arms: foundation.ast_stmt_comptime_switch(tables, stmt).arms
-            else_body: views.ast_list_owned(foundation.ast_stmt_comptime_switch(tables, stmt).else_body)
-            span: foundation.ast_stmt_comptime_switch(tables, stmt).span
+            ebase: Int{tables.stmt_a[stmt_row]}
+            subject: foundation.ExprNode{id: tables.extra[ebase + 0]}
+            arm_start: Int{tables.extra[ebase + 1]}
+            arm_len: Int{tables.extra[ebase + 2]}
+            else_start_raw: tables.extra[ebase + 3]
+            else_len: Int{tables.extra[ebase + 4]}
+            span: foundation.Span{start: Int{tables.extra[ebase + 5]}, end: Int{tables.extra[ebase + 6]}}
             comptime_switch_subject: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, subject)
-            comptime_switch_arms: inline_rewrite_arms(^ast_names, ^tables, ^rewrite, arms)
-            comptime_switch_else_body: inline_rewrite_optional_body(^ast_names, ^tables, ^rewrite, else_body)
-            if comptime_switch_subject.id == subject.id && inline_same_arms(arms, comptime_switch_arms) && inline_same_optional_body(else_body, comptime_switch_else_body) { return stmt }
-            views.ast_add_stmt_comptime_switch(^tables, comptime_switch_subject, comptime_switch_arms, comptime_switch_else_body, span)
+            ^arms_changed: false
+            ^new_arms: [foundation.SwitchArm]{}
+            loop ai in 0..<arm_len {
+                arm_cond: tables.list_switch_arm[arm_start + ai].cond
+                arm_body_start: Int{tables.list_switch_arm[arm_start + ai].body.start}
+                arm_body_len: Int{tables.list_switch_arm[arm_start + ai].body.len}
+                saved: rewrite.locals.len()
+                mapped_cond: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, arm_cond)
+                inline_declare_condition(ast_names, tables, ^rewrite, arm_cond)
+                arm_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, arm_body_start, arm_body_len)
+                shared3.inline_restore_locals(^rewrite, saved)
+                if !arms_changed && (mapped_cond.id != arm_cond.id || arm_res.changed) {
+                    arms_changed = true
+                    new_arms.try_reserve(arm_len) !! ()
+                    loop aj in 0..<ai {
+                        prev_arm: tables.list_switch_arm[arm_start + aj]
+                        ps: Int{prev_arm.body.start}
+                        pl: Int{prev_arm.body.len}
+                        prev_body: [loop k in 0..<pl { tables.list_stmt[ps + k] }]
+                        new_arms.push(foundation.SwitchArm{cond: prev_arm.cond, body: ^^prev_body, span: prev_arm.span, through: prev_arm.through.copy()})
+                    }
+                }
+                if arms_changed {
+                    cur_arm: tables.list_switch_arm[arm_start + ai]
+                    body_vec: if arm_res.changed { ^^arm_res.stmts } else { [loop k in 0..<arm_body_len { tables.list_stmt[arm_body_start + k] }] }
+                    new_arms.push(foundation.SwitchArm{cond: mapped_cond, body: ^^body_vec, span: cur_arm.span, through: cur_arm.through.copy()})
+                }
+            }
+            ^else_changed: false
+            ^new_else: [foundation.StmtNode]?{None}
+            if else_start_raw != foundation.AST_NO_RANGE {
+                es: Int{else_start_raw}
+                else_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, es, else_len)
+                else_changed = else_res.changed
+                if else_changed { new_else = Val(^^else_res.stmts) }
+            }
+            if comptime_switch_subject.id == subject.id && !arms_changed && !else_changed { return stmt }
+            if !arms_changed {
+                new_arms.try_reserve(arm_len) !! ()
+                loop ai in 0..<arm_len {
+                    cur_arm: tables.list_switch_arm[arm_start + ai]
+                    bs: Int{cur_arm.body.start}
+                    bl: Int{cur_arm.body.len}
+                    body_vec: [loop k in 0..<bl { tables.list_stmt[bs + k] }]
+                    new_arms.push(foundation.SwitchArm{cond: cur_arm.cond, body: ^^body_vec, span: cur_arm.span, through: cur_arm.through.copy()})
+                }
+            }
+            if else_start_raw != foundation.AST_NO_RANGE && !else_changed {
+                es: Int{else_start_raw}
+                new_else = Val([loop k in 0..<else_len { tables.list_stmt[es + k] }])
+            }
+            views.ast_add_stmt_comptime_switch(^tables, comptime_switch_subject, ^^new_arms, ^^new_else, span)
         }
         .Jump -> {
             jump_view: foundation.ast_stmt_jump(tables, stmt)
@@ -1350,26 +1476,32 @@ inline_rewrite_stmt: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             }
         }
         .Loop -> {
-            loop_view: foundation.ast_stmt_loop(tables, stmt)
-            head: loop_view.head.copy()
-            body: foundation.ast_view_owned(loop_view.body)
-            span: loop_view.span
-            arrow_body: loop_view.arrow_body
-            label: loop_view.label
+            ebase: Int{tables.stmt_a[stmt_row]}
+            head_row: Int{tables.extra[ebase + 0]}
+            body_start: Int{tables.extra[ebase + 1]}
+            body_len: Int{tables.extra[ebase + 2]}
+            head: tables.loop_heads[head_row].copy()
             if head == {
                 .Forever -> {
-                    loop_body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-                    if inline_same_stmts(body, loop_body) { return stmt }
-                    views.ast_add_stmt_loop(^tables, foundation.LoopHead.Forever, loop_body, span, arrow_body, label)
+                    body_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, body_start, body_len)
+                    if !body_res.changed { return stmt }
+                    span: foundation.ast_stmt_loop(tables, stmt).span
+                    arrow_body: foundation.ast_stmt_loop(tables, stmt).arrow_body
+                    label: foundation.ast_stmt_loop(tables, stmt).label
+                    views.ast_add_stmt_loop(^tables, foundation.LoopHead.Forever, ^^body_res.stmts, span, arrow_body, label)
                 }
                 .While(cond) -> {
                     while_cond: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, cond)
                     saved: rewrite.locals.len()
                     inline_declare_condition(ast_names, tables, ^rewrite, cond)
-                    while_body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
+                    body_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, body_start, body_len)
                     shared3.inline_restore_locals(^rewrite, saved)
-                    if while_cond.id == cond.id && inline_same_stmts(body, while_body) { return stmt }
-                    views.ast_add_stmt_loop(^tables, foundation.LoopHead.While{cond: while_cond}, while_body, span, arrow_body, label)
+                    if while_cond.id == cond.id && !body_res.changed { return stmt }
+                    span: foundation.ast_stmt_loop(tables, stmt).span
+                    arrow_body: foundation.ast_stmt_loop(tables, stmt).arrow_body
+                    label: foundation.ast_stmt_loop(tables, stmt).label
+                    while_body: if body_res.changed { ^^body_res.stmts } else { [loop k in 0..<body_len { tables.list_stmt[body_start + k] }] }
+                    views.ast_add_stmt_loop(^tables, foundation.LoopHead.While{cond: while_cond}, ^^while_body, span, arrow_body, label)
                 }
                 .For(var, var_span, var2, kind, auto_vectorization) -> {
                     ^kind_changed: false
@@ -1395,12 +1527,16 @@ inline_rewrite_stmt: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
                         }
                     }
                     saved: rewrite.locals.len()
-                    rewrite.locals.push(names_mod.ast_name_text(ast_names, var))
-                    if var2 == .Val(second) { rewrite.locals.push(names_mod.ast_name_text(ast_names, second.name)) }
-                    mapped_body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
+                    shared3.inline_push_local_name(ast_names, ^rewrite, var)
+                    if var2 == .Val(second) { shared3.inline_push_local_name(ast_names, ^rewrite, second.name) }
+                    body_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, body_start, body_len)
                     shared3.inline_restore_locals(^rewrite, saved)
-                    if !kind_changed && inline_same_stmts(body, mapped_body) { return stmt }
-                    views.ast_add_stmt_loop(^tables, foundation.LoopHead.For{var: var, var_span: var_span, var2: var2, kind: mapped_kind, auto_vectorization: auto_vectorization}, mapped_body, span, arrow_body, label)
+                    if !kind_changed && !body_res.changed { return stmt }
+                    span: foundation.ast_stmt_loop(tables, stmt).span
+                    arrow_body: foundation.ast_stmt_loop(tables, stmt).arrow_body
+                    label: foundation.ast_stmt_loop(tables, stmt).label
+                    mapped_body: if body_res.changed { ^^body_res.stmts } else { [loop k in 0..<body_len { tables.list_stmt[body_start + k] }] }
+                    views.ast_add_stmt_loop(^tables, foundation.LoopHead.For{var: var, var_span: var_span, var2: var2, kind: mapped_kind, auto_vectorization: auto_vectorization}, ^^mapped_body, span, arrow_body, label)
                 }
                 .Counted(init, cond, step) -> {
                     saved: rewrite.locals.len()
@@ -1409,19 +1545,22 @@ inline_rewrite_stmt: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
                     mapped_cond: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, cond)
                     ^mapped_step: foundation.StmtNode?{None}
                     if step == .Val(value) { mapped_step = Val(inline_rewrite_stmt(^ast_names, ^tables, ^rewrite, value)) }
-                    mapped_body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
+                    body_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, body_start, body_len)
                     shared3.inline_restore_locals(^rewrite, saved)
-                    if init.ty == None && init.meta == None && init.pattern == None && init.markers.len() == 0 && mapped_init.init.id == init.init.id && mapped_cond.id == cond.id && inline_same_optional_stmt(step, mapped_step) && inline_same_stmts(body, mapped_body) { return stmt }
-                    views.ast_add_stmt_loop(^tables, foundation.LoopHead.Counted{init: mapped_init, cond: mapped_cond, step: mapped_step}, mapped_body, span, arrow_body, label)
+                    if init.ty == None && init.meta == None && init.pattern == None && init.markers.len() == 0 && mapped_init.init.id == init.init.id && mapped_cond.id == cond.id && inline_same_optional_stmt(step, mapped_step) && !body_res.changed { return stmt }
+                    span: foundation.ast_stmt_loop(tables, stmt).span
+                    arrow_body: foundation.ast_stmt_loop(tables, stmt).arrow_body
+                    label: foundation.ast_stmt_loop(tables, stmt).label
+                    mapped_body: if body_res.changed { ^^body_res.stmts } else { [loop k in 0..<body_len { tables.list_stmt[body_start + k] }] }
+                    views.ast_add_stmt_loop(^tables, foundation.LoopHead.Counted{init: mapped_init, cond: mapped_cond, step: mapped_step}, ^^mapped_body, span, arrow_body, label)
                 }
             }
         }
         .Marked -> {
-            marked_view: foundation.ast_stmt_marked(tables, stmt)
-            marker: marked_view.marker.copy()
-            kind: marked_view.kind.copy()
-            body: foundation.ast_view_owned(marked_view.body)
-            span: marked_view.span
+            ebase: Int{tables.stmt_a[stmt_row]}
+            body_start: Int{tables.extra[ebase + 2]}
+            body_len: Int{tables.extra[ebase + 3]}
+            kind: tables.marked_kinds[Int{tables.extra[ebase + 1]}].copy()
             ^kind_changed: false
             mapped_kind: if kind == {
                 .Unsafe(audit, audit_expr) -> {
@@ -1450,95 +1589,139 @@ inline_rewrite_stmt: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
                 }
                 .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> kind.copy()
             }
-            mapped_body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            if !kind_changed && inline_same_stmts(body, mapped_body) { return stmt }
-            views.ast_add_stmt_marked(^tables, marker, mapped_kind, mapped_body, span)
+            body_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, body_start, body_len)
+            if !kind_changed && !body_res.changed { return stmt }
+            marker: foundation.ast_stmt_marked(tables, stmt).marker.copy()
+            span: foundation.ast_stmt_marked(tables, stmt).span
+            mapped_body: if body_res.changed { ^^body_res.stmts } else { [loop k in 0..<body_len { tables.list_stmt[body_start + k] }] }
+            views.ast_add_stmt_marked(^tables, marker, mapped_kind, ^^mapped_body, span)
         }
         .TaskGroup -> {
+            ebase: Int{tables.stmt_a[stmt_row]}
+            args: tables.task_group_args[Int{tables.extra[ebase + 3]}].copy()
+            body_start: Int{tables.extra[ebase + 4]}
+            body_len: Int{tables.extra[ebase + 5]}
+            task_group_args: foundation.TaskGroupArgs{limit: shared3.inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, args.limit), stack: shared3.inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, args.stack)}
+            body_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, body_start, body_len)
+            if inline_same_optional(args.limit, task_group_args.limit) && inline_same_optional(args.stack, task_group_args.stack) && !body_res.changed { return stmt }
             name: foundation.ast_stmt_task_group(tables, stmt).name
             name_span: foundation.ast_stmt_task_group(tables, stmt).name_span
-            args: foundation.ast_stmt_task_group(tables, stmt).args
-            body: foundation.ast_view_owned(foundation.ast_stmt_task_group(tables, stmt).body)
             span: foundation.ast_stmt_task_group(tables, stmt).span
-            task_group_args: foundation.TaskGroupArgs{limit: shared3.inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, args.limit), stack: shared3.inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, args.stack)}
-            task_group_body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            if inline_same_optional(args.limit, task_group_args.limit) && inline_same_optional(args.stack, task_group_args.stack) && inline_same_stmts(body, task_group_body) { return stmt }
-            views.ast_add_stmt_task_group(^tables, name, name_span, task_group_args, task_group_body, span)
+            task_group_body: if body_res.changed { ^^body_res.stmts } else { [loop k in 0..<body_len { tables.list_stmt[body_start + k] }] }
+            views.ast_add_stmt_task_group(^tables, name, name_span, task_group_args, ^^task_group_body, span)
         }
         .AuthorityScope -> {
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            ebase: Int{tables.stmt_a[stmt_row]}
+            body_start: Int{tables.extra[ebase + 5]}
+            body_len: Int{tables.extra[ebase + 6]}
+            body_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, body_start, body_len)
+            if !body_res.changed { return stmt }
             caps: foundation.ast_view_owned(foundation.ast_stmt_authority_scope(tables, stmt).caps)
             caps_span: foundation.ast_stmt_authority_scope(tables, stmt).caps_span
             binding: foundation.ast_stmt_authority_scope(tables, stmt).binding
-            body: foundation.ast_view_owned(foundation.ast_stmt_authority_scope(tables, stmt).body)
             span: foundation.ast_stmt_authority_scope(tables, stmt).span
-            authority_scope_body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            if inline_same_stmts(body, authority_scope_body) { return stmt }
-            views.ast_add_stmt_authority_scope(^tables, caps, caps_span, binding, authority_scope_body, span)
+            views.ast_add_stmt_authority_scope(^tables, caps, caps_span, binding, ^^body_res.stmts, span)
         }
         .ComptimeIf -> {
-            cond: foundation.ast_stmt_comptime_if(tables, stmt).cond
+            ebase: Int{tables.stmt_a[stmt_row]}
+            cond: foundation.ExprNode{id: tables.extra[ebase + 0]}
+            tb_start: Int{tables.extra[ebase + 3]}
+            tb_len: Int{tables.extra[ebase + 4]}
+            eb_start_raw: tables.extra[ebase + 5]
+            eb_len: Int{tables.extra[ebase + 6]}
+            comptime_if_cond: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, cond)
+            tb_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, tb_start, tb_len)
+            ^eb_changed: false
+            ^eb_stmts: [foundation.StmtNode]?{None}
+            if eb_start_raw != foundation.AST_NO_RANGE {
+                es: Int{eb_start_raw}
+                eb_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, es, eb_len)
+                eb_changed = eb_res.changed
+                if eb_changed { eb_stmts = Val(^^eb_res.stmts) }
+            }
+            if comptime_if_cond.id == cond.id && !tb_res.changed && !eb_changed { return stmt }
             cond_span: foundation.ast_stmt_comptime_if(tables, stmt).cond_span
-            then_body: foundation.ast_view_owned(foundation.ast_stmt_comptime_if(tables, stmt).then_body)
-            else_body: views.ast_list_owned(foundation.ast_stmt_comptime_if(tables, stmt).else_body)
             span: foundation.ast_stmt_comptime_if(tables, stmt).span
             selected_then: foundation.ast_stmt_comptime_if(tables, stmt).selected_then
-            comptime_if_cond: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, cond)
-            comptime_if_then_body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, then_body)
-            comptime_if_else_body: inline_rewrite_optional_body(^ast_names, ^tables, ^rewrite, else_body)
-            if comptime_if_cond.id == cond.id && inline_same_stmts(then_body, comptime_if_then_body) && inline_same_optional_body(else_body, comptime_if_else_body) { return stmt }
-            views.ast_add_stmt_comptime_if(^tables, comptime_if_cond, cond_span, comptime_if_then_body, comptime_if_else_body, span, selected_then)
+            then_body: if tb_res.changed { ^^tb_res.stmts } else { [loop k in 0..<tb_len { tables.list_stmt[tb_start + k] }] }
+            if eb_start_raw != foundation.AST_NO_RANGE && !eb_changed {
+                es: Int{eb_start_raw}
+                eb_stmts = Val([loop k in 0..<eb_len { tables.list_stmt[es + k] }])
+            }
+            views.ast_add_stmt_comptime_if(^tables, comptime_if_cond, cond_span, ^^then_body, ^^eb_stmts, span, selected_then)
         }
         .ComptimeBlock -> {
-            body: foundation.ast_view_owned(foundation.ast_stmt_comptime_block(tables, stmt).body)
+            ebase: Int{tables.stmt_a[stmt_row]}
+            body_start: Int{tables.extra[ebase + 0]}
+            body_len: Int{tables.extra[ebase + 1]}
+            body_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, body_start, body_len)
+            if !body_res.changed { return stmt }
             form: foundation.ast_stmt_comptime_block(tables, stmt).form
             span: foundation.ast_stmt_comptime_block(tables, stmt).span
-            comptime_block_body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            if inline_same_stmts(body, comptime_block_body) { return stmt }
-            views.ast_add_stmt_comptime_block(^tables, comptime_block_body, form, span)
+            views.ast_add_stmt_comptime_block(^tables, ^^body_res.stmts, form, span)
         }
         .Emit -> {
-            yield_view: foundation.ast_stmt_emit(tables, stmt)
-            value: yield_view.value
-            span: yield_view.span
+            ebase: Int{tables.stmt_a[stmt_row]}
+            value: foundation.ExprNode{id: tables.extra[ebase + 0]}
             yield_value: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if yield_value.id == value.id { return stmt }
+            span: foundation.Span{start: Int{tables.extra[ebase + 1]}, end: Int{tables.extra[ebase + 2]}}
             views.ast_add_stmt_emit(^tables, yield_value, span)
         }
         .ScopeMember -> {
+            ebase: Int{tables.stmt_a[stmt_row]}
+            args_start: Int{tables.extra[ebase + 3]}
+            args_len: Int{tables.extra[ebase + 4]}
+            body_start: Int{tables.extra[ebase + 7]}
+            body_len: Int{tables.extra[ebase + 8]}
+            ^args_changed: false
+            ^new_args: [foundation.ExprNode]{}
+            loop i in 0..<args_len {
+                orig: tables.list_expr[args_start + i]
+                mapped: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig)
+                if !args_changed && mapped.id != orig.id {
+                    args_changed = true
+                    new_args.try_reserve(args_len) !! ()
+                    loop j in 0..<i { new_args.push(tables.list_expr[args_start + j]) }
+                }
+                if args_changed { new_args.push(mapped) }
+            }
+            body_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, body_start, body_len)
+            if !args_changed && !body_res.changed { return stmt }
+            if !args_changed {
+                new_args.try_reserve(args_len) !! ()
+                loop i in 0..<args_len { new_args.push(tables.list_expr[args_start + i]) }
+            }
             name: foundation.ast_stmt_scope_member(tables, stmt).name
             name_span: foundation.ast_stmt_scope_member(tables, stmt).name_span
-            args: foundation.ast_view_owned(foundation.ast_stmt_scope_member(tables, stmt).args)
             args_span: foundation.ast_stmt_scope_member(tables, stmt).args_span
-            body: foundation.ast_view_owned(foundation.ast_stmt_scope_member(tables, stmt).body)
             dsl: foundation.ast_stmt_scope_member(tables, stmt).dsl
             dot_span: foundation.ast_stmt_scope_member(tables, stmt).dot_span
             span: foundation.ast_stmt_scope_member(tables, stmt).span
-            scope_member_args: inline_rewrite_exprs(^ast_names, ^tables, ^rewrite, args)
-            scope_member_body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            if inline_same_exprs(args, scope_member_args) && inline_same_stmts(body, scope_member_body) { return stmt }
-            views.ast_add_stmt_scope_member(^tables, name, name_span, scope_member_args, args_span, scope_member_body, dsl, dot_span, span)
+            scope_member_body: if body_res.changed { ^^body_res.stmts } else { [loop k in 0..<body_len { tables.list_stmt[body_start + k] }] }
+            views.ast_add_stmt_scope_member(^tables, name, name_span, ^^new_args, args_span, ^^scope_member_body, dsl, dot_span, span)
         }
         .DeferClose -> {
-            defer_close_view: foundation.ast_stmt_defer_close(tables, stmt)
-            close: defer_close_view.close
-            span: defer_close_view.span
+            ebase: Int{tables.stmt_a[stmt_row]}
+            close: foundation.ExprNode{id: tables.extra[ebase + 0]}
             defer_close_close: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, close)
             if defer_close_close.id == close.id { return stmt }
+            span: foundation.Span{start: Int{tables.extra[ebase + 1]}, end: Int{tables.extra[ebase + 2]}}
             views.ast_add_stmt_defer_close(^tables, defer_close_close, span)
         }
         .Defer -> {
-            defer_view: foundation.ast_stmt_defer(tables, stmt)
-            body: foundation.ast_view_owned(defer_view.body)
-            w: defer_view.when
-            ws: defer_view.when_span
-            sc: defer_view.scope
-            sic: defer_view.scope_is_case
-            scs: defer_view.scope_span
-            span: defer_view.span
-            defer_body: shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            if inline_same_stmts(body, defer_body) { return stmt }
-            views.ast_add_stmt_defer(^tables, w, ws, sc, sic, scs, defer_body, span)
+            ebase: Int{tables.stmt_a[stmt_row]}
+            body_start: Int{tables.extra[ebase + 7]}
+            body_len: Int{tables.extra[ebase + 8]}
+            body_res: shared3.inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, body_start, body_len)
+            if !body_res.changed { return stmt }
+            w: foundation.ast_stmt_defer(tables, stmt).when
+            ws: foundation.ast_stmt_defer(tables, stmt).when_span
+            sc: foundation.ast_stmt_defer(tables, stmt).scope
+            sic: foundation.ast_stmt_defer(tables, stmt).scope_is_case
+            scs: foundation.ast_stmt_defer(tables, stmt).scope_span
+            span: foundation.ast_stmt_defer(tables, stmt).span
+            views.ast_add_stmt_defer(^tables, w, ws, sc, sic, scs, ^^body_res.stmts, span)
         }
     }
 }
@@ -1546,6 +1729,7 @@ inline_rewrite_stmt: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
 // A bound names a trait the rewrite may rename (`<M: Native>` inside an
 // instance whose `Native` became the generated nominal).
 inline_rewrite_type_params: fn(rewrite: shared3.InlineRewrite, params: ^[foundation.TypeParam]) {
+    if params.len() == 0 || names_mod.name_count(rewrite.types.names) <= 1 { return }
     loop index in 0..<params.len() {
         params[index].bounds = [loop bound in params[index].bounds { inline_mapped_name(rewrite, bound) }]
     }
@@ -1557,18 +1741,25 @@ inline_rewrite_funcs: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AS
 }
 
 inline_rewrite_named_types: fn(rewrite: shared3.InlineRewrite, types: ^[foundation.NamedType]) {
+    if types.len() == 0 || !shared3.inline_has_type_rewrites(rewrite) { return }
     loop index in 0..<types.len() {
         types[index].ty = shared3.inline_rewrite_type(rewrite, types[index].ty)
     }
 }
 
 inline_rewrite_trait_blocks: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, blocks: ^[foundation.TraitImplBlock]) {
+    has_types: shared3.inline_has_type_rewrites(rewrite)
+    has_mapped: names_mod.name_count(rewrite.types.names) > 1
     loop index in 0..<blocks.len() {
-        interned_name_2624_0: names_mod.name_intern(^ast_names, inline_mapped_name(rewrite, names_mod.ast_name_text(ast_names, blocks[index].trait_name)))
-        blocks[index].trait_name = interned_name_2624_0
+        if has_mapped {
+            interned_name_2624_0: names_mod.name_intern(^ast_names, inline_mapped_name(rewrite, names_mod.ast_name_text(ast_names, blocks[index].trait_name)))
+            blocks[index].trait_name = interned_name_2624_0
+        }
         blocks[index].methods = inline_rewrite_funcs(^ast_names, ^tables, ^rewrite, blocks[index].methods)
-        blocks[index].operator_rhs = shared3.inline_rewrite_optional_type(rewrite, blocks[index].operator_rhs)
-        inline_rewrite_named_types(rewrite, ^blocks[index].assoc_type_impls)
+        if has_types {
+            blocks[index].operator_rhs = shared3.inline_rewrite_optional_type(rewrite, blocks[index].operator_rhs)
+            inline_rewrite_named_types(rewrite, ^blocks[index].assoc_type_impls)
+        }
         blocks[index].constants = inline_rewrite_impl_constants(^ast_names, ^tables, ^rewrite, blocks[index].constants)
     }
 }
@@ -1579,8 +1770,9 @@ inline_rewrite_impl_constants: fn(ast_names: ^names_mod.NameTable, tables: ^foun
 
 // A default constructs values in the same module scope as its field type.
 inline_rewrite_declared_fields: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, fields: ^[foundation.Field]) {
+    has_types: shared3.inline_has_type_rewrites(rewrite)
     loop index in 0..<fields.len() {
-        fields[index].ty = shared3.inline_rewrite_type(rewrite, fields[index].ty)
+        if has_types { fields[index].ty = shared3.inline_rewrite_type(rewrite, fields[index].ty) }
         fields[index].default = shared3.inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, fields[index].default)
         fields[index].computed = shared3.inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, fields[index].computed)
         shared3.inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^fields[index].serde_markers)
@@ -1726,6 +1918,7 @@ inline_hoist_module: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             shared3.inline_type_put(^visible.types, relative, ty)
         }
     }
+    shared3.inline_rewrite_prepare_interesting(ast_names, ^visible)
     ^kept_rewritten: [foundation.Item]{}
     loop inner in kept {
         if inner == {
@@ -1826,7 +2019,7 @@ inline_private_type_span: fn(item: foundation.Item) -> foundation.Span? {
 // naming the member types and modules `rewrite` maps.
 inline_rewrite_const: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, constant: ^foundation.ConstDef) {
     constant.value = shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, constant.value)
-    constant.ty = shared3.inline_rewrite_optional_type(rewrite, constant.ty)
+    if shared3.inline_has_type_rewrites(rewrite) { constant.ty = shared3.inline_rewrite_optional_type(rewrite, constant.ty) }
     shared3.inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^constant.markers)
     constant.meta = shared3.inline_rewrite_meta(^ast_names, ^tables, ^rewrite, constant.meta)
 }
@@ -2419,6 +2612,7 @@ inline_lift_nested: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTT
             ^rewrite: bindings[row].copy()
             rewrite.modules = inline_scope_surfaces(nested, path)
             inline_bind_constants(^ast_names, ^tables, child_body, path, ^rewrite)
+            shared3.inline_rewrite_prepare_interesting(ast_names, ^rewrite)
             inline_lift_members(^ast_names, ^tables, child_body, path, ^rewrite, ^lifted, ^owners)
             loop diagnostic in rewrite.diagnostics { diagnostics.push(diagnostic) }
             inline_lift_nested(^ast_names, ^tables, child_body, path, nested, bindings, ^lifted, ^owners, ^diagnostics)
@@ -2910,6 +3104,19 @@ InlinePreparedBindings: struct {
     modules: [InlineModuleSurface]{[InlineModuleSurface]{}},
 }
 
+INLINE_INTEREST_VALUE: U8{1}
+INLINE_INTEREST_FUNC: U8{2}
+INLINE_INTEREST_QUALIFIED: U8{4}
+INLINE_INTEREST_ALIAS: U8{8}
+INLINE_INTEREST_TYPE: U8{16}
+INLINE_INTEREST_SURFACE: U8{32}
+INLINE_INTEREST_VARIADIC: U8{64}
+INLINE_INTEREST_PREFIX: U8{128}
+INLINE_INTEREST_IDENT: U8{63}
+INLINE_INTEREST_CALL: U8{70}
+INLINE_INTEREST_FIELD: U8{160}
+INLINE_INTEREST_METHOD_IDENT: U8{48}
+
 InlineRewrite: struct {
     // Member types and generic-module type parameters -> the type each names.
     types: InlineTypes{InlineTypes{}},
@@ -2937,6 +3144,208 @@ InlineRewrite: struct {
     diagnostics: [foundation.Diagnostic]{[foundation.Diagnostic]{}},
     // Member types written `priv` (sema_inline_private_type).
     private_types: InlinePrivateNames{InlinePrivateNames{}},
+    // 128-bit Bloom filter + tiny O(K) open-addressing Name.id -> category bitmask
+    // table built once per rewrite pass (zero 70k-byte array allocation/zeroing).
+    interest_bloom0: U64{0},
+    interest_bloom1: U64{0},
+    interest_slots: [U64]{[U64]{}},
+    interest_mask: Int{0},
+    interesting_limit: Int{0},
+}
+
+#Inline(Always)
+inline_interest_mask: fn(rewrite: InlineRewrite, id: Int) -> U8 {
+    if id >= rewrite.interesting_limit { return U8{255} }
+    if rewrite.interest_slots.len() == 0 { return U8{0} }
+    mixed: wrapping(U64{id} * U64{2654435761})
+    bit: Int{(mixed >> U64{25}) & U64{127}}
+    if bit < 64 {
+        if (rewrite.interest_bloom0 & (U64{1} << U64{bit})) == U64{0} { return U8{0} }
+    } else {
+        if (rewrite.interest_bloom1 & (U64{1} << U64{bit - 64})) == U64{0} { return U8{0} }
+    }
+    mask: rewrite.interest_mask
+    key: U64{id + 1}
+    ^slot: Int{mixed} & mask
+    if mask >= 0 && mask < rewrite.interest_slots.len() {
+        #Raw("0 <= mask < interest_slots.len(), so slot & mask stays in bounds") {
+            #Unchecked(bounds) {
+                loop {
+                    entry: rewrite.interest_slots[slot]
+                    if entry == U64{0} { return U8{0} }
+                    if (entry >> U64{8}) == key { return U8{Int{entry & U64{255}}} }
+                    slot = (slot + 1) & mask
+                }
+            }
+        }
+    }
+    loop {
+        entry: rewrite.interest_slots[slot]
+        if entry == U64{0} { return U8{0} }
+        if (entry >> U64{8}) == key { return U8{Int{entry & U64{255}}} }
+        slot = (slot + 1) & mask
+    }
+}
+
+#Inline(Always)
+inline_push_local_name: fn(ast_names: names_mod.NameTable, rewrite: ^InlineRewrite, name: names_mod.Name) {
+    if inline_interest_mask(rewrite, Int{name.id}) == U8{0} { return }
+    rewrite.locals.push(names_mod.ast_name_text(ast_names, name))
+}
+
+#Inline(Always)
+inline_has_type_rewrites: fn(rewrite: InlineRewrite) -> Bool {
+    names_mod.name_count(rewrite.types.names) > 1 || names_mod.name_count(rewrite.qualified.names) > 1 || names_mod.name_count(rewrite.aliases.names) > 1 || names_mod.name_count(rewrite.values.names) > 1
+}
+
+priv inline_root_ident_name: fn(tables: foundation.ASTTables, node: foundation.ExprNode) -> Int {
+    ^cur: node
+    loop {
+        row: Int{cur.id - tables.expr_base}
+        tag: tables.expr_tag[row]
+        if tag == .Ident { return Int{tables.expr_a[row]} }
+        if tag == .Field {
+            cur = foundation.ExprNode{id: tables.expr_a[row]}
+            skip
+        }
+        return -1
+    }
+}
+
+priv inline_mark_interest_hashed: fn(ast_names: names_mod.NameTable, text: String, hash: Int, bit: U8, mark_prefix: Bool, ids: ^[Int], bits: ^[U8]) {
+    if names_mod.name_find_hashed(ast_names, text, hash) == .Val(found) {
+        ids.push(names_mod.name_index(found))
+        bits.push(bit)
+    }
+    if mark_prefix {
+        raw: text.bytes()
+        loop bi in 0..<raw.len() {
+            if raw[bi] == U8{46} {
+                if names_mod.name_find_bytes(ast_names, raw, 0, bi) == .Val(pfound) {
+                    ids.push(names_mod.name_index(pfound))
+                    bits.push(INLINE_INTEREST_PREFIX)
+                }
+                break
+            }
+        }
+    }
+}
+
+inline_rewrite_prepare_interesting: fn(ast_names: names_mod.NameTable, rewrite: ^InlineRewrite) {
+    ^ids: [Int]{}
+    ^bits: [U8]{}
+    loop i in 1..<names_mod.name_count(rewrite.values.names) {
+        if rewrite.values.rows[i] != None {
+            inline_mark_interest_hashed(ast_names, names_mod.name_text(rewrite.values.names, names_mod.Name{id: U32{i}}), names_mod.name_hash_of(rewrite.values.names, i), INLINE_INTEREST_VALUE, false, ^ids, ^bits)
+        }
+    }
+    loop i in 1..<names_mod.name_count(rewrite.siblings) {
+        inline_mark_interest_hashed(ast_names, names_mod.name_text(rewrite.siblings, names_mod.Name{id: U32{i}}), names_mod.name_hash_of(rewrite.siblings, i), INLINE_INTEREST_FUNC, false, ^ids, ^bits)
+    }
+    loop i in 1..<names_mod.name_count(rewrite.imported.names) {
+        if rewrite.imported.rows[i] != None {
+            inline_mark_interest_hashed(ast_names, names_mod.name_text(rewrite.imported.names, names_mod.Name{id: U32{i}}), names_mod.name_hash_of(rewrite.imported.names, i), INLINE_INTEREST_FUNC, false, ^ids, ^bits)
+        }
+    }
+    loop i in 1..<names_mod.name_count(rewrite.qualified.names) {
+        if rewrite.qualified.rows[i] != None {
+            inline_mark_interest_hashed(ast_names, names_mod.name_text(rewrite.qualified.names, names_mod.Name{id: U32{i}}), names_mod.name_hash_of(rewrite.qualified.names, i), INLINE_INTEREST_QUALIFIED, true, ^ids, ^bits)
+        }
+    }
+    loop i in 1..<names_mod.name_count(rewrite.aliases.names) {
+        if rewrite.aliases.rows[i] != None {
+            inline_mark_interest_hashed(ast_names, names_mod.name_text(rewrite.aliases.names, names_mod.Name{id: U32{i}}), names_mod.name_hash_of(rewrite.aliases.names, i), INLINE_INTEREST_ALIAS, false, ^ids, ^bits)
+        }
+    }
+    loop i in 1..<names_mod.name_count(rewrite.types.names) {
+        if rewrite.types.rows[i] != None {
+            inline_mark_interest_hashed(ast_names, names_mod.name_text(rewrite.types.names, names_mod.Name{id: U32{i}}), names_mod.name_hash_of(rewrite.types.names, i), INLINE_INTEREST_TYPE, true, ^ids, ^bits)
+        }
+    }
+    loop i in 1..<names_mod.name_count(rewrite.private_types.paths) {
+        inline_mark_interest_hashed(ast_names, names_mod.name_text(rewrite.private_types.paths, names_mod.Name{id: U32{i}}), names_mod.name_hash_of(rewrite.private_types.paths, i), INLINE_INTEREST_TYPE, true, ^ids, ^bits)
+    }
+    loop surface in rewrite.modules {
+        inline_mark_interest_hashed(ast_names, surface.name, names_mod.name_text_hash(surface.name), INLINE_INTEREST_SURFACE, true, ^ids, ^bits)
+    }
+    loop i in 1..<names_mod.name_count(rewrite.variadic_keys) {
+        inline_mark_interest_hashed(ast_names, names_mod.name_text(rewrite.variadic_keys, names_mod.Name{id: U32{i}}), names_mod.name_hash_of(rewrite.variadic_keys, i), INLINE_INTEREST_VARIADIC, false, ^ids, ^bits)
+    }
+    rewrite.interesting_limit = names_mod.name_count(ast_names)
+    if ids.len() == 0 {
+        rewrite.interest_bloom0 = U64{0}
+        rewrite.interest_bloom1 = U64{0}
+        rewrite.interest_slots = [U64]{}
+        rewrite.interest_mask = 0
+        return
+    }
+    ^cap: 8
+    needed: ids.len() * 2 + 1
+    loop cap < needed { cap *= 2 }
+    mask: cap - 1
+    ^slots: [U64]{}
+    slots.try_reserve(cap) !! ()
+    loop _ in 0..<cap { slots.push(U64{0}) }
+    ^b0: U64{0}
+    ^b1: U64{0}
+    loop i in 0..<ids.len() {
+        id: ids[i]
+        b: bits[i]
+        mixed: wrapping(U64{id} * U64{2654435761})
+        bit: Int{(mixed >> U64{25}) & U64{127}}
+        if bit < 64 { b0 = b0 | (U64{1} << U64{bit}) } else { b1 = b1 | (U64{1} << U64{bit - 64}) }
+        key: U64{id + 1}
+        ^slot: Int{mixed} & mask
+        loop {
+            entry: slots[slot]
+            if entry == U64{0} {
+                slots[slot] = (key << U64{8}) | U64{b}
+                break
+            }
+            if (entry >> U64{8}) == key {
+                slots[slot] = entry | U64{b}
+                break
+            }
+            slot = (slot + 1) & mask
+        }
+    }
+    rewrite.interest_bloom0 = b0
+    rewrite.interest_bloom1 = b1
+    rewrite.interest_slots = ^^slots
+    rewrite.interest_mask = mask
+}
+
+InlineStmtRangeResult: struct {
+    changed: Bool,
+    stmts: [foundation.StmtNode],
+}
+
+inline_rewrite_stmt_range: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^InlineRewrite, start: Int, count: Int) -> InlineStmtRangeResult {
+    saved: rewrite.locals.len()
+    ^changed: false
+    ^out: [foundation.StmtNode]{}
+    loop i in 0..<count {
+        orig: tables.list_stmt[start + i]
+        mapped: inline_rewrite_stmt(^ast_names, ^tables, ^rewrite, orig)
+        if !changed && mapped.id != orig.id {
+            changed = true
+            out.try_reserve(count) !! ()
+            loop j in 0..<i { out.push(tables.list_stmt[start + j]) }
+        }
+        if changed { out.push(mapped) }
+    }
+    inline_restore_locals(^rewrite, saved)
+    InlineStmtRangeResult{changed: changed, stmts: ^^out}
+}
+
+priv inline_rewrite_stmts_in_place: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^InlineRewrite, stmts: ^[foundation.StmtNode]) {
+    saved: rewrite.locals.len()
+    loop i in 0..<stmts.len() {
+        orig: stmts[i]
+        mapped: inline_rewrite_stmt(^ast_names, ^tables, ^rewrite, orig)
+        if mapped.id != orig.id { stmts[i] = mapped }
+    }
+    inline_restore_locals(^rewrite, saved)
 }
 
 // Members or member types written `priv`, by name or full dotted path
@@ -3158,6 +3567,7 @@ inline_restore_locals: fn(rewrite: ^InlineRewrite, saved: Int) {
 }
 
 inline_rewrite_type: fn(rewrite: InlineRewrite, ty: foundation.Type) -> foundation.Type {
+    if !inline_has_type_rewrites(rewrite) { return ty.copy() }
     if ty == {
         .Never -> foundation.Type.Never
         .Named(name) -> {
@@ -3224,61 +3634,106 @@ inline_rewrite_optional_expr: fn(ast_names: ^names_mod.NameTable, tables: ^found
 }
 
 inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^InlineRewrite, expression: foundation.ExprNode) -> foundation.ExprNode {
-    if foundation.ast_expr_kind(tables, expression) == {
+    row: Int{expression.id - tables.expr_base}
+    if tables.expr_tag[row] == {
         .Str -> {
-            parts: foundation.ast_view_owned(foundation.ast_expr_str(tables, expression).parts)
-            span: foundation.ast_expr_str(tables, expression).span
-            node: foundation.ast_expr_str(tables, expression).id
-            str_parts: inline_rewrite_str_parts(^ast_names, ^tables, ^rewrite, parts)
-            if inline_same_parts(parts, str_parts) { return expression }
-            return views.ast_add_expr_str(^tables, str_parts, span, node)
+            w0: Int{tables.expr_a[row]}
+            w1: Int{tables.expr_b[row]}
+            ^changed: false
+            ^new_parts: [foundation.StrPart]{}
+            loop i in 0..<w1 {
+                orig_interp: if tables.list_str_part[w0 + i] == .Interp(expr, _) { Val(expr) } else { foundation.ExprNode?{None} }
+                if orig_interp == .Val(expr) {
+                    mapped: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, expr)
+                    if !changed && mapped.id != expr.id {
+                        changed = true
+                        new_parts.try_reserve(w1) !! ()
+                        loop j in 0..<i { new_parts.push(tables.list_str_part[w0 + j].copy()) }
+                    }
+                    if changed {
+                        fmt: if tables.list_str_part[w0 + i] == .Interp(_, format) { format.copy() } else { foundation.StrSelector?{None} }
+                        new_parts.push(foundation.StrPart.Interp{expr: mapped, format: ^^fmt})
+                    }
+                } else if changed {
+                    new_parts.push(tables.list_str_part[w0 + i].copy())
+                }
+            }
+            if !changed { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
+            return views.ast_add_expr_str(^tables, ^^new_parts, span, node)
         }
         .ListLit -> {
-            elements: foundation.ast_view_owned(foundation.ast_expr_list_lit(tables, expression).elements)
-            span: foundation.ast_expr_list_lit(tables, expression).span
-            node: foundation.ast_expr_list_lit(tables, expression).id
-            list_lit_elements: inline_rewrite_exprs(^ast_names, ^tables, ^rewrite, elements)
-            if inline_same_exprs(elements, list_lit_elements) { return expression }
-            return views.ast_add_expr_list_lit(^tables, list_lit_elements, span, node)
+            w0: Int{tables.expr_a[row]}
+            w1: Int{tables.expr_b[row]}
+            ^changed: false
+            ^new_elems: [foundation.ExprNode]{}
+            loop i in 0..<w1 {
+                orig: tables.list_expr[w0 + i]
+                mapped: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig)
+                if !changed && mapped.id != orig.id {
+                    changed = true
+                    new_elems.try_reserve(w1) !! ()
+                    loop j in 0..<i { new_elems.push(tables.list_expr[w0 + j]) }
+                }
+                if changed { new_elems.push(mapped) }
+            }
+            if !changed { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
+            return views.ast_add_expr_list_lit(^tables, ^^new_elems, span, node)
         }
         .MemberSpread -> {
-            base: foundation.ast_expr_member_spread(tables, expression).base
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            members: foundation.ast_view_owned(foundation.ast_expr_member_spread(tables, expression).members)
-            span: foundation.ast_expr_member_spread(tables, expression).span
-            node: foundation.ast_expr_member_spread(tables, expression).id
+            ebase: Int{tables.expr_a[row]}
+            base: foundation.ExprNode{id: tables.extra[ebase + 0]}
             member_spread_base: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, base)
             if member_spread_base.id == base.id { return expression }
+            members: foundation.ast_view_owned(foundation.ast_expr_member_spread(tables, expression).members)
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_member_spread(^tables, member_spread_base, members, span, node)
         }
         .Spread -> {
-            spread_view: foundation.ast_expr_spread(tables, expression)
-            value: spread_view.value
-            span: spread_view.span
-            node: spread_view.id
+            value: foundation.ExprNode{id: tables.expr_a[row]}
             spread_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if spread_value.id == value.id { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_spread(^tables, spread_value, span, node)
         }
         .MapLit -> {
-            entries: foundation.ast_view_owned(foundation.ast_expr_map_lit(tables, expression).entries)
-            span: foundation.ast_expr_map_lit(tables, expression).span
-            node: foundation.ast_expr_map_lit(tables, expression).id
-            map_lit_entries: inline_rewrite_pairs(^ast_names, ^tables, ^rewrite, entries)
-            if inline_same_pairs(entries, map_lit_entries) { return expression }
-            return views.ast_add_expr_map_lit(^tables, map_lit_entries, span, node)
+            w0: Int{tables.expr_a[row]}
+            w1: Int{tables.expr_b[row]}
+            ^changed: false
+            ^new_entries: [foundation.ExprPair]{}
+            loop i in 0..<w1 {
+                orig_k: tables.list_expr_pair[w0 + i].key
+                orig_v: tables.list_expr_pair[w0 + i].value
+                mk: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig_k)
+                mv: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig_v)
+                if !changed && (mk.id != orig_k.id || mv.id != orig_v.id) {
+                    changed = true
+                    new_entries.try_reserve(w1) !! ()
+                    loop j in 0..<i { new_entries.push(tables.list_expr_pair[w0 + j]) }
+                }
+                if changed { new_entries.push(foundation.ExprPair{key: mk, value: mv}) }
+            }
+            if !changed { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
+            return views.ast_add_expr_map_lit(^tables, ^^new_entries, span, node)
         }
         .Index -> {
-            index_view: foundation.ast_expr_index(tables, expression)
-            base: index_view.base
-            index: index_view.index
-            span: index_view.span
-            kind: ^^index_view.kind
-            node: index_view.id
+            ebase: Int{tables.expr_a[row]}
+            base: foundation.ExprNode{id: tables.extra[ebase + 0]}
+            index: foundation.ExprNode{id: tables.extra[ebase + 1]}
             index_base: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, base)
             index_index: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, index)
             if index_base.id == base.id && index_index.id == index.id { return expression }
-            return views.ast_add_expr_index(^tables, index_base, index_index, span, kind, node)
+            kind: tables.index_kinds[Int{tables.extra[ebase + 2]}].copy()
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
+            return views.ast_add_expr_index(^tables, index_base, index_index, span, ^^kind, node)
         }
         .Slice -> {
             slice_view: foundation.ast_expr_slice(tables, expression)
@@ -3296,115 +3751,153 @@ inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             return views.ast_add_expr_slice(^tables, slice_base, slice_start, slice_end, slice_range, span, node)
         }
         .Range -> {
-            range_view: foundation.ast_expr_range(tables, expression)
-            start: range_view.start
-            end: range_view.end
-            exclusive: range_view.exclusive
-            span: range_view.span
-            node: range_view.id
+            ebase: Int{tables.expr_a[row]}
+            start: foundation.ExprNode{id: tables.extra[ebase + 0]}
+            end: foundation.ExprNode{id: tables.extra[ebase + 1]}
             range_start: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, start)
             range_end: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, end)
             if range_start.id == start.id && range_end.id == end.id { return expression }
+            exclusive: tables.extra[ebase + 2] != U32{0}
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_range(^tables, range_start, range_end, exclusive, span, node)
         }
         .Ident -> {
-            ident_view: foundation.ast_expr_ident(tables, expression)
-            name: ident_view.name
-            span: ident_view.span
-            node: ident_view.id
-            if !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, name)) && inline_value_of(rewrite.values, names_mod.ast_name_text(ast_names, name)) == .Val(value) {
-                return inline_value_at(ast_names, ^tables, value, span)
+            name: names_mod.Name{id: tables.expr_a[row]}
+            mask: inline_interest_mask(rewrite, Int{name.id})
+            if (mask & INLINE_INTEREST_IDENT) == U8{0} { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
+            name_str: names_mod.ast_name_text(ast_names, name)
+            if inline_is_local(rewrite, name_str) { return expression }
+            if (mask & INLINE_INTEREST_VALUE) != U8{0} {
+                if inline_value_of(rewrite.values, name_str) == .Val(value) {
+                    return inline_value_at(ast_names, ^tables, value, span)
+                }
             }
-            if inline_function_name(rewrite, names_mod.ast_name_text(ast_names, name)) == .Val(target_name) {
-                resolved: names_mod.name_intern(^ast_names, target_name)
-                return foundation.ast_add_expr_ident(^tables, resolved, span, node)
+            if (mask & INLINE_INTEREST_FUNC) != U8{0} {
+                if inline_function_name_nonlocal(rewrite, name_str) == .Val(target_name) {
+                    resolved: names_mod.name_intern(^ast_names, target_name)
+                    return foundation.ast_add_expr_ident(^tables, resolved, span, node)
+                }
             }
-            if !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, name)) {
-                if inline_target_of(rewrite.qualified, names_mod.ast_name_text(ast_names, name)) == .Val(target) {
+            if (mask & INLINE_INTEREST_QUALIFIED) != U8{0} {
+                if inline_target_of(rewrite.qualified, name_str) == .Val(target) {
                     interned_name_1530_0: names_mod.name_intern(^ast_names, target.module_alias)
                     field_base_2: foundation.ast_add_expr_ident(^tables, interned_name_1530_0, span, node)
                     interned_name_1531_0: names_mod.name_intern(^ast_names, target.member)
                     return views.ast_add_expr_field(^tables, field_base_2, interned_name_1531_0, span, foundation.AST_NODE_GENERATED)
                 }
-                if inline_alias_of(rewrite.aliases, names_mod.ast_name_text(ast_names, name)) == .Val(generated) {
+            }
+            if (mask & INLINE_INTEREST_ALIAS) != U8{0} {
+                if inline_alias_of(rewrite.aliases, name_str) == .Val(generated) {
                     interned_name_1534_0: names_mod.name_intern(^ast_names, generated)
                     return foundation.ast_add_expr_ident(^tables, interned_name_1534_0, span, node)
                 }
-                // A member type read by its bare name inside the module names
-                // the hoisted type, as a type position or call receiver does:
-                // `Type{Point}` and `Signal.Stop`.
-                if inline_type_of(rewrite.types, names_mod.ast_name_text(ast_names, name)) == .Val(.Named(hoisted)) && hoisted != names_mod.ast_name_text(ast_names, name) {
+            }
+            // A member type read by its bare name inside the module names
+            // the hoisted type, as a type position or call receiver does:
+            // `Type{Point}` and `Signal.Stop`.
+            if (mask & INLINE_INTEREST_TYPE) != U8{0} {
+                if inline_type_of(rewrite.types, name_str) == .Val(.Named(hoisted)) && hoisted != name_str {
                     interned_hoisted: names_mod.name_intern(^ast_names, hoisted)
                     return foundation.ast_add_expr_ident(^tables, interned_hoisted, span, node)
                 }
-                // A module named as a value is its Module record.
-                if inline_surface(rewrite, names_mod.ast_name_text(ast_names, name)) == .Val(surface) {
+            }
+            // A module named as a value is its Module record.
+            if (mask & INLINE_INTEREST_SURFACE) != U8{0} {
+                if inline_surface_nonlocal(rewrite, name_str) == .Val(surface) {
                     if names_mod.name_find(rewrite.modules[surface].constants, MODULE_META) != None {
                         interned_name_1539_0: names_mod.name_intern(^ast_names, inline_member_name(rewrite.modules[surface].path, MODULE_META))
                         return foundation.ast_add_expr_ident(^tables, interned_name_1539_0, span, node)
                     }
-                    rewrite.diagnostics.push(unknown_name(names_mod.ast_name_text(ast_names, name), span))
+                    rewrite.diagnostics.push(unknown_name(name_str, span))
                 }
             }
-            // copy: the rewrite walks the module program by borrowed payload views (Jet has no
-            // consuming match), so an expression the rewrite leaves alone is copied into the
-            // rebuilt program, while the caller's program keeps the original.
-            return expression.copy()
+            return expression
         }
         .ComptimeName -> {
-            comptime_name_view: foundation.ast_expr_comptime_name(tables, expression)
-            name: comptime_name_view.name
-            span: comptime_name_view.span
+            name: names_mod.Name{id: tables.expr_a[row]}
+            if (inline_interest_mask(rewrite, Int{name.id}) & INLINE_INTEREST_VALUE) == U8{0} { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
             if inline_value_of(rewrite.values, names_mod.ast_name_text(ast_names, name)) == .Val(value) {
                 return inline_value_at(ast_names, ^tables, value, span)
             }
-            // copy: the rewrite walks the module program by borrowed payload views (Jet has no
-            // consuming match), so an expression the rewrite leaves alone is copied into the
-            // rebuilt program, while the caller's program keeps the original.
-            return expression.copy()
+            return expression
         }
         .Call -> {
-            call_view: foundation.ast_expr_call(tables, expression)
-            call: call_view.call
-            node: call_view.id
-            ^updated: call.copy()
-            local_name: names_mod.ast_name_text(ast_names, call.name)
-            if inline_function_name(rewrite, local_name) == .Val(target_name) {
-                updated.name = names_mod.name_intern(^ast_names, target_name)
-            } else if !inline_is_local(rewrite, local_name) {
-                if inline_target_of(rewrite.qualified, local_name) == .Val(target) {
-                    return inline_qualified_call(^ast_names, ^tables, ^rewrite, target, call.name_span, call.type_args, call.args)
+            call_row: Int{tables.expr_a[row]}
+            node: tables.expr_fact_id[row]
+            fc: tables.calls[call_row]
+            call_name: fc.name
+            name_span: fc.name_span
+            ta_start: Int{fc.type_args.start}
+            ta_len: Int{fc.type_args.len}
+            arg_start: Int{fc.args.start}
+            arg_len: Int{fc.args.len}
+            ^mapped_name: call_name
+            mask: inline_interest_mask(rewrite, Int{call_name.id})
+            if (mask & INLINE_INTEREST_CALL) != U8{0} {
+                local_name: names_mod.ast_name_text(ast_names, call_name)
+                if !inline_is_local(rewrite, local_name) {
+                    if (mask & INLINE_INTEREST_FUNC) != U8{0} && inline_function_name_nonlocal(rewrite, local_name) == .Val(target_name) {
+                        mapped_name = names_mod.name_intern(^ast_names, target_name)
+                    } else if (mask & INLINE_INTEREST_QUALIFIED) != U8{0} && inline_target_of(rewrite.qualified, local_name) == .Val(target) {
+                        owned_ta: [loop i in 0..<ta_len { tables.list_type[ta_start + i].copy() }]
+                        owned_args: [loop i in 0..<arg_len { tables.list_call_arg[arg_start + i].copy() }]
+                        return inline_qualified_call(^ast_names, ^tables, ^rewrite, target, name_span, owned_ta, owned_args)
+                    }
+                    if (mask & INLINE_INTEREST_VARIADIC) != U8{0} {
+                        if names_mod.name_column_get(rewrite.variadic_keys, rewrite.variadic, local_name) == .Val(fixed) {
+                            // Only bare arguments past the fixed ones fill the variadic;
+                            // a labelled argument binds a fixed parameter or an option.
+                            ^bare: 0
+                            loop i in 0..<arg_len {
+                                if tables.list_call_arg[arg_start + i].label == None { bare += 1 }
+                            }
+                            if arg_len >= fixed {
+                                arity: if bare > fixed { bare - fixed } else { 0 }
+                                interned_name_1583_0: names_mod.name_intern(^ast_names, inline_note_variadic_arity(^rewrite, local_name, arity))
+                                mapped_name = interned_name_1583_0
+                            }
+                        }
+                    }
                 }
             }
-            if !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, call.name)) {
-                if names_mod.name_column_get(rewrite.variadic_keys, rewrite.variadic, names_mod.ast_name_text(ast_names, call.name)) == .Val(fixed) {
-                    // Only bare arguments past the fixed ones fill the variadic;
-                    // a labelled argument binds a fixed parameter or an option.
-                    ^bare: 0
-                    loop arg in call.args {
-                        if arg.label == None { bare += 1 }
-                    }
-                    if call.args.len() >= fixed {
-                        arity: if bare > fixed { bare - fixed } else { 0 }
-                        interned_name_1583_0: names_mod.name_intern(^ast_names, inline_note_variadic_arity(^rewrite, names_mod.ast_name_text(ast_names, call.name), arity))
-                        updated.name = interned_name_1583_0
-                    }
+            ^args_changed: false
+            ^new_args: [foundation.CallArg]{}
+            loop i in 0..<arg_len {
+                orig_expr: tables.list_call_arg[arg_start + i].expr
+                mapped_expr: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig_expr)
+                if !args_changed && mapped_expr.id != orig_expr.id {
+                    args_changed = true
+                    new_args.try_reserve(arg_len) !! ()
+                    loop j in 0..<i { new_args.push(tables.list_call_arg[arg_start + j].copy()) }
+                }
+                if args_changed {
+                    ^arg_copy: tables.list_call_arg[arg_start + i].copy()
+                    arg_copy.expr = mapped_expr
+                    new_args.push(^^arg_copy)
                 }
             }
-            updated.type_args = inline_rewrite_types(rewrite, call.type_args)
-            updated.args = inline_rewrite_call_args(^ast_names, ^tables, ^rewrite, call.args)
-            if updated.name == call.name && call.type_args.len() == 0 && inline_same_args(call.args, updated.args) { return expression }
-            return foundation.ast_add_expr_call(^tables, updated, node)
+            if mapped_name == call_name && ta_len == 0 && !args_changed { return expression }
+            if !args_changed {
+                new_args.try_reserve(arg_len) !! ()
+                loop i in 0..<arg_len { new_args.push(tables.list_call_arg[arg_start + i].copy()) }
+            }
+            ^new_ta: [foundation.Type]{}
+            if ta_len > 0 {
+                new_ta.try_reserve(ta_len) !! ()
+                loop i in 0..<ta_len { new_ta.push(inline_rewrite_type(rewrite, tables.list_type[ta_start + i])) }
+            }
+            return foundation.ast_add_expr_call(^tables, foundation.Call{name: mapped_name, name_span: name_span, type_args: ^^new_ta, args: ^^new_args}, node)
         }
         .Unary -> {
-            unary_view: foundation.ast_expr_unary(tables, expression)
-            op: unary_view.op
-            operand: unary_view.operand
-            span: unary_view.span
-            node: unary_view.id
+            operand: foundation.ExprNode{id: tables.expr_b[row]}
             unary_operand: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, operand)
             if unary_operand.id == operand.id { return expression }
-            return views.ast_add_expr_unary(^tables, op, unary_operand, span, node)
+            unary_view: foundation.ast_expr_unary(tables, expression)
+            return views.ast_add_expr_unary(^tables, unary_view.op, unary_operand, unary_view.span, unary_view.id)
         }
         .Binary -> {
             binary_view: foundation.ast_expr_binary(tables, expression)
@@ -3422,218 +3915,323 @@ inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             return views.ast_add_expr_binary(^tables, op, binary_left, binary_right, span, node)
         }
         .CompareChain -> {
-            operands: foundation.ast_view_owned(foundation.ast_expr_compare_chain(tables, expression).operands)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            ebase: Int{tables.expr_a[row]}
+            op_start: Int{tables.extra[ebase + 0]}
+            op_len: Int{tables.extra[ebase + 1]}
+            ^changed: false
+            ^new_ops: [foundation.ExprNode]{}
+            loop i in 0..<op_len {
+                orig: tables.list_expr[op_start + i]
+                mapped: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig)
+                if !changed && mapped.id != orig.id {
+                    changed = true
+                    new_ops.try_reserve(op_len) !! ()
+                    loop j in 0..<i { new_ops.push(tables.list_expr[op_start + j]) }
+                }
+                if changed { new_ops.push(mapped) }
+            }
+            if !changed { return expression }
             ops: foundation.ast_view_owned(foundation.ast_expr_compare_chain(tables, expression).ops)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             hooks: foundation.ast_view_owned(foundation.ast_expr_compare_chain(tables, expression).hooks)
-            span: foundation.ast_expr_compare_chain(tables, expression).span
-            node: foundation.ast_expr_compare_chain(tables, expression).id
-            compare_chain_operands: inline_rewrite_exprs(^ast_names, ^tables, ^rewrite, operands)
-            if inline_same_exprs(operands, compare_chain_operands) { return expression }
-            return views.ast_add_expr_compare_chain(^tables, compare_chain_operands, ops, hooks, span, node)
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
+            return views.ast_add_expr_compare_chain(^tables, ^^new_ops, ops, hooks, span, node)
         }
         .Deref -> {
-            deref_view: foundation.ast_expr_deref(tables, expression)
-            value: deref_view.value
-            span: deref_view.span
-            node: deref_view.id
+            value: foundation.ExprNode{id: tables.expr_a[row]}
             deref_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if deref_value.id == value.id { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_deref(^tables, deref_value, span, node)
         }
         .RawOf -> {
-            raw_of_view: foundation.ast_expr_raw_of(tables, expression)
-            value: raw_of_view.value
-            span: raw_of_view.span
-            node: raw_of_view.id
+            value: foundation.ExprNode{id: tables.expr_a[row]}
             raw_of_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if raw_of_value.id == value.id { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_raw_of(^tables, raw_of_value, span, node)
         }
         .Copy -> {
-            copy_view: foundation.ast_expr_copy(tables, expression)
-            value: copy_view.value
-            span: copy_view.span
-            node: copy_view.id
+            value: foundation.ExprNode{id: tables.expr_a[row]}
             copy_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if copy_value.id == value.id { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_copy(^tables, copy_value, span, node)
         }
         .Place -> {
-            place_view: foundation.ast_expr_place(tables, expression)
-            value: place_view.value
-            access: place_view.access
-            span: place_view.span
-            node: place_view.id
+            value: foundation.ExprNode{id: tables.expr_a[row]}
             place_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if place_value.id == value.id { return expression }
-            return views.ast_add_expr_place(^tables, place_value, access, span, node)
+            place_view: foundation.ast_expr_place(tables, expression)
+            return views.ast_add_expr_place(^tables, place_value, place_view.access, place_view.span, place_view.id)
         }
         .Field -> {
-            field_view: foundation.ast_expr_field(tables, expression)
-            base: field_view.base
-            member: field_view.member
-            span: field_view.span
-            node: field_view.id
-            if inline_type_path(^ast_names, ^tables, ^rewrite, base) == .Val(type_name_value) {
-                // copy: `ast_add_expr_field` stores its own `member`; the caller keeps it.
-                return views.ast_add_expr_field(^tables, type_name_value, member.copy(), span, node)
-            }
-            // `alias.Type` read whole names the hoisted member type, as the
-            // bare name does: a `Type` where one is expected
-            // (`Type{geo.Point}`, `seen[geo.Point]`), E0636 anywhere else.
-            if inline_type_path(^ast_names, ^tables, ^rewrite, expression) == .Val(type_value) {
-                return type_value
-            }
-            if inline_rewrite_member_value(^ast_names, ^tables, ^rewrite, base, names_mod.ast_name_text(ast_names, member), span, node) == .Val(value) {
-                return value
+            base: foundation.ExprNode{id: tables.expr_a[row]}
+            member: names_mod.Name{id: tables.expr_b[row]}
+            root_id: inline_root_ident_name(tables, base)
+            if root_id >= 0 {
+                root_mask: inline_interest_mask(rewrite, root_id)
+                if (root_mask & INLINE_INTEREST_FIELD) != U8{0} {
+                    span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+                    node: tables.expr_fact_id[row]
+                    if (root_mask & INLINE_INTEREST_PREFIX) != U8{0} {
+                        if inline_type_path(^ast_names, ^tables, ^rewrite, base) == .Val(type_name_value) {
+                            // copy: `ast_add_expr_field` stores its own `member`; the caller keeps it.
+                            return views.ast_add_expr_field(^tables, type_name_value, member.copy(), span, node)
+                        }
+                        // `alias.Type` read whole names the hoisted member type, as the
+                        // bare name does: a `Type` where one is expected
+                        // (`Type{geo.Point}`, `seen[geo.Point]`), E0636 anywhere else.
+                        if inline_type_path(^ast_names, ^tables, ^rewrite, expression) == .Val(type_value) {
+                            return type_value
+                        }
+                    }
+                    if inline_rewrite_member_value(^ast_names, ^tables, ^rewrite, base, names_mod.ast_name_text(ast_names, member), span, node) == .Val(value) {
+                        return value
+                    }
+                }
             }
             field_base: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, base)
             if field_base.id == base.id { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_field(^tables, field_base, member, span, node)
         }
         .OptField -> {
-            opt_field_view: foundation.ast_expr_opt_field(tables, expression)
-            base: opt_field_view.base
-            member: opt_field_view.member
-            member_span: opt_field_view.member_span
-            flatten: opt_field_view.flatten
-            span: opt_field_view.span
-            node: opt_field_view.id
+            ebase: Int{tables.expr_a[row]}
+            base: foundation.ExprNode{id: tables.extra[ebase + 0]}
             opt_field_base: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, base)
             if opt_field_base.id == base.id { return expression }
-            return views.ast_add_expr_opt_field(^tables, opt_field_base, member, member_span, flatten, span, node)
+            opt_field_view: foundation.ast_expr_opt_field(tables, expression)
+            return views.ast_add_expr_opt_field(^tables, opt_field_base, opt_field_view.member, opt_field_view.member_span, opt_field_view.flatten, opt_field_view.span, opt_field_view.id)
         }
         .MethodCall -> {
-            receiver: foundation.ast_expr_method_call(tables, expression).receiver
-            method: foundation.ast_expr_method_call(tables, expression).method
-            method_span: foundation.ast_expr_method_call(tables, expression).method_span
-            owner_type_args: foundation.ast_view_owned(foundation.ast_expr_method_call(tables, expression).owner_type_args)
-            type_args: foundation.ast_view_owned(foundation.ast_expr_method_call(tables, expression).type_args)
-            args: foundation.ast_view_owned(foundation.ast_expr_method_call(tables, expression).args)
-            node: foundation.ast_expr_method_call(tables, expression).id
-            if foundation.ast_expr_kind(tables, receiver) == .Ident {
-                ident_view_3: foundation.ast_expr_ident(tables, receiver)
-                alias: ident_view_3.name
-                alias_span: ident_view_3.span
-                if inline_surface(rewrite, names_mod.ast_name_text(ast_names, alias)) == .Val(surface) {
-                    rewritten: inline_rewrite_module_call(^ast_names, ^tables, ^rewrite, surface, alias_span, names_mod.ast_name_text(ast_names, method), method_span, type_args, args)
-                    if rewritten == .Val(value) { return value }
-                    method_call_args: inline_rewrite_call_args(^ast_names, ^tables, ^rewrite, args)
-                    // copy: `ast_add_expr_method_call` stores its own `receiver`, `method` and type arguments; the caller keeps them.
-                    return foundation.ast_add_expr_method_call(^tables, receiver.copy(), method.copy(), method_span, owner_type_args.copy(), type_args.copy(), method_call_args, node)
-                }
-            }
-            // `math.inner.f(...)`: a member of a nested inline module. A
-            // private step is reported here and the call still resolves, so
-            // the file pass that rewrites the lifted body again stays quiet.
-            if foundation.ast_expr_kind(tables, receiver) == .Field {
-                ^segments: [foundation.NamedSpan]{}
-                if inline_receiver_path(tables, receiver, ^segments) && !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, segments[0].name)) {
-                    path: ([loop segment in segments { names_mod.ast_name_text(ast_names, segment.name) }]).join(".")
-                    if inline_surface(rewrite, path) == .Val(surface) {
-                        if inline_private_step(^ast_names, rewrite, segments) == .Val(diagnostic) {
-                            rewrite.diagnostics.push(diagnostic)
-                        }
-                        rewritten: inline_rewrite_module_call(^ast_names, ^tables, ^rewrite, surface, segments[segments.len() - 1].span, names_mod.ast_name_text(ast_names, method), method_span, type_args, args)
-                        if rewritten == .Val(value) { return value }
-                        method_call_args_2: inline_rewrite_call_args(^ast_names, ^tables, ^rewrite, args)
-                        // copy: `ast_add_expr_method_call` stores its own `receiver`, `method` and type arguments; the caller keeps them.
-                        return foundation.ast_add_expr_method_call(^tables, receiver.copy(), method.copy(), method_span, owner_type_args.copy(), type_args.copy(), method_call_args_2, node)
-                    }
-                }
-            }
+            ebase: Int{tables.expr_a[row]}
+            receiver: foundation.ExprNode{id: tables.extra[ebase + 0]}
+            method: names_mod.Name{id: tables.extra[ebase + 1]}
+            ota_start: Int{tables.extra[ebase + 2]}
+            ota_len: Int{tables.extra[ebase + 3]}
+            ta_start: Int{tables.extra[ebase + 4]}
+            ta_len: Int{tables.extra[ebase + 5]}
+            arg_start: Int{tables.extra[ebase + 6]}
+            arg_len: Int{tables.extra[ebase + 7]}
+            method_span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             ^mapped_receiver: receiver
-            if foundation.ast_expr_kind(tables, receiver) == {
-                .Ident -> {
-                    ident_view_2: foundation.ast_expr_ident(tables, receiver)
-                    name: ident_view_2.name
-                    span: ident_view_2.span
-                    if inline_type_of(rewrite.types, names_mod.ast_name_text(ast_names, name)) == .Val(.Named(resolved)) {
-                        interned_name_1730_0: names_mod.name_intern(^ast_names, resolved)
-                        mapped_receiver = foundation.ast_add_expr_ident(^tables, interned_name_1730_0, span, foundation.AST_NODE_GENERATED)
-                    } else if inline_type_of(rewrite.types, names_mod.ast_name_text(ast_names, name)) == .Val(actual) {
-                        // A type parameter bound to a built-in scalar (`R` = `Int`)
-                        // names that scalar as the static-call owner.
-                        scalar: genmod_type_text(actual)
-                        if CALL_SCALAR_OWNERS.contains(scalar) {
-                            interned_name_1736_0: names_mod.name_intern(^ast_names, scalar)
-                            mapped_receiver = foundation.ast_add_expr_ident(^tables, interned_name_1736_0, span, foundation.AST_NODE_GENERATED)
+            recv_row: Int{receiver.id - tables.expr_base}
+            recv_tag: tables.expr_tag[recv_row]
+            if recv_tag == .Ident {
+                alias: names_mod.Name{id: tables.expr_a[recv_row]}
+                rmask: inline_interest_mask(rewrite, Int{alias.id})
+                if (rmask & INLINE_INTEREST_METHOD_IDENT) != U8{0} {
+                    alias_span: foundation.Span{start: Int{tables.expr_span_start[recv_row]}, end: Int{tables.expr_span_end[recv_row]}}
+                    alias_str: names_mod.ast_name_text(ast_names, alias)
+                    if (rmask & INLINE_INTEREST_SURFACE) != U8{0} && inline_surface(rewrite, alias_str) == .Val(surface) {
+                        owned_ota: [loop i in 0..<ota_len { tables.list_type[ota_start + i].copy() }]
+                        owned_ta: [loop i in 0..<ta_len { tables.list_type[ta_start + i].copy() }]
+                        owned_args: [loop i in 0..<arg_len { tables.list_call_arg[arg_start + i].copy() }]
+                        rewritten: inline_rewrite_module_call(^ast_names, ^tables, ^rewrite, surface, alias_span, names_mod.ast_name_text(ast_names, method), method_span, owned_ta, owned_args)
+                        if rewritten == .Val(value) { return value }
+                        method_call_args: inline_rewrite_call_args(^ast_names, ^tables, ^rewrite, owned_args)
+                        return foundation.ast_add_expr_method_call(^tables, receiver, method, method_span, ^^owned_ota, ^^owned_ta, ^^method_call_args, node)
+                    }
+                    if (rmask & INLINE_INTEREST_TYPE) != U8{0} {
+                        if inline_type_of(rewrite.types, alias_str) == .Val(.Named(resolved)) {
+                            interned_name_1730_0: names_mod.name_intern(^ast_names, resolved)
+                            mapped_receiver = foundation.ast_add_expr_ident(^tables, interned_name_1730_0, alias_span, foundation.AST_NODE_GENERATED)
+                        } else if inline_type_of(rewrite.types, alias_str) == .Val(actual) {
+                            // A type parameter bound to a built-in scalar (`R` = `Int`)
+                            // names that scalar as the static-call owner.
+                            scalar: genmod_type_text(actual)
+                            if CALL_SCALAR_OWNERS.contains(scalar) {
+                                interned_name_1736_0: names_mod.name_intern(^ast_names, scalar)
+                                mapped_receiver = foundation.ast_add_expr_ident(^tables, interned_name_1736_0, alias_span, foundation.AST_NODE_GENERATED)
+                            }
                         }
                     }
                 }
-                // `tokens.Token.from_int(7)`: a member type named through its module.
-                .Field -> {
-                    field_view_2: foundation.ast_expr_field(tables, receiver)
-                    base: field_view_2.base
-                    member: field_view_2.member
-                    span: field_view_2.span
-                    if foundation.ast_expr_kind(tables, base) == .Ident {
-                        ident_view_3: foundation.ast_expr_ident(tables, base)
-                        alias: ident_view_3.name
-                        if !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, alias)) && inline_type_of(rewrite.types, "{names_mod.ast_name_text(ast_names, alias)}.{names_mod.ast_name_text(ast_names, member)}") == .Val(.Named(resolved)) {
-                            inline_private_type(^rewrite, "{names_mod.ast_name_text(ast_names, alias)}.{names_mod.ast_name_text(ast_names, member)}", span)
-                            interned_name_1751_0: names_mod.name_intern(^ast_names, resolved)
-                            mapped_receiver = foundation.ast_add_expr_ident(^tables, interned_name_1751_0, span, foundation.AST_NODE_GENERATED)
+            } else if recv_tag == .Field {
+                root_id: inline_root_ident_name(tables, receiver)
+                if root_id >= 0 && (inline_interest_mask(rewrite, root_id) & INLINE_INTEREST_PREFIX) != U8{0} {
+                    // `math.inner.f(...)`: a member of a nested inline module. A
+                    // private step is reported here and the call still resolves, so
+                    // the file pass that rewrites the lifted body again stays quiet.
+                    ^segments: [foundation.NamedSpan]{}
+                    if inline_receiver_path(tables, receiver, ^segments) && !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, segments[0].name)) {
+                        path: ([loop segment in segments { names_mod.ast_name_text(ast_names, segment.name) }]).join(".")
+                        if inline_surface(rewrite, path) == .Val(surface) {
+                            if inline_private_step(^ast_names, rewrite, segments) == .Val(diagnostic) {
+                                rewrite.diagnostics.push(diagnostic)
+                            }
+                            owned_ota: [loop i in 0..<ota_len { tables.list_type[ota_start + i].copy() }]
+                            owned_ta: [loop i in 0..<ta_len { tables.list_type[ta_start + i].copy() }]
+                            owned_args: [loop i in 0..<arg_len { tables.list_call_arg[arg_start + i].copy() }]
+                            rewritten: inline_rewrite_module_call(^ast_names, ^tables, ^rewrite, surface, segments[segments.len() - 1].span, names_mod.ast_name_text(ast_names, method), method_span, owned_ta, owned_args)
+                            if rewritten == .Val(value) { return value }
+                            method_call_args_2: inline_rewrite_call_args(^ast_names, ^tables, ^rewrite, owned_args)
+                            return foundation.ast_add_expr_method_call(^tables, receiver, method, method_span, ^^owned_ota, ^^owned_ta, ^^method_call_args_2, node)
+                        }
+                    }
+                    // `tokens.Token.from_int(7)`: a member type named through its module.
+                    fbase: foundation.ExprNode{id: tables.expr_a[recv_row]}
+                    fbase_row: Int{fbase.id - tables.expr_base}
+                    if tables.expr_tag[fbase_row] == .Ident {
+                        alias: names_mod.Name{id: tables.expr_a[fbase_row]}
+                        fmember: names_mod.Name{id: tables.expr_b[recv_row]}
+                        alias_str: names_mod.ast_name_text(ast_names, alias)
+                        if !inline_is_local(rewrite, alias_str) {
+                            full: "{alias_str}.{names_mod.ast_name_text(ast_names, fmember)}"
+                            if inline_type_of(rewrite.types, full) == .Val(.Named(resolved)) {
+                                fspan: foundation.Span{start: Int{tables.expr_span_start[recv_row]}, end: Int{tables.expr_span_end[recv_row]}}
+                                inline_private_type(^rewrite, full, fspan)
+                                interned_name_1751_0: names_mod.name_intern(^ast_names, resolved)
+                                mapped_receiver = foundation.ast_add_expr_ident(^tables, interned_name_1751_0, fspan, foundation.AST_NODE_GENERATED)
+                            }
                         }
                     }
                 }
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
             }
             method_call_receiver: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, mapped_receiver)
-            method_call_args_3: inline_rewrite_call_args(^ast_names, ^tables, ^rewrite, args)
-            if method_call_receiver.id == receiver.id && owner_type_args.len() == 0 && type_args.len() == 0 && inline_same_args(args, method_call_args_3) { return expression }
-            return foundation.ast_add_expr_method_call(^tables, method_call_receiver, method, method_span, inline_rewrite_types(rewrite, owner_type_args), inline_rewrite_types(rewrite, type_args), method_call_args_3, node)
-        }
-        .OptMethodCall -> {
-            receiver: foundation.ast_expr_opt_method_call(tables, expression).receiver
-            method: foundation.ast_expr_opt_method_call(tables, expression).method
-            method_span: foundation.ast_expr_opt_method_call(tables, expression).method_span
-            type_args: foundation.ast_view_owned(foundation.ast_expr_opt_method_call(tables, expression).type_args)
-            args: foundation.ast_view_owned(foundation.ast_expr_opt_method_call(tables, expression).args)
-            span: foundation.ast_expr_opt_method_call(tables, expression).span
-            node: foundation.ast_expr_opt_method_call(tables, expression).id
-            opt_method_call_receiver: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, receiver)
-            opt_method_call_args: inline_rewrite_call_args(^ast_names, ^tables, ^rewrite, args)
-            if opt_method_call_receiver.id == receiver.id && type_args.len() == 0 && inline_same_args(args, opt_method_call_args) { return expression }
-            return views.ast_add_expr_opt_method_call(^tables, opt_method_call_receiver, method, method_span, inline_rewrite_types(rewrite, type_args), opt_method_call_args, span, node)
-        }
-        .StructLit -> {
-            type_name_value: foundation.ast_expr_struct_lit(tables, expression).type_name
-            type_args: foundation.ast_view_owned(foundation.ast_expr_struct_lit(tables, expression).type_args)
-            import_ns: foundation.ast_expr_struct_lit(tables, expression).import_ns
-            as_trait: foundation.ast_expr_struct_lit(tables, expression).as_trait
-            fields: foundation.ast_view_owned(foundation.ast_expr_struct_lit(tables, expression).fields)
-            inferred: foundation.ast_expr_struct_lit(tables, expression).inferred
-            span: foundation.ast_expr_struct_lit(tables, expression).span
-            node: foundation.ast_expr_struct_lit(tables, expression).id
-            ^mapped_name: type_name_value
-            ^mapped_ns: import_ns
-            leaf: names_mod.ast_name_text(ast_names, type_name_value)
-            path: if import_ns == names_mod.name_empty() { leaf } else { "{names_mod.ast_name_text(ast_names, import_ns)}.{leaf}" }
-            if inline_type_of(rewrite.types, path) == .Val(.Named(name)) {
-                inline_private_type(^rewrite, path, span)
-                mapped_name = names_mod.name_intern(^ast_names, name)
-                mapped_ns = names_mod.name_empty()
-            } else if inline_variant_name(^rewrite, path, span) == .Val(variant_name) {
-                mapped_name = names_mod.name_intern(^ast_names, variant_name)
-                mapped_ns = names_mod.name_empty()
-            } else if import_ns != names_mod.name_empty() {
-                ns_text: names_mod.ast_name_text(ast_names, import_ns)
-                if !inline_is_local(rewrite, ns_text) && inline_alias_of(rewrite.aliases, ns_text) == .Val(generated) {
-                    mapped_ns = names_mod.name_intern(^ast_names, generated)
+            ^args_changed: false
+            ^new_args: [foundation.CallArg]{}
+            loop i in 0..<arg_len {
+                orig_expr: tables.list_call_arg[arg_start + i].expr
+                mapped_expr: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig_expr)
+                if !args_changed && mapped_expr.id != orig_expr.id {
+                    args_changed = true
+                    new_args.try_reserve(arg_len) !! ()
+                    loop j in 0..<i { new_args.push(tables.list_call_arg[arg_start + j].copy()) }
                 }
-            } else if !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, type_name_value)) {
-                if inline_target_of(rewrite.qualified, names_mod.ast_name_text(ast_names, type_name_value)) == .Val(target) {
-                    interned_name_1803_0: names_mod.name_intern(^ast_names, target.member)
-                    mapped_name = interned_name_1803_0
-                    mapped_ns = names_mod.name_intern(^ast_names, target.module_alias)
+                if args_changed {
+                    ^arg_copy: tables.list_call_arg[arg_start + i].copy()
+                    arg_copy.expr = mapped_expr
+                    new_args.push(^^arg_copy)
                 }
             }
-            struct_lit_fields: inline_rewrite_fields(^ast_names, ^tables, ^rewrite, fields)
-            if type_args.len() == 0 && mapped_name == type_name_value && mapped_ns == import_ns && inline_same_fields(fields, struct_lit_fields) { return expression }
-            return views.ast_add_expr_struct_lit(^tables, mapped_name, inline_rewrite_types(rewrite, type_args), mapped_ns, as_trait, struct_lit_fields, inferred, span, node)
+            if method_call_receiver.id == receiver.id && ota_len == 0 && ta_len == 0 && !args_changed { return expression }
+            if !args_changed {
+                new_args.try_reserve(arg_len) !! ()
+                loop i in 0..<arg_len { new_args.push(tables.list_call_arg[arg_start + i].copy()) }
+            }
+            ^new_ota: [foundation.Type]{}
+            if ota_len > 0 {
+                new_ota.try_reserve(ota_len) !! ()
+                loop i in 0..<ota_len { new_ota.push(inline_rewrite_type(rewrite, tables.list_type[ota_start + i])) }
+            }
+            ^new_ta: [foundation.Type]{}
+            if ta_len > 0 {
+                new_ta.try_reserve(ta_len) !! ()
+                loop i in 0..<ta_len { new_ta.push(inline_rewrite_type(rewrite, tables.list_type[ta_start + i])) }
+            }
+            return foundation.ast_add_expr_method_call(^tables, method_call_receiver, method, method_span, ^^new_ota, ^^new_ta, ^^new_args, node)
+        }
+        .OptMethodCall -> {
+            ebase: Int{tables.expr_a[row]}
+            receiver: foundation.ExprNode{id: tables.extra[ebase + 0]}
+            ta_start: Int{tables.extra[ebase + 2]}
+            ta_len: Int{tables.extra[ebase + 3]}
+            arg_start: Int{tables.extra[ebase + 4]}
+            arg_len: Int{tables.extra[ebase + 5]}
+            opt_method_call_receiver: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, receiver)
+            ^args_changed: false
+            ^new_args: [foundation.CallArg]{}
+            loop i in 0..<arg_len {
+                orig_expr: tables.list_call_arg[arg_start + i].expr
+                mapped_expr: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig_expr)
+                if !args_changed && mapped_expr.id != orig_expr.id {
+                    args_changed = true
+                    new_args.try_reserve(arg_len) !! ()
+                    loop j in 0..<i { new_args.push(tables.list_call_arg[arg_start + j].copy()) }
+                }
+                if args_changed {
+                    ^arg_copy: tables.list_call_arg[arg_start + i].copy()
+                    arg_copy.expr = mapped_expr
+                    new_args.push(^^arg_copy)
+                }
+            }
+            if opt_method_call_receiver.id == receiver.id && ta_len == 0 && !args_changed { return expression }
+            if !args_changed {
+                new_args.try_reserve(arg_len) !! ()
+                loop i in 0..<arg_len { new_args.push(tables.list_call_arg[arg_start + i].copy()) }
+            }
+            ^new_ta: [foundation.Type]{}
+            if ta_len > 0 {
+                new_ta.try_reserve(ta_len) !! ()
+                loop i in 0..<ta_len { new_ta.push(inline_rewrite_type(rewrite, tables.list_type[ta_start + i])) }
+            }
+            method: names_mod.Name{id: tables.extra[ebase + 1]}
+            method_span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            span: foundation.Span{start: Int{tables.extra[ebase + 6]}, end: Int{tables.extra[ebase + 7]}}
+            node: tables.expr_fact_id[row]
+            return views.ast_add_expr_opt_method_call(^tables, opt_method_call_receiver, method, method_span, ^^new_ta, ^^new_args, span, node)
+        }
+        .StructLit -> {
+            ebase: Int{tables.expr_a[row]}
+            type_name_value: names_mod.Name{id: tables.extra[ebase + 0]}
+            ta_start: Int{tables.extra[ebase + 1]}
+            ta_len: Int{tables.extra[ebase + 2]}
+            import_ns: names_mod.Name{id: tables.extra[ebase + 3]}
+            f_start: Int{tables.extra[ebase + 5]}
+            f_len: Int{tables.extra[ebase + 6]}
+            ^mapped_name: type_name_value
+            ^mapped_ns: import_ns
+            if names_mod.name_count(rewrite.types.names) > 1 || names_mod.name_count(rewrite.qualified.names) > 1 || names_mod.name_count(rewrite.aliases.names) > 1 {
+                span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+                leaf: names_mod.ast_name_text(ast_names, type_name_value)
+                path: if import_ns == names_mod.name_empty() { leaf.copy() } else { "{names_mod.ast_name_text(ast_names, import_ns)}.{leaf}" }
+                if inline_type_of(rewrite.types, path) == .Val(.Named(name)) {
+                    inline_private_type(^rewrite, path, span)
+                    mapped_name = names_mod.name_intern(^ast_names, name)
+                    mapped_ns = names_mod.name_empty()
+                } else if inline_variant_name(^rewrite, path, span) == .Val(variant_name) {
+                    mapped_name = names_mod.name_intern(^ast_names, variant_name)
+                    mapped_ns = names_mod.name_empty()
+                } else if import_ns != names_mod.name_empty() {
+                    ns_text: names_mod.ast_name_text(ast_names, import_ns)
+                    if !inline_is_local(rewrite, ns_text) && inline_alias_of(rewrite.aliases, ns_text) == .Val(generated) {
+                        mapped_ns = names_mod.name_intern(^ast_names, generated)
+                    }
+                } else if !inline_is_local(rewrite, leaf) {
+                    if inline_target_of(rewrite.qualified, leaf) == .Val(target) {
+                        interned_name_1803_0: names_mod.name_intern(^ast_names, target.member)
+                        mapped_name = interned_name_1803_0
+                        mapped_ns = names_mod.name_intern(^ast_names, target.module_alias)
+                    }
+                }
+            }
+            ^fields_changed: false
+            ^new_fields: [foundation.ExprField]{}
+            loop i in 0..<f_len {
+                orig_val: tables.list_expr_field[f_start + i].value
+                mapped_val: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig_val)
+                if !fields_changed && mapped_val.id != orig_val.id {
+                    fields_changed = true
+                    new_fields.try_reserve(f_len) !! ()
+                    loop j in 0..<i { new_fields.push(tables.list_expr_field[f_start + j]) }
+                }
+                if fields_changed {
+                    orig_f: tables.list_expr_field[f_start + i]
+                    new_fields.push(foundation.ExprField{name: orig_f.name, name_span: orig_f.name_span, value: mapped_val})
+                }
+            }
+            if ta_len == 0 && mapped_name == type_name_value && mapped_ns == import_ns && !fields_changed { return expression }
+            if !fields_changed {
+                new_fields.try_reserve(f_len) !! ()
+                loop i in 0..<f_len { new_fields.push(tables.list_expr_field[f_start + i]) }
+            }
+            ^new_ta: [foundation.Type]{}
+            if ta_len > 0 {
+                new_ta.try_reserve(ta_len) !! ()
+                loop i in 0..<ta_len { new_ta.push(inline_rewrite_type(rewrite, tables.list_type[ta_start + i])) }
+            }
+            as_trait: names_mod.Name{id: tables.extra[ebase + 4]}
+            inferred: tables.extra[ebase + 7] != U32{0}
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
+            return views.ast_add_expr_struct_lit(^tables, mapped_name, ^^new_ta, mapped_ns, as_trait, ^^new_fields, inferred, span, node)
         }
         .TypedLit -> {
             typed_lit_view: foundation.ast_expr_typed_lit(tables, expression)
@@ -3646,66 +4244,93 @@ inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             return views.ast_add_expr_typed_lit(^tables, mapped_head, typed_lit_body, span, node)
         }
         .EnumLit -> {
-            type_name_value: foundation.ast_expr_enum_lit(tables, expression).type_name
+            ebase: Int{tables.expr_a[row]}
+            type_name_value: names_mod.Name{id: tables.extra[ebase + 0]}
+            a_start: Int{tables.extra[ebase + 4]}
+            a_len: Int{tables.extra[ebase + 5]}
+            ^mapped_type_name: type_name_value
+            if names_mod.name_count(rewrite.types.names) > 1 || names_mod.name_count(rewrite.private_types.paths) > 1 {
+                span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+                ttext: names_mod.ast_name_text(ast_names, type_name_value)
+                inline_private_type(^rewrite, ttext, span)
+                mapped_str: inline_mapped_name(rewrite, ttext)
+                if mapped_str != ttext { mapped_type_name = names_mod.name_intern(^ast_names, mapped_str) }
+            }
+            ^args_changed: false
+            ^new_args: [foundation.EnumLitArg]{}
+            loop i in 0..<a_len {
+                orig_val: if tables.list_enum_lit_arg[a_start + i] == {
+                    .Positional(v) -> v
+                    .Named(_, v) -> v
+                }
+                mapped_val: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig_val)
+                if !args_changed && mapped_val.id != orig_val.id {
+                    args_changed = true
+                    new_args.try_reserve(a_len) !! ()
+                    loop j in 0..<i { new_args.push(tables.list_enum_lit_arg[a_start + j].copy()) }
+                }
+                if args_changed {
+                    updated_arg: if tables.list_enum_lit_arg[a_start + i] == {
+                        .Positional(_) -> foundation.EnumLitArg.Positional{value: mapped_val}
+                        .Named(label, _) -> foundation.EnumLitArg.Named{label: label, expr: mapped_val}
+                    }
+                    new_args.push(^^updated_arg)
+                }
+            }
+            if mapped_type_name == type_name_value && !args_changed { return expression }
+            if !args_changed {
+                new_args.try_reserve(a_len) !! ()
+                loop i in 0..<a_len { new_args.push(tables.list_enum_lit_arg[a_start + i].copy()) }
+            }
             variant: foundation.ast_expr_enum_lit(tables, expression).variant
             variant_span: foundation.ast_expr_enum_lit(tables, expression).variant_span
-            args: foundation.ast_view_owned(foundation.ast_expr_enum_lit(tables, expression).args)
             leading_dot: foundation.ast_expr_enum_lit(tables, expression).leading_dot
             span: foundation.ast_expr_enum_lit(tables, expression).span
             node: foundation.ast_expr_enum_lit(tables, expression).id
-            inline_private_type(^rewrite, names_mod.ast_name_text(ast_names, type_name_value), span)
-            enum_lit_args: inline_rewrite_enum_args(^ast_names, ^tables, ^rewrite, args)
-            interned_name_1831_0: names_mod.name_intern(^ast_names, inline_mapped_name(rewrite, names_mod.ast_name_text(ast_names, type_name_value)))
-            if interned_name_1831_0 == type_name_value && inline_same_enum_args(args, enum_lit_args) { return expression }
-            return views.ast_add_expr_enum_lit(^tables, interned_name_1831_0, variant, variant_span, enum_lit_args, leading_dot, span, node)
+            return views.ast_add_expr_enum_lit(^tables, mapped_type_name, variant, variant_span, ^^new_args, leading_dot, span, node)
         }
         .Tainted -> {
-            tainted_view: foundation.ast_expr_tainted(tables, expression)
-            value: tainted_view.value
-            tainted_tag: tainted_view.tag
-            span: tainted_view.span
-            node: tainted_view.id
+            value: foundation.ExprNode{id: tables.expr_a[row]}
             tainted_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if tainted_value.id == value.id { return expression }
+            tainted_tag: names_mod.Name{id: tables.expr_b[row]}
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_tainted(^tables, tainted_value, tainted_tag, span, node)
         }
         .Present -> {
-            present_view: foundation.ast_expr_present(tables, expression)
-            value: present_view.value
-            span: present_view.span
-            node: present_view.id
+            value: foundation.ExprNode{id: tables.expr_a[row]}
             present_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if present_value.id == value.id { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_present(^tables, present_value, span, node)
         }
         // The arm's type names are renamed as type position renames them.
         .PatternTest -> {
-            pattern_test_view: foundation.ast_expr_pattern_test(tables, expression)
-            subject: pattern_test_view.subject
-            pattern: pattern_test_view.pattern
-            span: pattern_test_view.span
-            node: pattern_test_view.id
+            subject: foundation.ExprNode{id: tables.expr_a[row]}
+            pattern: foundation.PatternNode{id: tables.expr_b[row]}
             pattern_test_subject: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, subject)
             pattern_test_pattern: inline_rewrite_pattern(^ast_names, ^tables, rewrite, pattern)
             if pattern_test_subject.id == subject.id && pattern_test_pattern.id == pattern.id { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_pattern_test(^tables, pattern_test_subject, pattern_test_pattern, span, node)
         }
         .Ok -> {
-            ok_view: foundation.ast_expr_ok(tables, expression)
-            value: ok_view.value
-            span: ok_view.span
-            node: ok_view.id
+            value: foundation.ExprNode{id: tables.expr_a[row]}
             ok_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if ok_value.id == value.id { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_ok(^tables, ok_value, span, node)
         }
         .Err -> {
-            err_view: foundation.ast_expr_err(tables, expression)
-            value: err_view.value
-            span: err_view.span
-            node: err_view.id
+            value: foundation.ExprNode{id: tables.expr_a[row]}
             err_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             if err_value.id == value.id { return expression }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             return views.ast_add_expr_err(^tables, err_value, span, node)
         }
         .Try -> {
@@ -3734,33 +4359,58 @@ inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             return views.ast_add_expr_or_fallback(^tables, or_fallback_value, or_fallback_fallback, is_option, span, node)
         }
         .If -> {
-            cond: foundation.ast_expr_if(tables, expression).cond
-            then_body: foundation.ast_view_owned(foundation.ast_expr_if(tables, expression).then_body)
-            then_value: foundation.ast_expr_if(tables, expression).then_value
-            else_body: foundation.ast_view_owned(foundation.ast_expr_if(tables, expression).else_body)
-            else_value: foundation.ast_expr_if(tables, expression).else_value
-            span: foundation.ast_expr_if(tables, expression).span
-            node: foundation.ast_expr_if(tables, expression).id
+            ebase: Int{tables.expr_a[row]}
+            cond: foundation.ExprNode{id: tables.extra[ebase + 0]}
+            tb_start: Int{tables.extra[ebase + 1]}
+            tb_len: Int{tables.extra[ebase + 2]}
+            then_value: foundation.ExprNode{id: tables.extra[ebase + 3]}
+            eb_start: Int{tables.extra[ebase + 4]}
+            eb_len: Int{tables.extra[ebase + 5]}
+            else_value: foundation.ExprNode{id: tables.extra[ebase + 6]}
             mapped_cond: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, cond)
             saved: rewrite.locals.len()
             inline_declare_condition(ast_names, tables, ^rewrite, cond)
-            mapped_then_body: inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, then_body)
+            tb_res: inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, tb_start, tb_len)
             mapped_then_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, then_value)
             inline_restore_locals(^rewrite, saved)
-            mapped_else_body: inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, else_body)
+            eb_res: inline_rewrite_stmt_range(^ast_names, ^tables, ^rewrite, eb_start, eb_len)
             mapped_else_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, else_value)
             inline_restore_locals(^rewrite, saved)
-            if mapped_cond.id == cond.id && mapped_then_value.id == then_value.id && mapped_else_value.id == else_value.id && inline_same_stmts(then_body, mapped_then_body) && inline_same_stmts(else_body, mapped_else_body) { return expression }
-            return views.ast_add_expr_if(^tables, mapped_cond, mapped_then_body, mapped_then_value, mapped_else_body, mapped_else_value, span, node)
+            if mapped_cond.id == cond.id && mapped_then_value.id == then_value.id && mapped_else_value.id == else_value.id && !tb_res.changed && !eb_res.changed { return expression }
+            mapped_then_body: if tb_res.changed { ^^tb_res.stmts } else { [loop k in 0..<tb_len { tables.list_stmt[tb_start + k] }] }
+            mapped_else_body: if eb_res.changed { ^^eb_res.stmts } else { [loop k in 0..<eb_len { tables.list_stmt[eb_start + k] }] }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
+            return views.ast_add_expr_if(^tables, mapped_cond, ^^mapped_then_body, mapped_then_value, ^^mapped_else_body, mapped_else_value, span, node)
         }
         .TupleLit -> {
-            fields: foundation.ast_view_owned(foundation.ast_expr_tuple_lit(tables, expression).fields)
+            ebase: Int{tables.expr_a[row]}
+            f_start: Int{tables.extra[ebase + 0]}
+            f_len: Int{tables.extra[ebase + 1]}
+            has_ty: tables.extra[ebase + 2] != U32{0}
+            ^changed: false
+            ^new_fields: [foundation.TupleField]{}
+            loop i in 0..<f_len {
+                orig_val: tables.list_tuple_field[f_start + i].value
+                mapped_val: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig_val)
+                if !changed && mapped_val.id != orig_val.id {
+                    changed = true
+                    new_fields.try_reserve(f_len) !! ()
+                    loop j in 0..<i { new_fields.push(tables.list_tuple_field[f_start + j].copy()) }
+                }
+                if changed {
+                    new_fields.push(foundation.TupleField{name: tables.list_tuple_field[f_start + i].name.copy(), value: mapped_val})
+                }
+            }
+            if !has_ty && !changed { return expression }
+            if !changed {
+                new_fields.try_reserve(f_len) !! ()
+                loop i in 0..<f_len { new_fields.push(tables.list_tuple_field[f_start + i].copy()) }
+            }
             span: foundation.ast_expr_tuple_lit(tables, expression).span
             ty: foundation.ast_expr_tuple_lit(tables, expression).ty
             node: foundation.ast_expr_tuple_lit(tables, expression).id
-            mapped: [loop field in fields { foundation.TupleField{name: field.name.copy(), value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, field.value)} }]
-            if ty == None && inline_same_tuple_fields(fields, mapped) { return expression }
-            return views.ast_add_expr_tuple_lit(^tables, mapped, span, inline_rewrite_optional_type(rewrite, ty), node)
+            return views.ast_add_expr_tuple_lit(^tables, ^^new_fields, span, inline_rewrite_optional_type(rewrite, ty), node)
         }
         .Lambda -> {
             lambda_view: foundation.ast_expr_lambda(tables, expression)
@@ -3770,14 +4420,35 @@ inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             return views.ast_add_expr_lambda(^tables, lambda_lambda, node)
         }
         .CallValue -> {
-            callee: foundation.ast_expr_call_value(tables, expression).callee
-            args: foundation.ast_view_owned(foundation.ast_expr_call_value(tables, expression).args)
-            span: foundation.ast_expr_call_value(tables, expression).span
-            node: foundation.ast_expr_call_value(tables, expression).id
+            ebase: Int{tables.expr_a[row]}
+            callee: foundation.ExprNode{id: tables.extra[ebase + 0]}
+            arg_start: Int{tables.extra[ebase + 1]}
+            arg_len: Int{tables.extra[ebase + 2]}
             call_value_callee: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, callee)
-            call_value_args: inline_rewrite_call_args(^ast_names, ^tables, ^rewrite, args)
-            if call_value_callee.id == callee.id && inline_same_args(args, call_value_args) { return expression }
-            return views.ast_add_expr_call_value(^tables, call_value_callee, call_value_args, span, node)
+            ^args_changed: false
+            ^new_args: [foundation.CallArg]{}
+            loop i in 0..<arg_len {
+                orig_expr: tables.list_call_arg[arg_start + i].expr
+                mapped_expr: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig_expr)
+                if !args_changed && mapped_expr.id != orig_expr.id {
+                    args_changed = true
+                    new_args.try_reserve(arg_len) !! ()
+                    loop j in 0..<i { new_args.push(tables.list_call_arg[arg_start + j].copy()) }
+                }
+                if args_changed {
+                    ^arg_copy: tables.list_call_arg[arg_start + i].copy()
+                    arg_copy.expr = mapped_expr
+                    new_args.push(^^arg_copy)
+                }
+            }
+            if call_value_callee.id == callee.id && !args_changed { return expression }
+            if !args_changed {
+                new_args.try_reserve(arg_len) !! ()
+                loop i in 0..<arg_len { new_args.push(tables.list_call_arg[arg_start + i].copy()) }
+            }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
+            return views.ast_add_expr_call_value(^tables, call_value_callee, ^^new_args, span, node)
         }
         .PtrFromAddr -> {
             ptr_from_addr_view: foundation.ast_expr_ptr_from_addr(tables, expression)
@@ -3791,31 +4462,47 @@ inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             return views.ast_add_expr_ptr_from_addr(^tables, alias, alias_span, inline_rewrite_type(rewrite, elem), ptr_from_addr_addr, span, node)
         }
         .Paren -> {
-            paren_view: foundation.ast_expr_paren(tables, expression)
-            value: paren_view.value
-            span: paren_view.span
-            node: paren_view.id
+            value: foundation.ExprNode{id: tables.expr_a[row]}
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
             paren_value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
             // Always a row of its own: a value's wrap marker fills this node in
             // place (sema_user_wrap_apply_expressions).
             return views.ast_add_expr_paren(^tables, paren_value, span, node)
         }
         .Pipe -> {
-            head: foundation.ast_expr_pipe(tables, expression).head
-            steps: foundation.ast_view_owned(foundation.ast_expr_pipe(tables, expression).steps)
-            span: foundation.ast_expr_pipe(tables, expression).span
-            node: foundation.ast_expr_pipe(tables, expression).id
+            ebase: Int{tables.expr_a[row]}
+            head: foundation.ExprNode{id: tables.extra[ebase + 0]}
+            s_start: Int{tables.extra[ebase + 1]}
+            s_len: Int{tables.extra[ebase + 2]}
             mapped_head: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, head)
-            mapped: [loop step in steps { foundation.PipeStep{name: step.name.copy(), value: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, step.value), reads: step.reads, span: step.span.copy()} }]
-            if mapped_head.id == head.id && inline_same_pipe_steps(steps, mapped) { return expression }
-            return views.ast_add_expr_pipe(^tables, mapped_head, mapped, span, node)
+            ^steps_changed: false
+            ^new_steps: [foundation.PipeStep]{}
+            loop i in 0..<s_len {
+                orig_val: tables.list_pipe_step[s_start + i].value
+                mapped_val: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, orig_val)
+                if !steps_changed && mapped_val.id != orig_val.id {
+                    steps_changed = true
+                    new_steps.try_reserve(s_len) !! ()
+                    loop j in 0..<i { new_steps.push(tables.list_pipe_step[s_start + j].copy()) }
+                }
+                if steps_changed {
+                    step: tables.list_pipe_step[s_start + i]
+                    new_steps.push(foundation.PipeStep{name: step.name.copy(), value: mapped_val, reads: step.reads, span: step.span.copy()})
+                }
+            }
+            if mapped_head.id == head.id && !steps_changed { return expression }
+            if !steps_changed {
+                new_steps.try_reserve(s_len) !! ()
+                loop i in 0..<s_len { new_steps.push(tables.list_pipe_step[s_start + i].copy()) }
+            }
+            span: foundation.Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+            node: tables.expr_fact_id[row]
+            return views.ast_add_expr_pipe(^tables, mapped_head, ^^new_steps, span, node)
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .UnitLit | .Absent | .Todo | .NoElse | .TypeValue -> {}
     }
-    // copy: the rewrite walks the module program by borrowed payload views (Jet has no consuming
-    // match), so an unchanged expression kind is copied into the rebuilt program, while the
-    // caller's program keeps the original.
-    expression.copy()
+    expression
 }
 
 // A block's bindings shadow module names for the rest of that block only.
@@ -3868,11 +4555,12 @@ inline_rewrite_clauses: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.
 }
 
 inline_rewrite_params: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^InlineRewrite, params: ^[foundation.Param]) {
+    has_types: inline_has_type_rewrites(rewrite)
     loop index in 0..<params.len() {
         inline_private_types(^rewrite, params[index].ty, params[index].ty_span)
-        params[index].ty = inline_rewrite_type(rewrite, params[index].ty)
+        if has_types { params[index].ty = inline_rewrite_type(rewrite, params[index].ty) }
         params[index].default = inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, params[index].default)
-        rewrite.locals.push(names_mod.ast_name_text(ast_names, params[index].name))
+        inline_push_local_name(ast_names, ^rewrite, params[index].name)
     }
 }
 
@@ -4015,12 +4703,12 @@ priv inline_rewrite_func_in_place: fn(ast_names: ^names_mod.NameTable, tables: ^
             inline_private_types(^rewrite, return_type, span)
         } else { inline_private_types(^rewrite, return_type, function.name_span) }
     }
-    function.return_type = inline_rewrite_optional_type(rewrite, function.return_type)
+    if inline_has_type_rewrites(rewrite) { function.return_type = inline_rewrite_optional_type(rewrite, function.return_type) }
     inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^function.markers)
     function.meta = inline_rewrite_meta(^ast_names, ^tables, ^rewrite, function.meta)
     inline_rewrite_clauses(^ast_names, ^tables, ^rewrite, ^function.pre)
     inline_rewrite_clauses(^ast_names, ^tables, ^rewrite, ^function.post)
-    function.body = inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, function.body)
+    inline_rewrite_stmts_in_place(^ast_names, ^tables, ^rewrite, ^function.body)
     inline_restore_locals(^rewrite, saved)
 }
 
@@ -4032,6 +4720,7 @@ priv inline_rewrite_funcs_in_place: fn(ast_names: ^names_mod.NameTable, tables: 
 
 priv inline_rewrite_struct_in_place: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^InlineRewrite, definition: ^foundation.StructDef) {
     if definition.tag == .Val(t) {
+        if names_mod.name_count(rewrite.types.names) <= 1 { return }
         ^mapped_tag: t.copy()
         mapped_tag.name = names_mod.name_intern(^ast_names, inline_mapped_name(rewrite, names_mod.ast_name_text(ast_names, definition.name)))
         definition.name = mapped_tag.name
@@ -4044,19 +4733,24 @@ priv inline_rewrite_struct_in_place: fn(ast_names: ^names_mod.NameTable, tables:
     inline_rewrite_trait_blocks(^ast_names, ^tables, ^rewrite, ^definition.trait_impls)
     inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^definition.serde_markers)
     inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^definition.type_markers)
-    definition.derives = inline_mapped_names(^ast_names, rewrite, definition.derives)
+    if names_mod.name_count(rewrite.types.names) > 1 {
+        definition.derives = inline_mapped_names(^ast_names, rewrite, definition.derives)
+    }
 }
 
 priv inline_rewrite_enum_in_place: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^InlineRewrite, definition: ^foundation.EnumDef) {
     inline_rewrite_type_params(rewrite, ^definition.type_params)
     inline_rewrite_declared_fields(^ast_names, ^tables, ^rewrite, ^definition.fields)
+    has_types: inline_has_type_rewrites(rewrite)
     loop variant_index in 0..<definition.variants.len() {
-        definition.variants[variant_index].payload = if definition.variants[variant_index].payload == {
-            .Unit -> foundation.VariantPayload.Unit
-            .Single(ty, span) -> foundation.VariantPayload.Single{ty: inline_rewrite_type(rewrite, ty), span: span}
-            .Named(fields) -> {
-                mapped_fields: [loop field in fields { foundation.VariantField{name: field.name, name_span: field.name_span, ty: inline_rewrite_type(rewrite, field.ty), ty_span: field.ty_span} }]
-                foundation.VariantPayload.Named{fields: ^^mapped_fields}
+        if has_types {
+            definition.variants[variant_index].payload = if definition.variants[variant_index].payload == {
+                .Unit -> foundation.VariantPayload.Unit
+                .Single(ty, span) -> foundation.VariantPayload.Single{ty: inline_rewrite_type(rewrite, ty), span: span}
+                .Named(fields) -> {
+                    mapped_fields: [loop field in fields { foundation.VariantField{name: field.name, name_span: field.name_span, ty: inline_rewrite_type(rewrite, field.ty), ty_span: field.ty_span} }]
+                    foundation.VariantPayload.Named{fields: ^^mapped_fields}
+                }
             }
         }
         definition.variants[variant_index].discriminant_expr = inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.variants[variant_index].discriminant_expr)
@@ -4066,7 +4760,9 @@ priv inline_rewrite_enum_in_place: fn(ast_names: ^names_mod.NameTable, tables: ^
     inline_rewrite_trait_blocks(^ast_names, ^tables, ^rewrite, ^definition.trait_impls)
     inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^definition.serde_markers)
     inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^definition.type_markers)
-    definition.derives = inline_mapped_names(^ast_names, rewrite, definition.derives)
+    if names_mod.name_count(rewrite.types.names) > 1 {
+        definition.derives = inline_mapped_names(^ast_names, rewrite, definition.derives)
+    }
 }
 
 priv inline_rewrite_test_in_place: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^InlineRewrite, definition: ^foundation.TestDef) {
@@ -4078,7 +4774,7 @@ priv inline_rewrite_test_in_place: fn(ast_names: ^names_mod.NameTable, tables: ^
     saved: rewrite.locals.len()
     inline_rewrite_params(^ast_names, ^tables, ^rewrite, ^definition.params)
     inline_rewrite_clauses(^ast_names, ^tables, ^rewrite, ^definition.pre)
-    definition.body = inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, definition.body)
+    inline_rewrite_stmts_in_place(^ast_names, ^tables, ^rewrite, ^definition.body)
     inline_restore_locals(^rewrite, saved)
 }
 
@@ -4314,6 +5010,7 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
         exported.types = hoist.exported.copy()
         exported.private_types = hoist.private_types.copy()
         inline_bind_type_imports(ast_names, program.imports, ^exported, ^type_imports)
+        inline_rewrite_prepare_interesting(ast_names, ^exported)
         program.items = inline_rewrite_exported(^ast_names, ^program.tables, replace(^program.items, [foundation.Item]{}), ^exported)
         // Hoisted members can also name types from a different inline
         // module. Only now are all the file's qualified paths known.
@@ -4411,6 +5108,7 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
                 owners.push("") // stripped module
                 inline_peer_constants(^ast_names, ^program.tables, module_path, peers, own, ^siblings)
                 inline_bind_constants(^ast_names, ^program.tables, body, module_path, ^siblings)
+                inline_rewrite_prepare_interesting(ast_names, ^siblings)
                 inline_lift_members(^ast_names, ^program.tables, body, module_path, ^siblings, ^lifted, ^owners)
                 loop diagnostic in siblings.diagnostics { diagnostics.push(diagnostic) }
                 inline_lift_nested(^ast_names, ^program.tables, body, module_path, nested, nested_bindings, ^lifted, ^owners, ^diagnostics)
@@ -4452,6 +5150,7 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
         surfaces.push(^^surface)
     }
     calls.modules = ^^surfaces
+    inline_rewrite_prepare_interesting(ast_names, ^calls)
     loop index in 0..<lowered_items.len() {
         calls.sibling_module = replace(^owners[index], "")
         inline_rewrite_item_in_place(^ast_names, ^program.tables, ^calls, ^lowered_items[index])

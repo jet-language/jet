@@ -88,11 +88,17 @@ OFFSET_BYTES: 8
 ENTRY_BYTES: 16
 
 // A bodies file's header (sema_core_bodies_head): the context its checks
-// were captured in, how many records it holds, and where its table starts.
+// were captured in, how many records it holds, where its table starts, and
+// the file's total byte length (when read header-only, larger than `bytes.len()`).
 Head: struct {
     context: String,
     count: Int,
     table: Int,
+    total_size: Int{0},
+}
+
+priv bodies_total_size: fn(file: shared3.CoreBodies) -> Int {
+    if file.head.total_size > 0 { file.head.total_size } else { file.bytes.len() }
 }
 
 // Whether `bodies` is a bodies file captured in `graph`'s context.
@@ -211,14 +217,48 @@ put_keys: fn(out: ^codec.BodyCodecOut, keys: [String]) {
 }
 
 // The header of the bodies file `bytes`; None when it is not a bodies file
-// of this form or its table runs past its end.
-head3: fn(bytes: [U8]) -> Head? {
+// of this form or its table runs past `total_size` (or `bytes.len()` when
+// `total_size < 0`).
+head3: fn(bytes: [U8], total_size: Int{-1}) -> Head? {
+    file_size: if total_size >= 0 { total_size } else { bytes.len() }
+    if file_size < bytes.len() { return None }
     ^input: codec.BodyCodecIn{at: 0, end: bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}}
     if codec.body_codec_get_string(bytes, ^input) != HEADER { return None }
     context: codec.body_codec_get_string(bytes, ^input)
-    count: codec.body_codec_get_count(bytes, ^input, ENTRY_BYTES)
-    if input.failed { return None }
-    Val(Head{context: context, count: count, table: input.at})
+    count: body_codec_rows.body_codec_get_uvarint(bytes, ^input)
+    remaining: file_size - input.at
+    if input.failed || count < 0 || count > remaining || count > remaining /% ENTRY_BYTES { return None }
+    Val(Head{context: context, count: count, table: input.at, total_size: file_size})
+}
+
+// The exact byte end of `header + entry_table + keys` (`rec0_off`, or
+// `head.table` when `count == 0`) from a prefix probe of a `total_size`-byte
+// bodies file. Returns `None` if `probe` does not contain `rec0_off` or the
+// header is invalid.
+head_prefix_end: fn(probe: [U8], total_size: Int) -> Int? {
+    head: head3(probe, total_size: total_size) ?? return None
+    if head.count == 0 { return Val(head.table) }
+    rec0_pos: head.table + OFFSET_BYTES
+    if rec0_pos + OFFSET_BYTES > probe.len() { return None }
+    rec0_off: word2(probe, rec0_pos)
+    keys_start: head.table + head.count * ENTRY_BYTES
+    if rec0_off < keys_start || rec0_off > total_size { return None }
+    Val(rec0_off)
+}
+
+// Builds a header-only `CoreBodies` holding ONLY `0..keys_end` (header +
+// entry table + keys) of a `total_size`-byte bodies file for zero-copy
+// on-demand record reads through `Records`.
+read_header: fn(header_bytes: ^^[U8], total_size: Int) -> shared3.CoreBodies? {
+    bytes: ^^header_bytes
+    head: head3(bytes, total_size: total_size) ?? return None
+    keys_start: head.table + head.count * ENTRY_BYTES
+    if bytes.len() < keys_start { return None }
+    if head.count > 0 {
+        rec0_off: offset2(bytes, head, 0)
+        if rec0_off < keys_start || rec0_off > total_size || bytes.len() < rec0_off { return None }
+    }
+    Val(shared3.CoreBodies{bytes: ^^bytes, head: head})
 }
 
 // The bodies file `bytes` as a compile reads it: its header alone
@@ -430,7 +470,7 @@ core_body_read: fn(bodies: shared3.CoreBodies?, records: shared3.Records?, graph
     if bodies == .Val(file) {
         if file.head.context != shared3.context2(graph) { return None }
         at: offset2(file.bytes, file.head, position)
-        end: if position + 1 < file.head.count { offset2(file.bytes, file.head, position + 1) } else { file.bytes.len() }
+        end: if position + 1 < file.head.count { offset2(file.bytes, file.head, position + 1) } else { bodies_total_size(file) }
         read += end - at
         if records == .Val(source) {
             record: source.read(at, end - at) ?? {
@@ -720,7 +760,7 @@ priv inc_bodies_ahead_find: fn(graph: shared3.RegistrationGraph, cache: shared3.
                 if key_in.failed { skip }
                 owner: types.symbol_find(graph.symbols, key) ?? skip
                 at: offset2(file.bytes, file.head, position)
-                end: if position + 1 < file.head.count { offset2(file.bytes, file.head, position + 1) } else { file.bytes.len() }
+                end: if position + 1 < file.head.count { offset2(file.bytes, file.head, position + 1) } else { bodies_total_size(file) }
                 records.push(CoreBodyRecord{owner: owner, position: position, at: at, size: end - at, module_index: mod_idx})
             }
         }
@@ -748,7 +788,7 @@ ahead_find: fn(hooks: shared3.RegistrationHostHooks, graph: shared3.Registration
             position: position_in(file, key, from) ?? skip
             from = position + 1
             at: offset2(file.bytes, file.head, position)
-            end: if position + 1 < file.head.count { offset2(file.bytes, file.head, position + 1) } else { file.bytes.len() }
+            end: if position + 1 < file.head.count { offset2(file.bytes, file.head, position + 1) } else { bodies_total_size(file) }
             records.push(CoreBodyRecord{owner: owner, position: position, at: at, size: end - at})
         }
     }
@@ -937,7 +977,7 @@ ahead_decoder: fn(graph: shared3.RegistrationGraph, inc_bodies: [shared3.CoreBod
 core_derive_read: fn(bodies: shared3.CoreBodies?, records: shared3.Records?, table: names.ModuleTable, position: Int, read: ^Int, unread: ^[String]) -> shared3.DeriveMemo? {
     if bodies == .Val(file) {
         at: offset2(file.bytes, file.head, position)
-        end: if position + 1 < file.head.count { offset2(file.bytes, file.head, position + 1) } else { file.bytes.len() }
+        end: if position + 1 < file.head.count { offset2(file.bytes, file.head, position + 1) } else { bodies_total_size(file) }
         read += end - at
         if records == .Val(source) {
             record: source.read(at, end - at) ?? {
@@ -945,6 +985,10 @@ core_derive_read: fn(bodies: shared3.CoreBodies?, records: shared3.Records?, tab
                 return None
             }
             return core_derive_decode(^^record, table, position, ^unread)
+        }
+        if at < 0 || end < at || end > file.bytes.len() {
+            note_unread(^unread, "the derive record {position} of the Core bodies file does not read")
+            return None
         }
         record: file.bytes.slice(at, end)
         return core_derive_decode(^^record, table, position, ^unread)
@@ -1002,7 +1046,7 @@ core_expand_items: fn(hooks: shared3.RegistrationHostHooks, cache: ^shared3.Core
 core_expand_read: fn(bodies: shared3.CoreBodies?, records: shared3.Records?, position: Int, read: ^Int, unread: ^[String]) -> [foundation.NamedCtValue]? {
     if bodies == .Val(file) {
         at: offset2(file.bytes, file.head, position)
-        end: if position + 1 < file.head.count { offset2(file.bytes, file.head, position + 1) } else { file.bytes.len() }
+        end: if position + 1 < file.head.count { offset2(file.bytes, file.head, position + 1) } else { bodies_total_size(file) }
         read += end - at
         if records == .Val(source) {
             record: source.read(at, end - at) ?? {
@@ -1057,6 +1101,41 @@ priv core_expand_window: fn(bytes: [U8], at: Int, end: Int, position: Int, unrea
     assert(core_expand_window(bytes, 1, 7, 1, ^unread) == None)
     assert(core_expand_window(bytes, 1, 9, 2, ^unread) == None)
     assert_eq(unread.len(), 2)
+}
+
+priv SliceBodiesRecords: struct {
+    full: [U8],
+
+    impl shared3.Records {
+        read: fn(self, at: Int, size: Int) -[FS, FFI, State]> [U8]? {
+            if at < 0 || size < 0 || at > self.full.len() - size { return None }
+            Val(self.full.slice(at, at + size))
+        }
+    }
+}
+
+#Test("header-only CoreBodies resolves all keys and reads last record through Records") {
+    table: foundation.interner()
+    entries: [shared3.CoreBody]{
+        shared3.CoreBody{key: "#expand core.a", bytes: [U8]{U8{0}}, symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: [String]{}},
+        shared3.CoreBody{key: "#expand core.z", bytes: [U8]{U8{0}}, symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: [String]{}},
+    }
+    full: bytes2(table, [foundation.InternerDelta]{}, ^^entries, "ctx")
+    probe_len: if full.len() < 512 { full.len() } else { 512 }
+    probe: full.slice(0, probe_len)
+    keys_end: head_prefix_end(probe, full.len()) ?? panic("missing prefix end")
+    assert(keys_end < full.len())
+    header_only: full.slice(0, keys_end)
+    file: read_header(^^header_only, full.len()) ?? panic("header-only read failed")
+    assert_eq(file.head.total_size, full.len())
+    assert_eq(position_in(file, "#expand core.a"), Val(0))
+    assert_eq(position_in(file, "#expand core.z"), Val(1))
+    ^read_bytes: 0
+    ^unread: [String]{}
+    items: core_expand_read(Val(file), Val(SliceBodiesRecords{full: full}), 1, ^read_bytes, ^unread) ?? panic("last record read failed")
+    assert_eq(items.len(), 0)
+    assert(read_bytes > 0)
+    assert_eq(unread.len(), 0)
 }
 
 shared3: module {

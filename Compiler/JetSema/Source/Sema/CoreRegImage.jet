@@ -1,4 +1,5 @@
-// Embedded Core registration image (`core.jci`, format `"JTCR"` v4):
+// Embedded Core registration image (`core.jci`, format `"JTCR"` v5, with v4
+// bootstrap decode compatibility):
 // pre-registered Core `SemaRegistrationModule` rows and settled pure Core
 // `SemaComptimeItemValue` constants, baked into the compiler's runtime pack
 // (`JetCLI CoreLibrary.jet`, `Toolchain/RuntimePack.jet`) so a cold compile
@@ -7,7 +8,7 @@
 //
 // Binary layout (all fixed integers little-endian):
 //   [0..4)    magic ("JTCR" = 0x5243544A)
-//   [4..8)    version (u32 = 4)
+//   [4..8)    version (u32 = 5; v4 also accepted on read)
 //   [...]     context string (uvarint byte len + UTF-8, `sema_core_jci_context`)
 //   [4B]      module_count (u32)
 //   [8B]      constants_offset (u64)
@@ -25,7 +26,8 @@
 //   [constants block]: self-contained pool + list of Core `SemaComptimeItemValue`
 //
 // Each module record and the constants block carries its own local symbol-key,
-// decl-(key, kind), module-name, type-syntax, and deduplicated string pools,
+// decl-(key, kind), module-name, deduplicated string, and flat binary
+// `TypeColumns` closure pools (v5; or inline type-syntax pool in v4),
 // allowing O(log N) lookup without touching record pages and parallel per-module
 // encoding/decoding.
 use threads_mod: jet_foundation.threads
@@ -42,9 +44,23 @@ use {
 // "JTCR" in little-endian byte order.
 CORE_JCI_MAGIC: 0x5243544A
 
-// Symbol types now use the same relocatable TypeID pool as signatures.
-// The previous optional syntax payload is not wire-compatible.
-CORE_JCI_VERSION: 4
+// v5 encodes the transitive closure of `TypeColumns` rows directly in flat
+// bottom-up topological order referencing the local string pool; v4 (inline
+// `Type` syntax pool) remains supported on decode for bootstrap compatibility.
+CORE_JCI_V4_VERSION: 4
+
+CORE_JCI_VERSION: 5
+
+// Local type reference encoding inside v5 flat TypeColumns rows:
+//   0      = type_none()
+//   1..17  = well-known TypeID (TYPE_ID_INT .. TYPE_ID_POINTER)
+//   >= 18  = local_types[ref - 18] (previously decoded row in topological order)
+CORE_JCI_V5_WELL_KNOWN_MAX: 17
+
+// Fallback row tag in v5 flat TypeColumns pool for rare side-table kinds
+// (Map with key_span, Fn with metadata, FixedList, InlineRange, Tagged,
+// Quantity, Measure): followed by one `codec.put_type` syntax stream.
+CORE_JCI_V5_SYNTAX_TAG: 255
 
 // Each directory entry is four 64-bit little-endian words (32 bytes):
 // (name_offset, text_hash, record_offset, record_size).
@@ -56,6 +72,7 @@ CORE_JCI_DIR_ENTRY_BYTES: 32
 // `0..header_end_offset` into `SemaCoreJCI.bytes` and `pread` matched records
 // on demand against `total_size`.
 CoreJCIHead: struct {
+    version: Int{4},
     context: String,
     module_count: Int,
     constants_offset: Int,
@@ -146,10 +163,229 @@ priv CoreJCIEncodedModule: struct {
     record: [U8],
 }
 
-// Packs the local pools (symbols, decls with kinds, modules, type syntaxes,
-// strings) and the encoded payload bytes into one self-contained record.
+priv core_jci_v5_is_flat: fn(table: foundation.Interner, tid: foundation.TypeID) -> Bool {
+    row: foundation.type_row(tid)
+    if row <= 0 || row >= table.types.kind.len() { return false }
+    code: Int{table.types.kind[row]}
+    side: table.types.side[row]
+    if code == {
+        6 | 8 | 9 | 10 | 12 | 13 | 14 | 15 | 17 | 21 | 22 -> true
+        7 | 11 -> side == U32{0}
+        else -> false
+    }
+}
+
+priv core_jci_pool_string: fn(encoded: ^codec.BodyCodecOut, value: String) -> Int {
+    id: names.name_index(names.name_intern(^encoded.string_names, value))
+    loop encoded.string_at.len() <= id { encoded.string_at.push(-1) }
+    if encoded.string_at[id] >= 0 { return encoded.string_at[id] }
+    position: encoded.strings.len()
+    encoded.string_at[id] = position
+    encoded.strings.push("{value}")
+    position
+}
+
+priv core_jci_v5_collect_type: fn(
+    table: foundation.Interner,
+    tid: foundation.TypeID,
+    encoded: ^codec.BodyCodecOut,
+    closure: ^[foundation.TypeID],
+    closure_at: ^[U32:Int],
+) -> Int {
+    id_int: Int{tid.id}
+    if id_int <= CORE_JCI_V5_WELL_KNOWN_MAX { return id_int }
+    if closure_at.get(tid.id) == .Val(existing) { return CORE_JCI_V5_WELL_KNOWN_MAX + 1 + existing }
+    if core_jci_v5_is_flat(table, tid) {
+        row: id_int
+        code: Int{table.types.kind[row]}
+        if code == {
+            6 | 8 | 9 -> {
+                _: core_jci_v5_collect_type(table, foundation.TypeID{id: table.types.a[row]}, ^encoded, ^closure, ^closure_at)
+            }
+            7 | 10 -> {
+                _: core_jci_v5_collect_type(table, foundation.TypeID{id: table.types.a[row]}, ^encoded, ^closure, ^closure_at)
+                _: core_jci_v5_collect_type(table, foundation.TypeID{id: table.types.b[row]}, ^encoded, ^closure, ^closure_at)
+            }
+            11 -> {
+                first: table.types.first[row]
+                count: table.types.count[row]
+                loop i in 0..<count {
+                    _: core_jci_v5_collect_type(table, foundation.TypeID{id: table.types.children[first + i]}, ^encoded, ^closure, ^closure_at)
+                }
+                ret_id: table.types.a[row]
+                if ret_id != U32{0} {
+                    _: core_jci_v5_collect_type(table, foundation.TypeID{id: ret_id}, ^encoded, ^closure, ^closure_at)
+                }
+            }
+            12 -> {
+                _: core_jci_pool_string(^encoded, names.name_text(table.names, names.Name{id: table.types.a[row]}))
+            }
+            13 -> {
+                first: table.types.first[row]
+                count: table.types.count[row]
+                loop i in 0..<count {
+                    _: core_jci_v5_collect_type(table, foundation.TypeID{id: table.types.children[first + i]}, ^encoded, ^closure, ^closure_at)
+                }
+                _: core_jci_pool_string(^encoded, names.name_text(table.names, names.Name{id: table.types.a[row]}))
+            }
+            14 -> {
+                first: table.types.first[row]
+                count: table.types.count[row]
+                loop i in 0..<count {
+                    _: core_jci_pool_string(^encoded, names.name_text(table.names, names.Name{id: table.types.children[first + i]}))
+                }
+            }
+            15 -> {
+                first: table.types.first[row]
+                count: table.types.count[row]
+                ^i: 0
+                loop i + 1 < count {
+                    _: core_jci_pool_string(^encoded, names.name_text(table.names, names.Name{id: table.types.children[first + i]}))
+                    _: core_jci_v5_collect_type(table, foundation.TypeID{id: table.types.children[first + i + 1]}, ^encoded, ^closure, ^closure_at)
+                    i += 2
+                }
+            }
+            17 -> {}
+            21 -> {
+                first: table.types.first[row]
+                count: table.types.count[row]
+                loop i in 0..<count {
+                    _: core_jci_v5_collect_type(table, foundation.TypeID{id: table.types.children[first + i]}, ^encoded, ^closure, ^closure_at)
+                }
+            }
+            22 -> {
+                _: core_jci_v5_collect_type(table, foundation.TypeID{id: table.types.b[row]}, ^encoded, ^closure, ^closure_at)
+                _: core_jci_pool_string(^encoded, names.name_text(table.names, names.Name{id: table.types.a[row]}))
+            }
+            else -> {}
+        }
+    }
+    idx: closure.len()
+    closure_at[tid.id] = idx
+    closure.push(foundation.TypeID{id: tid.id})
+    CORE_JCI_V5_WELL_KNOWN_MAX + 1 + idx
+}
+
+priv core_jci_v5_type_ref: fn(closure_at: [U32:Int], word: U32) -> Int {
+    id_int: Int{word}
+    if id_int <= CORE_JCI_V5_WELL_KNOWN_MAX { return id_int }
+    existing: closure_at.get(word) ?? panic("core.jci v5 missing child type in closure")
+    CORE_JCI_V5_WELL_KNOWN_MAX + 1 + existing
+}
+
+priv core_jci_v5_string_ref: fn(encoded: codec.BodyCodecOut, text: String) -> Int {
+    found: names.name_find(encoded.string_names, text) ?? panic("core.jci v5 missing type string in pool")
+    id: names.name_index(found)
+    if id < encoded.string_at.len() && encoded.string_at[id] >= 0 { return encoded.string_at[id] }
+    panic("core.jci v5 unindexed type string in pool")
+}
+
+priv core_jci_v5_put_row: fn(
+    rec: ^codec.BodyCodecOut,
+    table: foundation.Interner,
+    encoded: codec.BodyCodecOut,
+    closure_at: [U32:Int],
+    tid: foundation.TypeID,
+) {
+    if !core_jci_v5_is_flat(table, tid) {
+        rec.bytes.push(U8{CORE_JCI_V5_SYNTAX_TAG})
+        codec.put_type(^rec, foundation.types_syntax(table, [foundation.InternerDelta]{}, tid))
+        return
+    }
+    row: foundation.type_row(tid)
+    code: Int{table.types.kind[row]}
+    rec.bytes.push(U8{code})
+    if code == {
+        6 | 8 | 9 -> {
+            body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_type_ref(closure_at, table.types.a[row]))
+        }
+        7 | 10 -> {
+            body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_type_ref(closure_at, table.types.a[row]))
+            body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_type_ref(closure_at, table.types.b[row]))
+        }
+        11 -> {
+            body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_type_ref(closure_at, table.types.a[row]))
+            first: table.types.first[row]
+            count: table.types.count[row]
+            codec.body_codec_put_count(^rec, count)
+            loop i in 0..<count {
+                body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_type_ref(closure_at, table.types.children[first + i]))
+            }
+        }
+        12 -> {
+            text: names.name_text(table.names, names.Name{id: table.types.a[row]})
+            body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_string_ref(encoded, text))
+        }
+        13 -> {
+            text: names.name_text(table.names, names.Name{id: table.types.a[row]})
+            body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_string_ref(encoded, text))
+            first: table.types.first[row]
+            count: table.types.count[row]
+            codec.body_codec_put_count(^rec, count)
+            loop i in 0..<count {
+                body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_type_ref(closure_at, table.types.children[first + i]))
+            }
+        }
+        14 -> {
+            first: table.types.first[row]
+            count: table.types.count[row]
+            codec.body_codec_put_count(^rec, count)
+            loop i in 0..<count {
+                text: names.name_text(table.names, names.Name{id: table.types.children[first + i]})
+                body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_string_ref(encoded, text))
+            }
+        }
+        15 -> {
+            first: table.types.first[row]
+            count: table.types.count[row]
+            pairs: count >> 1
+            codec.body_codec_put_count(^rec, pairs)
+            loop p in 0..<pairs {
+                i: p * 2
+                text: names.name_text(table.names, names.Name{id: table.types.children[first + i]})
+                body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_string_ref(encoded, text))
+                body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_type_ref(closure_at, table.types.children[first + i + 1]))
+            }
+        }
+        17 -> {
+            rec.bytes.push(if table.types.a[row] != U32{0} { U8{1} } else { U8{0} })
+            body_codec_rows.body_codec_put_uvarint(^rec, Int{table.types.b[row]})
+        }
+        21 -> {
+            first: table.types.first[row]
+            count: table.types.count[row]
+            codec.body_codec_put_count(^rec, count)
+            loop i in 0..<count {
+                body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_type_ref(closure_at, table.types.children[first + i]))
+            }
+        }
+        22 -> {
+            text: names.name_text(table.names, names.Name{id: table.types.a[row]})
+            body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_string_ref(encoded, text))
+            body_codec_rows.body_codec_put_uvarint(^rec, core_jci_v5_type_ref(closure_at, table.types.b[row]))
+        }
+        else -> panic("core.jci v5 unexpected flat kind code")
+    }
+}
+
+// Packs the local pools (symbols, decls with kinds, modules, deduplicated
+// strings, flat binary `TypeColumns` closure) and the encoded payload bytes
+// into one self-contained v5 record.
 priv core_jci_pack_record: fn(graph: shared3.RegistrationGraph, built: ^^codec.BodyCodecOut) -> [U8] {
     ^encoded: ^^built
+    // Collect the topological bottom-up closure of TypeColumns rows before
+    // writing the string pool so all type names deduplicate into `encoded.strings`.
+    root_types: foundation.compiler_take_rows<foundation.TypeID>(^encoded.types)
+    ^closure: [foundation.TypeID]{}
+    ^closure_at: [U32:Int]{}
+    ^root_refs: [Int]{}
+    if root_types.len() > 0 {
+        closure.try_reserve(root_types.len()) !! ()
+        root_refs.try_reserve(root_types.len()) !! ()
+    }
+    loop tid in root_types {
+        root_refs.push(core_jci_v5_collect_type(graph.interner, tid, ^encoded, ^closure, ^closure_at))
+    }
     ^rec: body_codec_rows.body_codec_out()
     // 1. Symbol keys (with compiler-builtin module rewritten to `<builtins>`).
     codec.body_codec_put_count(^rec, encoded.symbols.len())
@@ -170,16 +406,20 @@ priv core_jci_pack_record: fn(graph: shared3.RegistrationGraph, built: ^^codec.B
     loop mod_id in encoded.modules {
         codec.body_codec_put_string(^rec, names.module_text(graph.module_table, mod_id))
     }
-    // 4. Symbols and all other TypeIDs share the record's deduplicated
-    // pool. Materialize only one portable syntax tree at a time.
-    codec.body_codec_put_count(^rec, encoded.types.len())
-    loop tid in encoded.types {
-        codec.put_type(^rec, foundation.types_syntax(graph.interner, [foundation.InternerDelta]{}, tid))
-    }
-    // 5. Deduplicated string pool.
+    // 4. Deduplicated string pool (payload strings + flat type-name strings).
     codec.body_codec_put_count(^rec, encoded.strings.len())
     loop spelling in encoded.strings {
         codec.body_codec_put_string(^rec, spelling)
+    }
+    // 5. Flat binary TypeColumns closure in bottom-up topological order,
+    // followed by the payload's root TypeID ref map.
+    codec.body_codec_put_count(^rec, closure.len())
+    loop tid in closure {
+        core_jci_v5_put_row(^rec, graph.interner, encoded, closure_at, tid)
+    }
+    codec.body_codec_put_count(^rec, root_refs.len())
+    loop root_ref in root_refs {
+        body_codec_rows.body_codec_put_uvarint(^rec, root_ref)
     }
     // 6. Payload bytes.
     codec.body_codec_put_count(^rec, encoded.bytes.len())
@@ -345,14 +585,15 @@ core_jci_encode: fn(graph: shared3.RegistrationGraph, constants: [shared3.Compti
     bytes
 }
 
-// Parses only the `"JTCR"` v4 header from a prefix slice (as small as 256 bytes
-// when `total_size` is supplied from ELF part metadata) without touching any
-// module record page.
+// Parses only the `"JTCR"` v4/v5 header from a prefix slice (as small as 256
+// bytes when `total_size` is supplied from ELF part metadata) without touching
+// any module record page.
 core_jci_head: fn(bytes: [U8], total_size: Int{-1}) -> CoreJCIHead? {
     file_size: if total_size >= 0 { total_size } else { bytes.len() }
     if bytes.len() < 44 || file_size < bytes.len() { return None }
     if core_jci_get_u32(bytes, 0) != CORE_JCI_MAGIC { return None }
-    if core_jci_get_u32(bytes, 4) != CORE_JCI_VERSION { return None }
+    version: core_jci_get_u32(bytes, 4)
+    if version != CORE_JCI_V4_VERSION && version != CORE_JCI_VERSION { return None }
     ^at: 8
     context: core_jci_get_raw_string(bytes, ^at, bytes.len()) ?? return None
     if at + 36 > bytes.len() { return None }
@@ -370,6 +611,7 @@ core_jci_head: fn(bytes: [U8], total_size: Int{-1}) -> CoreJCIHead? {
     }
     if constants_size > 0 && constants_offset < header_end_offset { return None }
     Val(CoreJCIHead{
+        version: version,
         context: context,
         module_count: module_count,
         constants_offset: constants_offset,
@@ -378,6 +620,14 @@ core_jci_head: fn(bytes: [U8], total_size: Int{-1}) -> CoreJCIHead? {
         header_end_offset: header_end_offset,
         total_size: file_size,
     })
+}
+
+priv core_jci_effective_version: fn(jci: shared3.CoreJCI) -> Int {
+    if jci.bytes.len() >= 8 {
+        wire: core_jci_get_u32(jci.bytes, 4)
+        if wire == CORE_JCI_V4_VERSION || wire == CORE_JCI_VERSION { return wire }
+    }
+    jci.head.version
 }
 
 // Builds a header-only `SemaCoreJCI` holding ONLY `0..head.header_end_offset`
@@ -705,10 +955,272 @@ priv core_jci_type: fn(bytes: [U8], pool: ^codec.BodyCodecIn, table: ^foundation
     Val(foundation.type_intern_syntax(^table, syntax))
 }
 
+priv core_jci_v5_resolve_ref: fn(local_types: [foundation.TypeID], raw_ref: Int) -> foundation.TypeID? {
+    if raw_ref < 0 { return None }
+    if raw_ref <= CORE_JCI_V5_WELL_KNOWN_MAX { return Val(foundation.TypeID{id: U32{raw_ref}}) }
+    idx: raw_ref - CORE_JCI_V5_WELL_KNOWN_MAX - 1
+    if idx >= local_types.len() { return None }
+    Val(local_types[idx])
+}
+
+// Interns v5 flat binary `TypeColumns` rows in topological bottom-up order
+// directly into `table` with zero `Type` heap tree allocations, then fills
+// `pool.types` from the payload's root ref map.
+priv core_jci_v5_read_types: fn(bytes: [U8], pool: ^codec.BodyCodecIn, table: ^foundation.Interner) -> Bool {
+    row_count: codec.body_codec_get_count(bytes, ^pool, 1)
+    if pool.failed { return false }
+    ^local_types: [foundation.TypeID]{}
+    if row_count > 0 { local_types.try_reserve(row_count) !! () }
+    ^children: [U32]{}
+    zero: U32{0}
+    name_count: pool.names.len()
+    loop _ in 0..<row_count {
+        if pool.at >= pool.end { return false }
+        tag: Int{bytes[pool.at]}
+        pool.at += 1
+        id: if tag == {
+            6 -> {
+                raw: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed { return false }
+                elem: core_jci_v5_resolve_ref(local_types, raw) ?? return false
+                foundation.type_intern_scalar(^table, foundation.TypeKind.List, elem.id, zero, zero)
+            }
+            7 -> {
+                raw_k: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                raw_v: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed { return false }
+                key: core_jci_v5_resolve_ref(local_types, raw_k) ?? return false
+                val_ty: core_jci_v5_resolve_ref(local_types, raw_v) ?? return false
+                foundation.type_intern_scalar(^table, foundation.TypeKind.Map, key.id, val_ty.id, zero)
+            }
+            8 -> {
+                raw: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed { return false }
+                inner: core_jci_v5_resolve_ref(local_types, raw) ?? return false
+                foundation.type_intern_scalar(^table, foundation.TypeKind.Shared, inner.id, zero, zero)
+            }
+            9 -> {
+                raw: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed { return false }
+                inner: core_jci_v5_resolve_ref(local_types, raw) ?? return false
+                foundation.type_intern_scalar(^table, foundation.TypeKind.Option, inner.id, zero, zero)
+            }
+            10 -> {
+                raw_ok: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                raw_err: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed { return false }
+                ok: core_jci_v5_resolve_ref(local_types, raw_ok) ?? return false
+                err: core_jci_v5_resolve_ref(local_types, raw_err) ?? return false
+                foundation.type_intern_scalar(^table, foundation.TypeKind.Result, ok.id, err.id, zero)
+            }
+            11 -> {
+                raw_ret: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                pcount: codec.body_codec_get_count(bytes, ^pool, 1)
+                if pool.failed { return false }
+                ret: core_jci_v5_resolve_ref(local_types, raw_ret) ?? return false
+                children.clear()
+                loop _ in 0..<pcount {
+                    raw_p: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    if pool.failed { return false }
+                    param: core_jci_v5_resolve_ref(local_types, raw_p) ?? return false
+                    children.push(param.id)
+                }
+                foundation.type_intern(^table, foundation.TypeKind.Fn, ret.id, zero, zero, children)
+            }
+            12 -> {
+                str_idx: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed || str_idx < 0 || str_idx >= name_count { return false }
+                name: pool.names[str_idx]
+                if {
+                    name.id == names.NAME_UNIT.id -> foundation.TYPE_ID_UNIT
+                    name.id == names.NAME_POINTER.id -> foundation.TYPE_ID_POINTER
+                    else -> foundation.type_intern_scalar(^table, foundation.TypeKind.Named, name.id, zero, zero)
+                }
+            }
+            13 -> {
+                str_idx: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                count: codec.body_codec_get_count(bytes, ^pool, 1)
+                if pool.failed || str_idx < 0 || str_idx >= name_count { return false }
+                name: pool.names[str_idx]
+                children.clear()
+                loop _ in 0..<count {
+                    raw_arg: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    if pool.failed { return false }
+                    arg: core_jci_v5_resolve_ref(local_types, raw_arg) ?? return false
+                    children.push(arg.id)
+                }
+                foundation.type_intern(^table, foundation.TypeKind.Apply, name.id, zero, zero, children)
+            }
+            14 -> {
+                count: codec.body_codec_get_count(bytes, ^pool, 1)
+                if pool.failed { return false }
+                children.clear()
+                loop _ in 0..<count {
+                    str_idx: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    if pool.failed || str_idx < 0 || str_idx >= name_count { return false }
+                    children.push(pool.names[str_idx].id)
+                }
+                foundation.type_intern(^table, foundation.TypeKind.TraitObject, zero, zero, zero, children)
+            }
+            15 -> {
+                pairs: codec.body_codec_get_count(bytes, ^pool, 2)
+                if pool.failed { return false }
+                children.clear()
+                loop _ in 0..<pairs {
+                    str_idx: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    raw_ty: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    if pool.failed || str_idx < 0 || str_idx >= name_count { return false }
+                    field_ty: core_jci_v5_resolve_ref(local_types, raw_ty) ?? return false
+                    children.push(pool.names[str_idx].id)
+                    children.push(field_ty.id)
+                }
+                foundation.type_intern(^table, foundation.TypeKind.Tuple, zero, zero, zero, children)
+            }
+            17 -> {
+                if pool.at >= pool.end { return false }
+                signed: bytes[pool.at] != U8{0}
+                pool.at += 1
+                bits: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed { return false }
+                bits_u32: checked(U32{bits}) ?? return false
+                foundation.type_intern_scalar(^table, foundation.TypeKind.IntN, if signed { U32{1} } else { zero }, bits_u32, zero)
+            }
+            21 -> {
+                count: codec.body_codec_get_count(bytes, ^pool, 1)
+                if pool.failed { return false }
+                children.clear()
+                loop _ in 0..<count {
+                    raw_m: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    if pool.failed { return false }
+                    member: core_jci_v5_resolve_ref(local_types, raw_m) ?? return false
+                    children.push(member.id)
+                }
+                foundation.type_intern(^table, foundation.TypeKind.Union, zero, zero, zero, children)
+            }
+            22 -> {
+                str_idx: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                raw_p: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed || str_idx < 0 || str_idx >= name_count { return false }
+                payload: core_jci_v5_resolve_ref(local_types, raw_p) ?? return false
+                foundation.type_intern_scalar(^table, foundation.TypeKind.Case, pool.names[str_idx].id, payload.id, zero)
+            }
+            255 -> {
+                core_jci_type(bytes, ^pool, ^table) ?? return false
+            }
+            else -> return false
+        }
+        local_types.push(id)
+    }
+    root_count: codec.body_codec_get_count(bytes, ^pool, 1)
+    if pool.failed { return false }
+    pool.types.try_reserve(root_count) !! ()
+    loop _ in 0..<root_count {
+        raw_root: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+        if pool.failed { return false }
+        resolved: core_jci_v5_resolve_ref(local_types, raw_root) ?? return false
+        pool.types.push(resolved)
+    }
+    true
+}
+
+priv core_jci_v5_skip_types: fn(bytes: [U8], pool: ^codec.BodyCodecIn, str_count: Int) -> Bool {
+    row_count: codec.body_codec_get_count(bytes, ^pool, 1)
+    if pool.failed { return false }
+    loop row_idx in 0..<row_count {
+        if pool.at >= pool.end { return false }
+        limit: CORE_JCI_V5_WELL_KNOWN_MAX + 1 + row_idx
+        tag: Int{bytes[pool.at]}
+        pool.at += 1
+        if tag == {
+            6 | 8 | 9 -> {
+                raw: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed || raw < 0 || raw >= limit { return false }
+            }
+            7 | 10 -> {
+                raw_a: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                raw_b: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed || raw_a < 0 || raw_a >= limit || raw_b < 0 || raw_b >= limit { return false }
+            }
+            11 -> {
+                raw_ret: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                pcount: codec.body_codec_get_count(bytes, ^pool, 1)
+                if pool.failed || raw_ret < 0 || raw_ret >= limit { return false }
+                loop _ in 0..<pcount {
+                    raw_p: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    if pool.failed || raw_p < 0 || raw_p >= limit { return false }
+                }
+            }
+            12 -> {
+                str_idx: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed || str_idx < 0 || str_idx >= str_count { return false }
+            }
+            13 -> {
+                str_idx: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                count: codec.body_codec_get_count(bytes, ^pool, 1)
+                if pool.failed || str_idx < 0 || str_idx >= str_count { return false }
+                loop _ in 0..<count {
+                    raw_arg: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    if pool.failed || raw_arg < 0 || raw_arg >= limit { return false }
+                }
+            }
+            14 -> {
+                count: codec.body_codec_get_count(bytes, ^pool, 1)
+                if pool.failed { return false }
+                loop _ in 0..<count {
+                    str_idx: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    if pool.failed || str_idx < 0 || str_idx >= str_count { return false }
+                }
+            }
+            15 -> {
+                pairs: codec.body_codec_get_count(bytes, ^pool, 2)
+                if pool.failed { return false }
+                loop _ in 0..<pairs {
+                    str_idx: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    raw_ty: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    if pool.failed || str_idx < 0 || str_idx >= str_count || raw_ty < 0 || raw_ty >= limit { return false }
+                }
+            }
+            17 -> {
+                if pool.at >= pool.end { return false }
+                pool.at += 1
+                bits: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed { return false }
+                _: checked(U32{bits}) ?? return false
+            }
+            21 -> {
+                count: codec.body_codec_get_count(bytes, ^pool, 1)
+                if pool.failed { return false }
+                loop _ in 0..<count {
+                    raw_m: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                    if pool.failed || raw_m < 0 || raw_m >= limit { return false }
+                }
+            }
+            22 -> {
+                str_idx: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                raw_p: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+                if pool.failed || str_idx < 0 || str_idx >= str_count || raw_p < 0 || raw_p >= limit { return false }
+            }
+            255 -> {
+                _: codec.get_type(bytes, ^pool)
+                if pool.failed { return false }
+            }
+            else -> return false
+        }
+    }
+    root_count: codec.body_codec_get_count(bytes, ^pool, 1)
+    if pool.failed { return false }
+    total_limit: CORE_JCI_V5_WELL_KNOWN_MAX + 1 + row_count
+    loop _ in 0..<root_count {
+        raw_root: body_codec_rows.body_codec_get_uvarint(bytes, ^pool)
+        if pool.failed || raw_root < 0 || raw_root >= total_limit { return false }
+    }
+    true
+}
+
 // Resolve each dictionary once, directly into the payload reader's dense
 // relocation vectors. No graph lookups or graph borrows in payload workers.
 // Resolve shared strings before dispatch for both registration and standalone jobs.
-priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3.RegistrationGraph, share_strings: Bool{false}) -> codec.BodyCodecIn? {
+priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3.RegistrationGraph, share_strings: Bool{false}, version: Int{CORE_JCI_VERSION}) -> codec.BodyCodecIn? {
     if start < 0 || end > bytes.len() || start >= end { return None }
     ^pool: codec.BodyCodecIn{at: start, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}, name_table: names.name_table_sized(2)}
     open: graph.symbols.ranges.len() - 1
@@ -752,25 +1264,38 @@ priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3
         name: shared3.sema_core_intern_bytes(^graph.module_table.identities, bytes, span.start, span.end) ?? return None
         pool.modules.push(names.module_id_of(name, graph.module_table.identities.texts[names.name_index(name)]))
     }
-    // 4. Intern each syntax before reading the next, without staging [Type].
-    type_count: codec.body_codec_get_count(bytes, ^pool, 1)
-    if pool.failed { return None }
-    pool.types.try_reserve(type_count) !! ()
-    loop _ in 0..<type_count {
-        id: core_jci_type(bytes, ^pool, ^graph.interner) ?? return None
-        pool.types.push(id)
-    }
-    // 5. Resolve names in pool order; retain immutable string handles only
-    // once per pool entry, never a second copy of the UTF-8 payload.
-    str_count: codec.body_codec_get_count(bytes, ^pool, 1)
-    if pool.failed { return None }
-    pool.names.try_reserve(str_count) !! ()
-    if share_strings { pool.strings.try_reserve(str_count) !! () }
-    loop _ in 0..<str_count {
-        span: core_jci_spelling(bytes, ^pool) ?? return None
-        name: shared3.sema_core_intern_bytes(^graph.interner.names, bytes, span.start, span.end) ?? return None
-        pool.names.push(name)
-        if share_strings { pool.strings.push(names.name_text(graph.interner.names, name)) }
+    if version == CORE_JCI_V4_VERSION {
+        // v4 pool 4: inline syntax types; pool 5: string pool.
+        type_count: codec.body_codec_get_count(bytes, ^pool, 1)
+        if pool.failed { return None }
+        pool.types.try_reserve(type_count) !! ()
+        loop _ in 0..<type_count {
+            id: core_jci_type(bytes, ^pool, ^graph.interner) ?? return None
+            pool.types.push(id)
+        }
+        str_count: codec.body_codec_get_count(bytes, ^pool, 1)
+        if pool.failed { return None }
+        pool.names.try_reserve(str_count) !! ()
+        if share_strings { pool.strings.try_reserve(str_count) !! () }
+        loop _ in 0..<str_count {
+            span: core_jci_spelling(bytes, ^pool) ?? return None
+            name: shared3.sema_core_intern_bytes(^graph.interner.names, bytes, span.start, span.end) ?? return None
+            pool.names.push(name)
+            if share_strings { pool.strings.push(names.name_text(graph.interner.names, name)) }
+        }
+    } else {
+        // v5 pool 4: string pool (interned once); pool 5: flat binary TypeColumns closure.
+        str_count: codec.body_codec_get_count(bytes, ^pool, 1)
+        if pool.failed { return None }
+        pool.names.try_reserve(str_count) !! ()
+        if share_strings { pool.strings.try_reserve(str_count) !! () }
+        loop _ in 0..<str_count {
+            span: core_jci_spelling(bytes, ^pool) ?? return None
+            name: shared3.sema_core_intern_bytes(^graph.interner.names, bytes, span.start, span.end) ?? return None
+            pool.names.push(name)
+            if share_strings { pool.strings.push(names.name_text(graph.interner.names, name)) }
+        }
+        if !core_jci_v5_read_types(bytes, ^pool, ^graph.interner) { return None }
     }
     // 6. Payload length & exact bounds.
     payload_len: codec.body_codec_get_count(bytes, ^pool, 1)
@@ -812,12 +1337,16 @@ priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3
     assert_eq(shared3.body_codec_get_symbol(record, ^input).ty.id, expected.id)
     assert(!input.failed && input.at == input.end)
     ^image: core_jci_encode(source, [shared3.ComptimeItemValue]{})
-    assert(core_jci_head(image) != None)
+    head: core_jci_head(image) ?? panic("missing v5 header")
+    assert_eq(head.version, CORE_JCI_VERSION)
+    image[4] = U8{4}
+    head_v4: core_jci_head(image) ?? panic("missing v4 header")
+    assert_eq(head_v4.version, CORE_JCI_V4_VERSION)
     image[4] = U8{2}
     assert(core_jci_head(image) == None)
 }
 
-#Test("JCI relocates dense pools in wire order and publishes each declaration once") {
+#Test("JCI v4 relocates dense pools in wire order and publishes each declaration once") {
     ^graph: shared3.registration_graph_snapshot()
     ^record: body_codec_rows.body_codec_out()
     // Nonzero record offset, a closed key, open keys across slot growth,
@@ -846,9 +1375,10 @@ priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3
     codec.body_codec_put_count(^record, 2)
     record.bytes.push(U8{1})
     record.bytes.push(U8{0})
+    assert(core_jci_check_record_framing(record.bytes, 1, record.bytes.len(), CORE_JCI_V4_VERSION) == None)
     ^expected: shared3.registration_graph_snapshot()
     loop _ in 0..<2 {
-        ^input: core_jci_open_record(record.bytes, 1, record.bytes.len(), ^graph, share_strings: true) ?? panic("invalid test record")
+        ^input: core_jci_open_record(record.bytes, 1, record.bytes.len(), ^graph, share_strings: true, version: CORE_JCI_V4_VERSION) ?? panic("invalid test record")
         assert_eq(input.symbols[0].id, U32{1})
         loop i in 0..<256 {
             found: types_mod.symbol_find(graph.symbols, "key{i}") ?? panic("unindexed key")
@@ -867,7 +1397,60 @@ priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3
         assert_eq(codec.body_codec_get_string(record.bytes, ^input), "Leaf")
         assert(!input.failed && input.at == input.end)
     }
-    assert(core_jci_open_record(record.bytes, 1, record.bytes.len() - 1, ^graph) == None)
+    assert(core_jci_open_record(record.bytes, 1, record.bytes.len() - 1, ^graph, version: CORE_JCI_V4_VERSION) == None)
+}
+
+#Test("JCI v5 flat TypeColumns round-trip every flat and side-table type kind") {
+    ^source: shared3.registration_graph_snapshot()
+    ^target: shared3.registration_graph_snapshot()
+    _: foundation.type_intern_syntax(^target.interner, foundation.Type.Named{name: "ShiftIds"})
+    shapes: [foundation.Type]{
+        foundation.Type.Named{name: "Pointer"},
+        foundation.Type.Named{name: "Leaf"},
+        foundation.Type.List{element: foundation.Type.Option{inner: foundation.Type.Named{name: "Leaf"}}},
+        foundation.Type.Shared{inner: foundation.Type.Result{ok: foundation.Type.Int, err: foundation.Type.Named{name: "Failure"}}},
+        foundation.Type.Map{key: foundation.Type.String, key_span: None, value: foundation.Type.List{element: foundation.Type.Named{name: "Leaf"}}},
+        foundation.Type.Map{key: foundation.Type.String, key_span: Val(foundation.Span{start: 2, end: 8}), value: foundation.Type.Int},
+        foundation.Type.Fn{params: [foundation.Type]{foundation.Type.Int, foundation.Type.Named{name: "Leaf"}}, ret: Val(foundation.Type.Bool), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None},
+        foundation.Type.Fn{params: [foundation.Type]{foundation.Type.String}, ret: None, effect_bound: Val([foundation.EffectRowEntry]{foundation.EffectRowEntry{name: "IO", span: foundation.Span{start: 1, end: 3}}}), param_contract: None, call_metadata: None, return_view_provenance: None},
+        foundation.Type.Apply{name: "Box", args: [foundation.Type]{foundation.Type.Named{name: "Leaf"}, foundation.Type.IntN{signed: false, bits: 64}}},
+        foundation.Type.IntN{signed: false, bits: 24},
+        foundation.Type.TraitObject{bounds: [String]{"Show", "Eq"}},
+        foundation.Type.Tuple{fields: [foundation.TypeTupleField]{foundation.TypeTupleField{name: "x", ty: foundation.Type.Int}, foundation.TypeTupleField{name: "", ty: foundation.Type.Named{name: "Leaf"}}}},
+        foundation.Type.Union{members: [foundation.Type]{foundation.Type.Case{name: "Ok", payload: foundation.Type.Int}, foundation.Type.Never}},
+        foundation.Type.InlineRange{base: foundation.Type.Int, lo: -3, hi: 7},
+        foundation.Type.FixedList{elem: foundation.Type.Int, len: foundation.Measure.Literal{kind: "length", value: 4}},
+        foundation.Type.Tagged{marker: foundation.TagMarker.User{name: "Meters"}, inner: foundation.Type.Float},
+    }
+    ^out: body_codec_rows.body_codec_out()
+    out.indexed = true
+    loop shape in shapes {
+        tid: foundation.type_intern_syntax(^source.interner, shape)
+        codec.body_codec_put_typeid(^out, tid)
+    }
+    record: core_jci_pack_record(source, ^^out)
+    assert(core_jci_check_record_framing(record, 0, record.len(), CORE_JCI_VERSION) == None)
+    ^input: core_jci_open_record(record, 0, record.len(), ^target, share_strings: true, version: CORE_JCI_VERSION) ?? panic("invalid v5 record")
+    loop shape in shapes {
+        got: codec.body_codec_get_typeid(record, ^input)
+        assert_eq(foundation.types_syntax(target.interner, [foundation.InternerDelta]{}, got), shape)
+    }
+    assert(!input.failed && input.at == input.end)
+}
+
+#Test("JCI text hash unchecked path matches scalar FNV-1a across all tail lengths") {
+    prime: U64{0x100000001b3}
+    basis: (wrapping(U64{0xcbf29ce4} * U64{0x100000000})) ~ U64{0x84222325}
+    loop len in 0..13 {
+        ^buf: [U8]{}
+        ^expected: basis
+        loop i in 0..<len {
+            b: U8{(i * 37 + 11) & 255}
+            buf.push(b)
+            expected = wrapping((expected ~ U64{b}) * prime)
+        }
+        assert_eq(shared3.core_jci_text_hash(buf), expected)
+    }
 }
 
 // Decodes one pre-registered Core module from `jci` directly into `graph`.
@@ -1031,10 +1614,11 @@ core_jci_decode_constants: fn(jci: shared3.CoreJCI, records: shared3.Records?, g
     if jci.head.constants_offset < 0 || jci.head.constants_offset + jci.head.constants_size > jci.head.total_size {
         return None
     }
+    version: core_jci_effective_version(jci)
     if records == .Val(source) {
         record: source.read(jci.head.constants_offset, jci.head.constants_size) ?? return None
         if record.len() != jci.head.constants_size { return None }
-        ^input: core_jci_open_record(record, 0, record.len(), ^graph, share_strings: true) ?? return None
+        ^input: core_jci_open_record(record, 0, record.len(), ^graph, share_strings: true, version: version) ?? return None
         count: codec.body_codec_get_count(record, ^input, 1)
         ^values: [shared3.ComptimeItemValue]{}
         values.try_reserve(count) !! ()
@@ -1046,7 +1630,7 @@ core_jci_decode_constants: fn(jci: shared3.CoreJCI, records: shared3.Records?, g
         return Val(values)
     }
     if jci.head.constants_offset + jci.head.constants_size > jci.bytes.len() { return None }
-    ^input: core_jci_open_record(jci.bytes, jci.head.constants_offset, jci.head.constants_offset + jci.head.constants_size, ^graph, share_strings: true) ?? return None
+    ^input: core_jci_open_record(jci.bytes, jci.head.constants_offset, jci.head.constants_offset + jci.head.constants_size, ^graph, share_strings: true, version: version) ?? return None
     count: codec.body_codec_get_count(jci.bytes, ^input, 1)
     ^values: [shared3.ComptimeItemValue]{}
     values.try_reserve(count) !! ()
@@ -1075,13 +1659,13 @@ core_jci_problem: fn(bytes: [U8]) -> String? {
         if rec_off < 0 || rec_size <= 0 || rec_off > bytes.len() - rec_size {
             return Val("directory entry {i} (`{name}`) points out of bounds")
         }
-        if core_jci_check_record_framing(bytes, rec_off, rec_off + rec_size) == .Val(problem) {
+        if core_jci_check_record_framing(bytes, rec_off, rec_off + rec_size, head.version) == .Val(problem) {
             return Val("module `{name}`: {problem}")
         }
         prev_name = name
     }
     if head.constants_size > 0 {
-        if core_jci_check_record_framing(bytes, head.constants_offset, head.constants_offset + head.constants_size) == .Val(problem) {
+        if core_jci_check_record_framing(bytes, head.constants_offset, head.constants_offset + head.constants_size, head.version) == .Val(problem) {
             return Val("constants block: {problem}")
         }
     }
@@ -1090,7 +1674,7 @@ core_jci_problem: fn(bytes: [U8]) -> String? {
 
 // Verifies that one self-contained record's 5 pools and payload framing decode
 // cleanly to exact end-of-record.
-priv core_jci_check_record_framing: fn(bytes: [U8], start: Int, end: Int) -> String? {
+priv core_jci_check_record_framing: fn(bytes: [U8], start: Int, end: Int, version: Int{CORE_JCI_VERSION}) -> String? {
     ^pool: codec.BodyCodecIn{at: start, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}, name_table: names.name_table_sized(2)}
     sym_count: codec.body_codec_get_count(bytes, ^pool, 1)
     loop _ in 0..<sym_count { ^_: codec.body_codec_get_string(bytes, ^pool) }
@@ -1101,9 +1685,17 @@ priv core_jci_check_record_framing: fn(bytes: [U8], start: Int, end: Int) -> Str
     }
     mod_count: codec.body_codec_get_count(bytes, ^pool, 1)
     loop _ in 0..<mod_count { ^_: codec.body_codec_get_string(bytes, ^pool) }
-    shared3.sema_core_skip_types(bytes, ^pool)
-    str_count: codec.body_codec_get_count(bytes, ^pool, 1)
-    loop _ in 0..<str_count { ^_: codec.body_codec_get_string(bytes, ^pool) }
+    if version == CORE_JCI_V4_VERSION {
+        shared3.sema_core_skip_types(bytes, ^pool)
+        str_count: codec.body_codec_get_count(bytes, ^pool, 1)
+        loop _ in 0..<str_count { ^_: codec.body_codec_get_string(bytes, ^pool) }
+    } else {
+        str_count: codec.body_codec_get_count(bytes, ^pool, 1)
+        loop _ in 0..<str_count { ^_: codec.body_codec_get_string(bytes, ^pool) }
+        if !core_jci_v5_skip_types(bytes, ^pool, str_count) {
+            return Val("v5 type pool failed to decode")
+        }
+    }
     payload_len: codec.body_codec_get_count(bytes, ^pool, 1)
     if pool.failed { return Val("pool header failed to decode") }
     if pool.at + payload_len != end { return Val("payload length mismatch ({pool.at + payload_len} != {end})") }
@@ -1130,7 +1722,26 @@ CoreJCIEntry: struct {
 core_jci_text_hash: fn(bytes: [U8]) -> U64 {
     prime: U64{0x100000001b3}
     ^hash: (wrapping(U64{0xcbf29ce4} * U64{0x100000000})) ~ U64{0x84222325}
-    loop byte in bytes { hash = wrapping((hash ~ U64{byte}) * prime) }
+    count: bytes.len()
+    if count > 0 {
+        #Raw("i runs over 0..<count where count == bytes.len(), so bytes[i..i+3] are always in bounds") {
+            #Unchecked(bounds) {
+                ^i: 0
+                limit: count - 3
+                loop i < limit {
+                    hash = wrapping((hash ~ U64{bytes[i]}) * prime)
+                    hash = wrapping((hash ~ U64{bytes[i + 1]}) * prime)
+                    hash = wrapping((hash ~ U64{bytes[i + 2]}) * prime)
+                    hash = wrapping((hash ~ U64{bytes[i + 3]}) * prime)
+                    i += 4
+                }
+                loop i < count {
+                    hash = wrapping((hash ~ U64{bytes[i]}) * prime)
+                    i += 1
+                }
+            }
+        }
+    }
     hash
 }
 
@@ -1190,16 +1801,29 @@ priv(package) sema_core_jci_valid_entry: fn(head: CoreJCIHead, entry: CoreJCIEnt
     entry.offset >= head.header_end_offset && entry.size > 0 && entry.offset <= limit - entry.size
 }
 
+priv(package) sema_core_jci_version: fn(jci: CoreJCI) -> Int {
+    core_jci_effective_version(jci)
+}
+
+priv(package) sema_core_jci_v5_skip_types: fn(bytes: [U8], pool: ^codec.BodyCodecIn, str_count: Int) -> Bool {
+    core_jci_v5_skip_types(bytes, ^pool, str_count)
+}
+
+priv(package) sema_core_jci_v5_read_types: fn(bytes: [U8], pool: ^codec.BodyCodecIn, table: ^foundation.Interner) -> Bool {
+    core_jci_v5_read_types(bytes, ^pool, ^table)
+}
+
 priv(package) sema_core_jci_open_job: fn(jci: CoreJCI, records: Records?, entry: CoreJCIEntry, graph: ^RegistrationGraph, index: Int) -> SemaCoreJCIDecodeJob? {
     if !sema_core_jci_valid_entry(jci.head, entry) { return None }
+    version: core_jci_effective_version(jci)
     ^record: [U8]{}
     input: if records == .Val(source) {
         record = source.read(entry.offset, entry.size) ?? return None
         if record.len() != entry.size { return None }
-        core_jci_open_record(record, 0, record.len(), ^graph, share_strings: true) ?? return None
+        core_jci_open_record(record, 0, record.len(), ^graph, share_strings: true, version: version) ?? return None
     } else {
         if entry.offset > jci.bytes.len() - entry.size { return None }
-        core_jci_open_record(jci.bytes, entry.offset, entry.offset + entry.size, ^graph, share_strings: true) ?? return None
+        core_jci_open_record(jci.bytes, entry.offset, entry.offset + entry.size, ^graph, share_strings: true, version: version) ?? return None
     }
     Val(SemaCoreJCIDecodeJob{index: index, owned_bytes: ^^record, input: ^^input})
 }

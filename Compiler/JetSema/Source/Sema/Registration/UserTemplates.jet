@@ -929,11 +929,8 @@ priv user_module_combined_work: fn(graph: shared3.RegistrationGraph, module_inde
 
 priv user_rule_ensure_names: fn(graph: shared3.RegistrationGraph, ast_names: ^names.NameTable, has_local: ^Bool) {
     if !has_local {
-        // Rule plans read spellings by ID and return only late texts and
-        // hashes. Keep the packed arena on the graph, as in preparation.
-        ast_names.ends.clear()
-        ast_names.bytes.clear()
-        names.name_table_follow(^ast_names, graph.interner.names)
+        // Rule plans follow flat bytes/ends/hashes/slots with zero String clones.
+        names.name_table_follow_flat(^ast_names, graph.interner.names)
         has_local = true
     }
 }
@@ -1036,7 +1033,7 @@ user_rule_row_check: fn(ast_names: names.NameTable, items: [foundation.Item], di
 priv user_rule_row_declarations: fn(ast_names: names.NameTable, declarations: [{name: String, declaration: foundation.RoleImpl}], diagnostics: ^[foundation.Diagnostic]) {
     loop declared_row in declarations {
         entries: declared_row.declaration.row ?? skip
-        decl_name: ast_names.texts[names.name_index(declared_row.declaration.name)]
+        decl_name: names.ast_name_text(ast_names, declared_row.declaration.name)
         loop entry in entries {
             if entry.name == shared3.META_GENERATE || entry.name.starts_with("!") { skip }
             what: "`{entry.name}` in `{decl_name}`'s template row is outside `Marker.expand`'s row"
@@ -1550,8 +1547,7 @@ user_rule_expand_package: fn(type_delta: ^[foundation.InternerDelta], graph: ^sh
         if package_info == None { package_info = user_template_package_info(graph) }
         info: package_info ?? skip
         if !has_pkg_names {
-            pkg_names.ends.clear()
-            names.name_table_follow(^pkg_names, graph.interner.names)
+            names.name_table_follow_flat(^pkg_names, graph.interner.names)
             has_pkg_names = true
         }
         expanded: user_rule_expand(graph, ^pkg_names, ^chunk, ^imports, rule, reports_by_module, info, marker.span, ^diagnostics) ?? skip
@@ -1897,10 +1893,11 @@ user_rule_tier_check: fn(ast_names: names.NameTable, tables: foundation.ASTTable
     declarations: shared3.marker_module_declarations(ast_names, items, "", false)
     loop di in 0..<declarations.len() {
         loop pi in 0..<declarations[di].declaration.params.len() {
-            param_text: ast_names.texts[names.name_index(declarations[di].declaration.params[pi].name)]
+            param_text: names.ast_name_text(ast_names, declarations[di].declaration.params[pi].name)
             if !marker_checking_setting(param_text) { skip }
             key: param_text.slice(1, param_text.len())
-            diagnostics.push(shared3.error2("E0936", declarations[di].declaration.params[pi].name_span, "`{key}` changes how the compiler checks code, so `{ast_names.texts[names.name_index(declarations[di].declaration.name)]}` can't set it", "a package marker may read its target, add checked items and reject code; only Jet's Prelude markers change checking settings", "remove `{key}: …` from `{ast_names.texts[names.name_index(declarations[di].declaration.name)]}`'s `impl Marker` block"))
+            decl_name: names.ast_name_text(ast_names, declarations[di].declaration.name)
+            diagnostics.push(shared3.error2("E0936", declarations[di].declaration.params[pi].name_span, "`{key}` changes how the compiler checks code, so `{decl_name}` can't set it", "a package marker may read its target, add checked items and reject code; only Jet's Prelude markers change checking settings", "remove `{key}: …` from `{decl_name}`'s `impl Marker` block"))
         }
         shared3.wrap_declaration_check(ast_names, tables, declarations[di].declaration, ^diagnostics)
     }
@@ -2174,13 +2171,14 @@ priv user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_engine: 
     ^late_names: [String]{}
     ^late_hashes: [Int]{}
     if has_local && names.name_count(local_names) > base_count {
-        // Truncation only reads the hashes and offsets of the suffix.
+        // Read late spellings and hashes before truncation; flat tables keep
+        // `texts` empty so resolve via `name_text` and `name_hash_of`.
         end: names.name_count(local_names)
         late_names.try_reserve(end - base_count) !! ()
         late_hashes.try_reserve(end - base_count) !! ()
         loop id in base_count..<end {
-            late_names.push(replace(^local_names.texts[id], ""))
-            late_hashes.push(local_names.hashes[id])
+            late_names.push(names.name_text(local_names, names.Name{id: U32{id}}))
+            late_hashes.push(names.name_hash_of(local_names, id))
         }
         names.name_table_truncate(^local_names, base_count)
     }

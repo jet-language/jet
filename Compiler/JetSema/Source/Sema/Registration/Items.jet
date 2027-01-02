@@ -2399,7 +2399,7 @@ registration_set_symbol_position: fn(module_row: ^shared3.RegistrationModule, na
 // Other declarations can still fail validation before publishing a name.
 priv registration_claim_function: fn(module_row: ^shared3.RegistrationModule, ast_names: names_mod.NameTable, name: names_mod.Name) -> Int {
     index: names_mod.name_index(name)
-    local: names_mod.name_intern_hashed(^module_row.symbol_names, ast_names.texts[index], ast_names.hashes[index])
+    local: names_mod.name_intern_hashed(^module_row.symbol_names, names_mod.name_text(ast_names, name), names_mod.name_hash_of(ast_names, index))
     id: names_mod.name_index(local)
     loop module_row.symbol_rows.len() <= id { module_row.symbol_rows.push(-1) }
     if module_row.symbol_rows[id] >= 0 { return -1 }
@@ -3862,7 +3862,7 @@ priv registration_prepare_phase1: fn(type_table: foundation.Interner, ast_names:
                 .TypeAlias(d) -> names_mod.name_index(d.name)
                 .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> -1
             }
-            if name_id >= 0 && !registration_reserved_type_rule(module_text_value, module_row.program.items[item_index], ast_names.texts[name_id], ^diagnostics) {
+            if name_id >= 0 && !registration_reserved_type_rule(module_text_value, module_row.program.items[item_index], names_mod.name_text(ast_names, names_mod.Name{id: U32{name_id}}), ^diagnostics) {
                 ^_: module_row.program.items.remove(item_index, .Slot)
                 removed_reserved = true
             } else { item_index += 1 }
@@ -6163,26 +6163,23 @@ priv registration_prepare_claim: fn<T>(queue: Shared<[T]>, picks: [RegistrationP
     first
 }
 
-// The temporary suffix is about to be discarded. Move its spellings
-// and retain their stored hashes. Truncation uses the hashes and offsets
-// to undo the probes, leaving the shared prefix unchanged.
+// The temporary suffix is about to be discarded. Resolve its spellings and
+// hashes before truncation (flat scratch tables leave `texts` empty).
 priv registration_take_late_names: fn(names: ^names_mod.NameTable, base: Int, texts: ^[String], hashes: ^[Int]) {
     end: names_mod.name_count(names)
     if end <= base { return }
     texts.try_reserve(end - base) !! ()
     hashes.try_reserve(end - base) !! ()
     loop id in base..<end {
-        texts.push(replace(^names.texts[id], ""))
-        hashes.push(names.hashes[id])
+        texts.push(names_mod.name_text(names, names_mod.Name{id: U32{id}}))
+        hashes.push(names_mod.name_hash_of(names, id))
     }
     names_mod.name_table_truncate(^names, base)
 }
 
-// Keep the prefix's dense spelling index but omit its packed byte arena.
+// Follow the base table's flat bytes/ends/hashes/slots with zero String clones.
 priv registration_follow_names: fn(names: ^names_mod.NameTable, base: names_mod.NameTable) {
-    names.ends.clear()
-    names.bytes.clear()
-    names_mod.name_table_follow(^names, base)
+    names_mod.name_table_follow_flat(^names, base)
 }
 
 priv registration_follow_names_copy: fn(kept: ^^names_mod.NameTable, base: names_mod.NameTable) -> names_mod.NameTable {
@@ -6197,7 +6194,8 @@ priv registration_follow_names_copy: fn(kept: ^^names_mod.NameTable, base: names
     ^_: names_mod.name_intern(^base, "base")
     ^worker: names_mod.name_table_sized(2)
     registration_follow_names(^worker, base)
-    assert_eq(worker.ends.len(), 0)
+    assert_eq(worker.texts.len(), 0)
+    assert(worker.ends.len() > 0)
     assert_eq(names_mod.name_text_hash("k004847"), names_mod.name_text_hash("k004387"))
     ^source: names_mod.name_table_sized(8)
     second: names_mod.name_intern(^source, "k004387")
@@ -6218,7 +6216,8 @@ priv registration_follow_names_copy: fn(kept: ^^names_mod.NameTable, base: names
     next: names_mod.name_intern(^base, "later")
     registration_follow_names(^worker, base)
     assert_eq(names_mod.name_find(worker, "later"), Val(next))
-    assert_eq(worker.bytes.len(), 0)
+    assert_eq(worker.texts.len(), 0)
+    assert(worker.ends.len() > 0)
 }
 
 priv registration_prepare_phase1_part: fn(type_table: foundation.Interner, base_names: names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, peer_groups: [shared3.InlinePeerGroup], base_count: Int, kept: ^^names_mod.NameTable, queue: Shared<[RegistrationPrepareJob]>, picks: [RegistrationPreparePick], share: Int, total_workers: Int{1}) -> RegistrationPhase1Part {
@@ -6502,7 +6501,7 @@ registration_deprecated_markers: fn(ast_names: names_mod.NameTable, markers: [fo
         return
     }
     loop marker in markers {
-        if ast_names.texts[names_mod.name_index(marker.name)] == marker_names.MARKER_DEPRECATED {
+        if names_mod.name_text(ast_names, marker.name) == marker_names.MARKER_DEPRECATED {
             diagnostics.push(shared3.error2("E0932", marker.span, "`#Deprecated` requires a public item", "the lifecycle marker retires stable public declarations; an item inside a `priv module` is not part of the public surface", "move the item out of its `priv module`, or remove `#Deprecated`"))
         }
     }
@@ -6523,19 +6522,19 @@ registration_open_enum_markers: fn(ast_names: names_mod.NameTable, items: [found
         if items[ii] == {
             .Struct(definition) -> {
                 if definition.type_markers.len() > 0 {
-                    registration_reject_open_marker(ast_names, definition.type_markers, "struct", ast_names.texts[names_mod.name_index(definition.name)], false, ^diagnostics)
+                    registration_reject_open_marker(ast_names, definition.type_markers, "struct", names_mod.name_text(ast_names, definition.name), false, ^diagnostics)
                 }
             }
             .Distinct(definition) -> {
                 if definition.type_markers.len() > 0 {
-                    registration_reject_open_marker(ast_names, definition.type_markers, "distinct type", ast_names.texts[names_mod.name_index(definition.name)], false, ^diagnostics)
+                    registration_reject_open_marker(ast_names, definition.type_markers, "distinct type", names_mod.name_text(ast_names, definition.name), false, ^diagnostics)
                 }
             }
             .Enum(definition) -> {
                 if definition.type_markers.len() > 0 {
                     is_public: in_public_module && definition.is_pub && !definition.is_package_pub
                     if !is_public {
-                        registration_reject_open_marker(ast_names, definition.type_markers, "private enum", ast_names.texts[names_mod.name_index(definition.name)], true, ^diagnostics)
+                        registration_reject_open_marker(ast_names, definition.type_markers, "private enum", names_mod.name_text(ast_names, definition.name), true, ^diagnostics)
                     }
                 }
             }
@@ -6556,41 +6555,41 @@ registration_dunder_visibility: fn(ast_names: names_mod.NameTable, items: [found
     loop ii in 0..<items.len() {
         if items[ii] == {
             .Func(value) -> {
-                registration_dunder_report(ast_names.texts[names_mod.name_index(value.name)], value.name_span, value.is_pub && !value.compiler_generated, ^diagnostics)
+                registration_dunder_report(names_mod.name_text(ast_names, value.name), value.name_span, value.is_pub && !value.compiler_generated, ^diagnostics)
             }
             .Struct(value) -> {
                 if value.fact == None {
-                    registration_dunder_report(ast_names.texts[names_mod.name_index(value.name)], value.name_span, value.is_pub, ^diagnostics)
+                    registration_dunder_report(names_mod.name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
                 }
             }
             .Enum(value) -> {
-                registration_dunder_report(ast_names.texts[names_mod.name_index(value.name)], value.name_span, value.is_pub, ^diagnostics)
+                registration_dunder_report(names_mod.name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
             }
             .Distinct(value) -> {
-                registration_dunder_report(ast_names.texts[names_mod.name_index(value.name)], value.name_span, value.is_pub, ^diagnostics)
+                registration_dunder_report(names_mod.name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
             }
             .TypeAlias(value) -> {
-                registration_dunder_report(ast_names.texts[names_mod.name_index(value.name)], value.name_span, value.is_pub, ^diagnostics)
+                registration_dunder_report(names_mod.name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
             }
             .Trait(value) -> {
-                registration_dunder_report(ast_names.texts[names_mod.name_index(value.name)], value.name_span, value.is_pub, ^diagnostics)
+                registration_dunder_report(names_mod.name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
             }
             .UnitFamily(value) -> {
-                registration_dunder_report(ast_names.texts[names_mod.name_index(value.family)], value.family_span, value.is_pub, ^diagnostics)
+                registration_dunder_report(names_mod.name_text(ast_names, value.family), value.family_span, value.is_pub, ^diagnostics)
             }
             .Const(value) -> {
-                registration_dunder_report(ast_names.texts[names_mod.name_index(value.name)], value.name_span, value.is_pub, ^diagnostics)
+                registration_dunder_report(names_mod.name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
             }
             .Module(value) -> {
                 if {
                     items_mod.ast_module_is_template(value) -> {
-                        registration_dunder_report(ast_names.texts[names_mod.name_index(value.name)], value.name_span, value.is_pub, ^diagnostics)
+                        registration_dunder_report(names_mod.name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
                     }
                     items_mod.ast_module_is_instance(value) -> {
-                        registration_dunder_report(ast_names.texts[names_mod.name_index(value.name)], value.name_span, value.is_pub, ^diagnostics)
+                        registration_dunder_report(names_mod.name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
                     }
                     items_mod.ast_module_is_code(value) -> {
-                        registration_dunder_report(ast_names.texts[names_mod.name_index(value.name)], value.name_span, value.is_pub, ^diagnostics)
+                        registration_dunder_report(names_mod.name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
                         if value.body == .Val(body) {
                             registration_dunder_visibility(ast_names, body, ^diagnostics)
                         }
@@ -6600,7 +6599,7 @@ registration_dunder_visibility: fn(ast_names: names_mod.NameTable, items: [found
             }
             .Impl(value) -> {
                 if value.derive == .Val(declaration) {
-                    registration_dunder_report(ast_names.texts[names_mod.name_index(declaration.name)], declaration.name_span, declaration.is_pub, ^diagnostics)
+                    registration_dunder_report(names_mod.name_text(ast_names, declaration.name), declaration.name_span, declaration.is_pub, ^diagnostics)
                 }
             }
             .Test(_) | .Comptime(_) -> {}
@@ -6617,7 +6616,7 @@ priv registration_dunder_report: fn(name: String, span: foundation.Span, is_pub:
 
 registration_reject_open_marker: fn(ast_names: names_mod.NameTable, markers: [foundation.Marker], kind: String, name: String, is_private_enum: Bool, diagnostics: ^[foundation.Diagnostic]) {
     loop marker in markers {
-        if ast_names.texts[names_mod.name_index(marker.name)] == marker_names.MARKER_OPEN {
+        if names_mod.name_text(ast_names, marker.name) == marker_names.MARKER_OPEN {
             why: if is_private_enum { "`#Open` governs cross-package matches on public enums; a private enum is never matched outside its declaring package" } else { "`#Open` marks a public enum whose variants may grow across releases without breaking external matches" }
             fix: if is_private_enum { "remove `#Open`, or make `{name}` public by removing `priv`" } else { "remove `#Open` from `{name}`" }
             diagnostics.push(shared3.error2("E1137", marker.span, "`#Open` is on {kind} `{name}`, not a public enum", why, fix))
@@ -6695,9 +6694,9 @@ registration_import_visibility: fn(declaration: foundation.ImportDecl) -> Int {
 }
 
 priv registration_import_matches: fn(ast_names: names_mod.NameTable, item: foundation.ImportedItem, name: String) -> Bool {
-    if item.alias != names_mod.name_empty() { return ast_names.texts[names_mod.name_index(item.alias)] == name }
-    original: names_mod.name_index(item.original)
-    if !ast_names.texts[original].contains(".") { return ast_names.texts[original] == name }
+    if item.alias != names_mod.name_empty() { return names_mod.name_text(ast_names, item.alias) == name }
+    orig: names_mod.name_text(ast_names, item.original)
+    if !orig.contains(".") { return orig == name }
     shared3.registration_import_local(ast_names, item) == name
 }
 
@@ -9783,6 +9782,7 @@ priv JciTypePayloads: struct {
 priv JciPreParsed: struct {
     payloads: JciTypePayloads{JciTypePayloads{}},
     ok: Bool{false},
+    version: Int{4},
     start: Int{0},
     end: Int{0},
     sym_spans: [foundation.Span]{[foundation.Span]{}},
@@ -9802,6 +9802,7 @@ priv JciPreParsed: struct {
 priv JciPreOpenInput: struct {
     entry: shared3.CoreJCIEntry,
     valid: Bool,
+    version: Int{4},
     owned_bytes: [U8],
     preparsed: JciPreParsed?{None},
     offsets: JciParOffsets?{None},
@@ -10162,6 +10163,7 @@ priv JciPreType: struct {
 
 priv JciPreOpened: struct {
     ok: Bool{false},
+    version: Int{4},
     owned_bytes: [U8]{[U8]{}},
     start: Int{0},
     end: Int{0},
@@ -10890,7 +10892,11 @@ priv jci_commit_type: fn(bytes: [U8], pool: ^codec_mod.BodyCodecIn, table: ^foun
     Val(foundation.type_intern_syntax(^table, fb.ty))
 }
 
-priv jci_preopen_record_bytes: fn(bytes: [U8], start: Int, end: Int, graph: shared3.RegistrationGraph) -> JciPreOpened {
+priv jci_preopen_record_bytes: fn(bytes: [U8], start: Int, end: Int, graph: shared3.RegistrationGraph, version: Int{4}) -> JciPreOpened {
+    if version != 4 {
+        parsed: jci_preparse_record_bytes(bytes, start, end, version)
+        return jci_probe_preparsed_bytes(bytes, ^^parsed, graph)
+    }
     if start < 0 || end > bytes.len() || start >= end { return JciPreOpened{} }
     ^pool: codec_mod.BodyCodecIn{at: start, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, name_table: names_mod.name_table_sized(2)}
     has_builtins: names_mod.name_count(graph.compiler_builtin_names) > 1
@@ -11289,7 +11295,7 @@ priv jci_scan_type: fn(bytes: [U8], pool: ^codec_mod.BodyCodecIn, cached: ^JciTy
 // Pure immutable read of `.rodata` `jci.bytes` overlapping with `delta_merge`:
 // decodes Pool 1/2/3/5 varint spans and computes all FNV hashes off the
 // `jci_decode` critical path without touching `graph`.
-priv jci_preparse_record_bytes: fn(bytes: [U8], start: Int, end: Int) -> JciPreParsed {
+priv jci_preparse_record_bytes: fn(bytes: [U8], start: Int, end: Int, version: Int{4}) -> JciPreParsed {
     if start < 0 || end > bytes.len() || start >= end { return JciPreParsed{} }
     ^pool: codec_mod.BodyCodecIn{at: start, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, name_table: names_mod.name_table_sized(2)}
     sym_count: codec_mod.body_codec_get_count(bytes, ^pool, 1)
@@ -11330,23 +11336,39 @@ priv jci_preparse_record_bytes: fn(bytes: [U8], start: Int, end: Int) -> JciPreP
         mod_spans.push(span)
         mod_hashes.push(names_mod.name_hash(bytes, span.start, span.end))
     }
-    type_count: codec_mod.body_codec_get_count(bytes, ^pool, 1)
-    if pool.failed { return JciPreParsed{} }
-    types_start: pool.at
+    ^type_count: 0
+    ^types_start: 0
     ^cached: JciTypePayloads{}
-    loop _ in 0..<type_count {
-        if !jci_scan_type(bytes, ^pool, ^cached) { return JciPreParsed{} }
-    }
-    str_count: codec_mod.body_codec_get_count(bytes, ^pool, 1)
-    if pool.failed { return JciPreParsed{} }
     ^str_spans: [foundation.Span]{}
     ^str_hashes: [Int]{}
-    str_spans.try_reserve(str_count) !! ()
-    str_hashes.try_reserve(str_count) !! ()
-    loop _ in 0..<str_count {
-        span: jci_pre_spelling(bytes, ^pool) ?? return JciPreParsed{}
-        str_spans.push(span)
-        str_hashes.push(names_mod.name_hash(bytes, span.start, span.end))
+    if version == 4 {
+        type_count = codec_mod.body_codec_get_count(bytes, ^pool, 1)
+        if pool.failed { return JciPreParsed{} }
+        types_start = pool.at
+        loop _ in 0..<type_count {
+            if !jci_scan_type(bytes, ^pool, ^cached) { return JciPreParsed{} }
+        }
+        str_count: codec_mod.body_codec_get_count(bytes, ^pool, 1)
+        if pool.failed { return JciPreParsed{} }
+        str_spans.try_reserve(str_count) !! ()
+        str_hashes.try_reserve(str_count) !! ()
+        loop _ in 0..<str_count {
+            span: jci_pre_spelling(bytes, ^pool) ?? return JciPreParsed{}
+            str_spans.push(span)
+            str_hashes.push(names_mod.name_hash(bytes, span.start, span.end))
+        }
+    } else {
+        str_count: codec_mod.body_codec_get_count(bytes, ^pool, 1)
+        if pool.failed { return JciPreParsed{} }
+        str_spans.try_reserve(str_count) !! ()
+        str_hashes.try_reserve(str_count) !! ()
+        loop _ in 0..<str_count {
+            span: jci_pre_spelling(bytes, ^pool) ?? return JciPreParsed{}
+            str_spans.push(span)
+            str_hashes.push(names_mod.name_hash(bytes, span.start, span.end))
+        }
+        types_start = pool.at
+        if !shared3.sema_core_jci_v5_skip_types(bytes, ^pool, str_count) { return JciPreParsed{} }
     }
     payload_len: codec_mod.body_codec_get_count(bytes, ^pool, 1)
     if pool.failed || pool.at + payload_len != end { return JciPreParsed{} }
@@ -11355,6 +11377,7 @@ priv jci_preparse_record_bytes: fn(bytes: [U8], start: Int, end: Int) -> JciPreP
     JciPreParsed{
         payloads: ^^cached,
         ok: true,
+        version: version,
         start: start,
         end: end,
         sym_spans: ^^sym_spans,
@@ -11557,11 +11580,10 @@ priv jci_probe_preparsed_bytes: fn(bytes: [U8], parsed: ^^JciPreParsed, graph: s
             mod_misses.push(JciNameMiss{pool_idx: i, start: span.start, end: span.end, hash: hash, text: ^^text})
         }
     }
-    // 4. Types: probe frozen `graph.interner`.
+    // 4. Types: probe frozen `graph.interner` (v4 only; v5 flat TypeColumns intern directly at commit).
     type_count: parsed.type_count
     types_start: parsed.types_start
     pool.at = types_start
-    pool.types.try_reserve(type_count) !! ()
     ^type_misses: [JciTypeMiss]{}
     ^type_names: [JciPreName]{}
     ^fn_sides: [JciPreFnSide]{}
@@ -11570,32 +11592,35 @@ priv jci_probe_preparsed_bytes: fn(bytes: [U8], parsed: ^^JciPreParsed, graph: s
     ^fn_missing_nodes: 0
     ^tn_misses: 0
     ^tn_miss_bytes: 0
-    loop i in 0..<type_count {
-        t_start: pool.at
-        tn0: type_names.len()
-        fs0: fn_sides.len()
-        ms0: map_spans.len()
-        fb0: fallbacks.len()
-        res: jci_preopen_type(bytes, ^pool, graph.interner, ^type_names, ^fn_sides, ^map_spans, ^fallbacks, ^cached)
-        if !res.ok { return JciPreOpened{} }
-        if !foundation.type_is_none(res.tid) {
-            loop type_names.len() > tn0 { ^_: type_names.pop() }
-            loop fn_sides.len() > fs0 { ^_: fn_sides.pop() }
-            loop map_spans.len() > ms0 { ^_: map_spans.pop() }
-            loop fallbacks.len() > fb0 { ^_: fallbacks.pop() }
-            pool.types.push(res.tid)
-        } else {
-            loop ti in tn0..<type_names.len() {
-                if !type_names[ti].hit {
-                    tn_misses += 1
-                    tn_miss_bytes += type_names[ti].end - type_names[ti].start
+    if parsed.version == 4 {
+        pool.types.try_reserve(type_count) !! ()
+        loop i in 0..<type_count {
+            t_start: pool.at
+            tn0: type_names.len()
+            fs0: fn_sides.len()
+            ms0: map_spans.len()
+            fb0: fallbacks.len()
+            res: jci_preopen_type(bytes, ^pool, graph.interner, ^type_names, ^fn_sides, ^map_spans, ^fallbacks, ^cached)
+            if !res.ok { return JciPreOpened{} }
+            if !foundation.type_is_none(res.tid) {
+                loop type_names.len() > tn0 { ^_: type_names.pop() }
+                loop fn_sides.len() > fs0 { ^_: fn_sides.pop() }
+                loop map_spans.len() > ms0 { ^_: map_spans.pop() }
+                loop fallbacks.len() > fb0 { ^_: fallbacks.pop() }
+                pool.types.push(res.tid)
+            } else {
+                loop ti in tn0..<type_names.len() {
+                    if !type_names[ti].hit {
+                        tn_misses += 1
+                        tn_miss_bytes += type_names[ti].end - type_names[ti].start
+                    }
                 }
+                loop fi in fs0..<fn_sides.len() {
+                    fn_missing_nodes += fn_sides[fi].est_missing_nodes
+                }
+                pool.types.push(foundation.type_none())
+                type_misses.push(JciTypeMiss{pool_idx: i, start: t_start})
             }
-            loop fi in fs0..<fn_sides.len() {
-                fn_missing_nodes += fn_sides[fi].est_missing_nodes
-            }
-            pool.types.push(foundation.type_none())
-            type_misses.push(JciTypeMiss{pool_idx: i, start: t_start})
         }
     }
     // 5. Strings: use pre-parsed spans and hashes without duplicating hit strings.
@@ -11621,6 +11646,7 @@ priv jci_probe_preparsed_bytes: fn(bytes: [U8], parsed: ^^JciPreParsed, graph: s
     pool.string_spans = ^^parsed.str_spans
     JciPreOpened{
         ok: true,
+        version: parsed.version,
         owned_bytes: [U8]{},
         start: start,
         end: end,
@@ -11646,6 +11672,7 @@ priv jci_probe_preparsed_bytes: fn(bytes: [U8], parsed: ^^JciPreParsed, graph: s
 
 priv JciParOffsets: struct {
     ok: Bool{false},
+    version: Int{4},
     sym_spans: [foundation.Span]{[foundation.Span]{}},
     decl_spans: [foundation.Span]{[foundation.Span]{}},
     decl_kinds: [types.SymbolKind]{[types.SymbolKind]{}},
@@ -11660,7 +11687,7 @@ priv JciParOffsets: struct {
     payload_start: Int{0},
 }
 
-priv jci_scan_record_offsets: fn(bytes: [U8], start: Int, end: Int) -> JciParOffsets {
+priv jci_scan_record_offsets: fn(bytes: [U8], start: Int, end: Int, version: Int{4}) -> JciParOffsets {
     if start < 0 || end > bytes.len() || start >= end { return JciParOffsets{} }
     ^pool: codec_mod.BodyCodecIn{at: start, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, name_table: names_mod.name_table_sized(2)}
     sym_count: codec_mod.body_codec_get_count(bytes, ^pool, 1)
@@ -11692,36 +11719,50 @@ priv jci_scan_record_offsets: fn(bytes: [U8], start: Int, end: Int) -> JciParOff
         span: jci_pre_spelling(bytes, ^pool) ?? return JciParOffsets{}
         mod_spans.push(span)
     }
-    type_count: codec_mod.body_codec_get_count(bytes, ^pool, 1)
-    if pool.failed { return JciParOffsets{} }
-    types_start: pool.at
+    ^types_start: 0
     ^type_starts: [Int]{}
     ^type_side_starts: [Int]{}
     ^type_fb_starts: [Int]{}
-    type_starts.try_reserve(type_count) !! ()
-    type_side_starts.try_reserve(type_count + 1) !! ()
-    type_fb_starts.try_reserve(type_count + 1) !! ()
     ^scan_cached: JciTypePayloads{}
-    loop _ in 0..<type_count {
-        type_starts.push(pool.at)
+    ^str_spans: [foundation.Span]{}
+    if version == 4 {
+        type_count: codec_mod.body_codec_get_count(bytes, ^pool, 1)
+        if pool.failed { return JciParOffsets{} }
+        types_start = pool.at
+        type_starts.try_reserve(type_count) !! ()
+        type_side_starts.try_reserve(type_count + 1) !! ()
+        type_fb_starts.try_reserve(type_count + 1) !! ()
+        loop _ in 0..<type_count {
+            type_starts.push(pool.at)
+            type_side_starts.push(scan_cached.sides.len())
+            type_fb_starts.push(scan_cached.fallbacks.len())
+            if !jci_scan_type(bytes, ^pool, ^scan_cached) { return JciParOffsets{} }
+        }
         type_side_starts.push(scan_cached.sides.len())
         type_fb_starts.push(scan_cached.fallbacks.len())
-        if !jci_scan_type(bytes, ^pool, ^scan_cached) { return JciParOffsets{} }
-    }
-    type_side_starts.push(scan_cached.sides.len())
-    type_fb_starts.push(scan_cached.fallbacks.len())
-    str_count: codec_mod.body_codec_get_count(bytes, ^pool, 1)
-    if pool.failed { return JciParOffsets{} }
-    ^str_spans: [foundation.Span]{}
-    str_spans.try_reserve(str_count) !! ()
-    loop _ in 0..<str_count {
-        span: jci_pre_spelling(bytes, ^pool) ?? return JciParOffsets{}
-        str_spans.push(span)
+        str_count: codec_mod.body_codec_get_count(bytes, ^pool, 1)
+        if pool.failed { return JciParOffsets{} }
+        str_spans.try_reserve(str_count) !! ()
+        loop _ in 0..<str_count {
+            span: jci_pre_spelling(bytes, ^pool) ?? return JciParOffsets{}
+            str_spans.push(span)
+        }
+    } else {
+        str_count: codec_mod.body_codec_get_count(bytes, ^pool, 1)
+        if pool.failed { return JciParOffsets{} }
+        str_spans.try_reserve(str_count) !! ()
+        loop _ in 0..<str_count {
+            span: jci_pre_spelling(bytes, ^pool) ?? return JciParOffsets{}
+            str_spans.push(span)
+        }
+        types_start = pool.at
+        if !shared3.sema_core_jci_v5_skip_types(bytes, ^pool, str_count) { return JciParOffsets{} }
     }
     payload_len: codec_mod.body_codec_get_count(bytes, ^pool, 1)
     if pool.failed || pool.at + payload_len != end { return JciParOffsets{} }
     JciParOffsets{
         ok: true,
+        version: version,
         sym_spans: ^^sym_spans,
         decl_spans: ^^decl_spans,
         decl_kinds: ^^decl_kinds,
@@ -12131,6 +12172,7 @@ priv jci_preopen_record_offsets_parallel: fn(bytes: [U8], start: Int, end: Int, 
     }
     Ok(JciPreOpened{
         ok: true,
+        version: offsets.version,
         owned_bytes: [U8]{},
         start: start,
         end: end,
@@ -12156,17 +12198,18 @@ priv jci_preopen_record_offsets_parallel: fn(bytes: [U8], start: Int, end: Int, 
 
 priv JCI_MEGA_RECORD_BYTES: 524288
 
-priv jci_preopen_record_bytes_parallel: fn(bytes: [U8], start: Int, end: Int, graph: shared3.RegistrationGraph, workers: Int) -> JciPreOpened Err! {
+priv jci_preopen_record_bytes_parallel: fn(bytes: [U8], start: Int, end: Int, graph: shared3.RegistrationGraph, workers: Int, version: Int{4}) -> JciPreOpened Err! {
     if workers <= 1 || end - start < JCI_MEGA_RECORD_BYTES {
-        return Ok(jci_preopen_record_bytes(bytes, start, end, graph))
+        return Ok(jci_preopen_record_bytes(bytes, start, end, graph, version))
     }
-    offsets: jci_scan_record_offsets(bytes, start, end)
+    offsets: jci_scan_record_offsets(bytes, start, end, version)
     jci_preopen_record_offsets_parallel(bytes, start, end, ^^offsets, graph, workers)!
 }
 
 priv jci_preopen_record_parallel: fn(jci_bytes: [U8], graph: shared3.RegistrationGraph, item: ^^JciPreOpenInput, workers: Int) -> JciPreOpened Err! {
     ^in_item: ^^item
     if !in_item.valid { return Ok(JciPreOpened{}) }
+    ver: in_item.version
     owned_bytes: replace(^in_item.owned_bytes, [U8]{})
     ^res: if owned_bytes.len() > 0 {
         if ^^in_item.offsets == .Val(pre_offsets) {
@@ -12174,14 +12217,14 @@ priv jci_preopen_record_parallel: fn(jci_bytes: [U8], graph: shared3.Registratio
         } else if ^^in_item.preparsed == .Val(parsed) {
             jci_probe_preparsed_bytes(owned_bytes, ^^parsed, graph)
         } else {
-            jci_preopen_record_bytes_parallel(owned_bytes, 0, owned_bytes.len(), graph, workers)!
+            jci_preopen_record_bytes_parallel(owned_bytes, 0, owned_bytes.len(), graph, workers, ver)!
         }
     } else if ^^in_item.offsets == .Val(pre_offsets) {
         jci_preopen_record_offsets_parallel(jci_bytes, in_item.entry.offset, in_item.entry.offset + in_item.entry.size, ^^pre_offsets, graph, workers)!
     } else if ^^in_item.preparsed == .Val(parsed) {
         jci_probe_preparsed_bytes(jci_bytes, ^^parsed, graph)
     } else {
-        jci_preopen_record_bytes_parallel(jci_bytes, in_item.entry.offset, in_item.entry.offset + in_item.entry.size, graph, workers)!
+        jci_preopen_record_bytes_parallel(jci_bytes, in_item.entry.offset, in_item.entry.offset + in_item.entry.size, graph, workers, ver)!
     }
     if res.ok { res.owned_bytes = ^^owned_bytes }
     Ok(^^res)
@@ -12190,17 +12233,18 @@ priv jci_preopen_record_parallel: fn(jci_bytes: [U8], graph: shared3.Registratio
 priv jci_preopen_record: fn(jci_bytes: [U8], graph: shared3.RegistrationGraph, item: ^^JciPreOpenInput) -> JciPreOpened {
     ^in_item: ^^item
     if !in_item.valid { return JciPreOpened{} }
+    ver: in_item.version
     owned_bytes: replace(^in_item.owned_bytes, [U8]{})
     ^res: if owned_bytes.len() > 0 {
         if ^^in_item.preparsed == .Val(parsed) {
             jci_probe_preparsed_bytes(owned_bytes, ^^parsed, graph)
         } else {
-            jci_preopen_record_bytes(owned_bytes, 0, owned_bytes.len(), graph)
+            jci_preopen_record_bytes(owned_bytes, 0, owned_bytes.len(), graph, ver)
         }
     } else if ^^in_item.preparsed == .Val(parsed) {
         jci_probe_preparsed_bytes(jci_bytes, ^^parsed, graph)
     } else {
-        jci_preopen_record_bytes(jci_bytes, in_item.entry.offset, in_item.entry.offset + in_item.entry.size, graph)
+        jci_preopen_record_bytes(jci_bytes, in_item.entry.offset, in_item.entry.offset + in_item.entry.size, graph, ver)
     }
     if res.ok { res.owned_bytes = ^^owned_bytes }
     ^^res
@@ -12249,22 +12293,35 @@ priv jci_commit_preopened_bytes: fn(bytes: [U8], graph: ^shared3.RegistrationGra
         nid: jci_commit_name_miss(^graph.module_table.identities, pre.mod_misses[mi].hash, bytes, pre.mod_misses[mi].start, pre.mod_misses[mi].end, ^^text)
         pre.pool.modules[pre.mod_misses[mi].pool_idx] = names_mod.module_id_of(nid, graph.module_table.identities.texts[names_mod.name_index(nid)])
     }
-    // 4. Commit only Pool 4 type misses in exact ascending Pool 4 order.
-    ^tn_at: 0
-    ^fs_at: 0
-    ^ms_at: 0
-    ^fb_at: 0
-    loop mi in 0..<pre.type_misses.len() {
-        pre.pool.at = pre.type_misses[mi].start
-        tid: jci_commit_type(bytes, ^pre.pool, ^graph.interner, ^pre.type_names, ^tn_at, ^pre.fn_sides, ^fs_at, pre.map_spans, ^ms_at, ^pre.fallbacks, ^fb_at) ?? return false
-        pre.pool.types[pre.type_misses[mi].pool_idx] = tid
-    }
-    // 5. Commit string misses in exact Pool 5 order.
-    loop mi in 0..<pre.str_misses.len() {
-        text: replace(^pre.str_misses[mi].text, "")
-        nid: jci_commit_name_miss(^graph.interner.names, pre.str_misses[mi].hash, bytes, pre.str_misses[mi].start, pre.str_misses[mi].end, ^^text)
-        pool_idx: pre.str_misses[mi].pool_idx
-        pre.pool.names[pool_idx] = nid
+    if pre.version == 4 {
+        // 4. Commit only Pool 4 type misses in exact ascending Pool 4 order.
+        ^tn_at: 0
+        ^fs_at: 0
+        ^ms_at: 0
+        ^fb_at: 0
+        loop mi in 0..<pre.type_misses.len() {
+            pre.pool.at = pre.type_misses[mi].start
+            tid: jci_commit_type(bytes, ^pre.pool, ^graph.interner, ^pre.type_names, ^tn_at, ^pre.fn_sides, ^fs_at, pre.map_spans, ^ms_at, ^pre.fallbacks, ^fb_at) ?? return false
+            pre.pool.types[pre.type_misses[mi].pool_idx] = tid
+        }
+        // 5. Commit string misses in exact Pool 5 order.
+        loop mi in 0..<pre.str_misses.len() {
+            text: replace(^pre.str_misses[mi].text, "")
+            nid: jci_commit_name_miss(^graph.interner.names, pre.str_misses[mi].hash, bytes, pre.str_misses[mi].start, pre.str_misses[mi].end, ^^text)
+            pool_idx: pre.str_misses[mi].pool_idx
+            pre.pool.names[pool_idx] = nid
+        }
+    } else {
+        // 4 (v5). Commit string misses first so flat TypeColumns resolve names by index.
+        loop mi in 0..<pre.str_misses.len() {
+            text: replace(^pre.str_misses[mi].text, "")
+            nid: jci_commit_name_miss(^graph.interner.names, pre.str_misses[mi].hash, bytes, pre.str_misses[mi].start, pre.str_misses[mi].end, ^^text)
+            pool_idx: pre.str_misses[mi].pool_idx
+            pre.pool.names[pool_idx] = nid
+        }
+        // 5 (v5). Intern flat TypeColumns rows directly into `graph.interner`.
+        pre.pool.at = pre.types_start
+        if !shared3.sema_core_jci_v5_read_types(bytes, ^pre.pool, ^graph.interner) { return false }
     }
     // 6. Position at payload.
     pre.pool.at = pre.payload_start
@@ -12317,7 +12374,7 @@ priv jci_read_input: fn(jci: shared3.CoreJCI, records: shared3.Records?, entry: 
             ok_read = false
         }
     }
-    JciPreOpenInput{entry: entry, valid: ok_read, owned_bytes: ^^owned_bytes}
+    JciPreOpenInput{entry: entry, valid: ok_read, version: shared3.sema_core_jci_version(jci), owned_bytes: ^^owned_bytes}
 }
 
 priv JciPreParseQueue: struct {
@@ -12341,10 +12398,10 @@ priv jci_preparse_claimed: fn(jci: shared3.CoreJCI, entries: [shared3.CoreJCIEnt
         ^input: jci_read_input(jci, None, entry)
         if input.valid && input.owned_bytes.len() == 0 {
             if entry.size >= JCI_MEGA_RECORD_BYTES {
-                scanned: jci_scan_record_offsets(jci.bytes, entry.offset, entry.offset + entry.size)
+                scanned: jci_scan_record_offsets(jci.bytes, entry.offset, entry.offset + entry.size, input.version)
                 if scanned.ok { input.offsets = Val(^^scanned) }
             } else {
-                parsed: jci_preparse_record_bytes(jci.bytes, entry.offset, entry.offset + entry.size)
+                parsed: jci_preparse_record_bytes(jci.bytes, entry.offset, entry.offset + entry.size, input.version)
                 if parsed.ok { input.preparsed = Val(^^parsed) }
             }
         }
@@ -12407,18 +12464,18 @@ priv jci_preparse_stream_worker: fn(jci_bytes: [U8], claims: ^^Receiver<JciPrePa
             if input.owned_bytes.len() > 0 {
                 n_bytes: input.owned_bytes.len()
                 if n_bytes >= JCI_MEGA_RECORD_BYTES {
-                    scanned: jci_scan_record_offsets(input.owned_bytes, 0, n_bytes)
+                    scanned: jci_scan_record_offsets(input.owned_bytes, 0, n_bytes, input.version)
                     if scanned.ok { input.offsets = Val(^^scanned) }
                 } else {
-                    parsed: jci_preparse_record_bytes(input.owned_bytes, 0, n_bytes)
+                    parsed: jci_preparse_record_bytes(input.owned_bytes, 0, n_bytes, input.version)
                     if parsed.ok { input.preparsed = Val(^^parsed) }
                 }
             } else if jci_bytes.len() > 0 {
                 if input.entry.size >= JCI_MEGA_RECORD_BYTES {
-                    scanned: jci_scan_record_offsets(jci_bytes, input.entry.offset, input.entry.offset + input.entry.size)
+                    scanned: jci_scan_record_offsets(jci_bytes, input.entry.offset, input.entry.offset + input.entry.size, input.version)
                     if scanned.ok { input.offsets = Val(^^scanned) }
                 } else {
-                    parsed: jci_preparse_record_bytes(jci_bytes, input.entry.offset, input.entry.offset + input.entry.size)
+                    parsed: jci_preparse_record_bytes(jci_bytes, input.entry.offset, input.entry.offset + input.entry.size, input.version)
                     if parsed.ok { input.preparsed = Val(^^parsed) }
                 }
             }
@@ -13021,29 +13078,19 @@ priv RegistrationWorklists: struct {
     state_types: Bool{false},
 }
 
-// Unit injection reads existing spellings and appends family syntax only.
-// Reuse each worker's spelling index in the later trait and inline passes.
-priv RegistrationUnitPart: struct {
-    inputs: [shared3.RegistrationModuleInput],
-    names: names_mod.NameTable,
-}
-
-priv registration_unit_part: fn(base: names_mod.NameTable, batch: ^^[shared3.RegistrationModuleInput]) -> RegistrationUnitPart {
+// Unit injection reads existing spellings read-only and appends family syntax only.
+priv registration_unit_part: fn(base: names_mod.NameTable, batch: ^^[shared3.RegistrationModuleInput]) -> [shared3.RegistrationModuleInput] {
     ^inputs: ^^batch
-    ^names: names_mod.name_table_sized(2)
-    registration_follow_names(^names, base)
     loop index in 0..<inputs.len() {
         mentions: threads_mod.compiler_threads_slot_taken(replace(^inputs[index].units_mentions, shared3.UnitSourceMentions?{None}))
-        shared3.units_inject(^names, ^inputs[index], prelude_rows.UNITS_CATALOG, prelude_rows.UNITS_CATALOG_TABLES, shared3.UNITS_CATALOG_NAMES, mentions)
+        shared3.units_inject(base, ^inputs[index], prelude_rows.UNITS_CATALOG, prelude_rows.UNITS_CATALOG_TABLES, shared3.UNITS_CATALOG_NAMES, mentions)
     }
-    RegistrationUnitPart{inputs: ^^inputs, names: ^^names}
+    ^^inputs
 }
 
-priv registration_unit_parts: fn(base: names_mod.NameTable, rows: ^[shared3.RegistrationModuleInput], bounds: [Int], workers: Int, spare: ^[names_mod.NameTable]) Err! {
+priv registration_unit_parts: fn(base: names_mod.NameTable, rows: ^[shared3.RegistrationModuleInput], bounds: [Int], workers: Int) Err! {
     if workers <= 1 {
-        part: registration_unit_part(base, replace(^rows, [shared3.RegistrationModuleInput]{}))
-        rows = ^^part.inputs
-        spare.push(^^part.names)
+        rows = registration_unit_part(base, replace(^rows, [shared3.RegistrationModuleInput]{}))
         return
     }
     // Each module checks the same catalog. Take weight-balanced contiguous
@@ -13054,11 +13101,10 @@ priv registration_unit_parts: fn(base: names_mod.NameTable, rows: ^[shared3.Regi
     loop _ in 0..<count { tail.push(threads_mod.compiler_threads_taken(^rows)) }
     sema_registration_units: #Task(.Group) {
         head: #Task registration_unit_part(base, ^^tail)
-        registration_unit_parts(base, ^rows, bounds, workers - 1, ^spare)!
+        registration_unit_parts(base, ^rows, bounds, workers - 1)!
         ^part: threads_mod.compiler_threads_joined(head)
-        part.inputs.reverse()
-        rows.extend(^^part.inputs)
-        spare.push(^^part.names)
+        part.reverse()
+        rows.extend(^^part)
     }
 }
 
@@ -13489,7 +13535,7 @@ priv registration_collect_fragments_parallel: fn(ast_names: names_mod.NameTable,
                     if names_mod.name_count(local_types) <= 1 { skip }
                     loop item_i in 0..<items.len() {
                         oid: names_mod.name_index(items[item_i].original)
-                        if names_mod.name_find_hashed(local_types, ast_names.texts[oid], ast_names.hashes[oid]) != None {
+                        if names_mod.name_find_hashed(local_types, names_mod.name_text(ast_names, items[item_i].original), names_mod.name_hash_of(ast_names, oid)) != None {
                             inputs[source].imported_package_types.push(shared3.registration_import_local(ast_names, items[item_i]))
                         }
                     }
@@ -13745,33 +13791,33 @@ priv registration_inline_names: fn(plan: ^RegistrationInlinePlan, ast_names: nam
     pre_intern_push_miss(ast_names, shared3.inline_member_name(source_path, shared3.MODULE_META), ^plan.texts, ^plan.hashes)
     loop bi in 0..<body.len() {
         if body[bi] == {
-            .Func(f) -> { pre_intern_push_miss(ast_names, shared3.inline_member_name(source_path, ast_names.texts[names_mod.name_index(f.name)]), ^plan.texts, ^plan.hashes) }
-            .Const(c) -> { pre_intern_push_miss(ast_names, shared3.inline_member_name(source_path, ast_names.texts[names_mod.name_index(c.name)]), ^plan.texts, ^plan.hashes) }
+            .Func(f) -> { pre_intern_push_miss(ast_names, shared3.inline_member_name(source_path, names_mod.name_text(ast_names, f.name)), ^plan.texts, ^plan.hashes) }
+            .Const(c) -> { pre_intern_push_miss(ast_names, shared3.inline_member_name(source_path, names_mod.name_text(ast_names, c.name)), ^plan.texts, ^plan.hashes) }
             .Struct(d) -> {
                 plan.prelift = true
-                pre_intern_push_miss(ast_names, shared3.inline_type_name(alias, ast_names.texts[names_mod.name_index(d.name)]), ^plan.texts, ^plan.hashes)
+                pre_intern_push_miss(ast_names, shared3.inline_type_name(alias, names_mod.name_text(ast_names, d.name)), ^plan.texts, ^plan.hashes)
             }
             .Enum(d) -> {
                 plan.prelift = true
-                lifted: shared3.inline_type_name(alias, ast_names.texts[names_mod.name_index(d.name)])
+                lifted: shared3.inline_type_name(alias, names_mod.name_text(ast_names, d.name))
                 pre_intern_metadata(ast_names, lifted, ^plan.texts, ^plan.hashes)
                 loop vi in 0..<d.variants.len() {
-                    pre_intern_push_miss(ast_names, "{lifted}.{ast_names.texts[names_mod.name_index(d.variants[vi].name)]}", ^plan.texts, ^plan.hashes)
+                    pre_intern_push_miss(ast_names, "{lifted}.{names_mod.name_text(ast_names, d.variants[vi].name)}", ^plan.texts, ^plan.hashes)
                 }
             }
             .Distinct(d) -> {
                 plan.prelift = true
-                pre_intern_push_miss(ast_names, shared3.inline_type_name(alias, ast_names.texts[names_mod.name_index(d.name)]), ^plan.texts, ^plan.hashes)
+                pre_intern_push_miss(ast_names, shared3.inline_type_name(alias, names_mod.name_text(ast_names, d.name)), ^plan.texts, ^plan.hashes)
             }
             .Trait(d) -> {
                 plan.prelift = true
-                pre_intern_push_miss(ast_names, shared3.inline_type_name(alias, ast_names.texts[names_mod.name_index(d.name)]), ^plan.texts, ^plan.hashes)
+                pre_intern_push_miss(ast_names, shared3.inline_type_name(alias, names_mod.name_text(ast_names, d.name)), ^plan.texts, ^plan.hashes)
             }
             .TypeAlias(d) -> {
                 plan.prelift = true
-                pre_intern_push_miss(ast_names, shared3.inline_type_name(alias, ast_names.texts[names_mod.name_index(d.name)]), ^plan.texts, ^plan.hashes)
+                pre_intern_push_miss(ast_names, shared3.inline_type_name(alias, names_mod.name_text(ast_names, d.name)), ^plan.texts, ^plan.hashes)
             }
-            .UnitFamily(d) -> { pre_intern_push_miss(ast_names, shared3.inline_type_name(alias, ast_names.texts[names_mod.name_index(d.family)]), ^plan.texts, ^plan.hashes) }
+            .UnitFamily(d) -> { pre_intern_push_miss(ast_names, shared3.inline_type_name(alias, names_mod.name_text(ast_names, d.family)), ^plan.texts, ^plan.hashes) }
             .Module(child) -> {
                 if items_mod.ast_module_is_instance(child) || items_mod.ast_module_is_template(child) { plan.prelift = true }
                 if items_mod.ast_module_is_code(child) && child.body == .Val(nested_body) {
@@ -14450,7 +14496,7 @@ priv registration_phase_rewrite_inputs: fn(inputs: ^^[shared3.RegistrationModule
     ^injected: [Int]{}
     registration_trace_begin(trace_sink, "register.pre_ast.rewrite.units.inject")
     unit_count: plan.unit_rows.len()
-    unit_scratch: ast_names.texts.len() * 32 + ast_names.slots.len() * 8
+    unit_scratch: 0
     unit_workers: threads_mod.compiler_threads_admit(threads, unit_count, unit_count, 8, unit_scratch, 0)
     if unit_workers > 1 {
         ^selected: registration_take_inputs(^prepared_inputs, plan.unit_rows)
@@ -14462,7 +14508,7 @@ priv registration_phase_rewrite_inputs: fn(inputs: ^^[shared3.RegistrationModule
         loop cut in raw_unit_bounds {
             if cut > unit_bounds[unit_bounds.len() - 1] { unit_bounds.push(cut) }
         }
-        registration_unit_parts(ast_names, ^selected, unit_bounds, unit_bounds.len() - 1, ^spare_names)!
+        registration_unit_parts(ast_names, ^selected, unit_bounds, unit_bounds.len() - 1)!
         loop (pos, index) in plan.unit_rows {
             if selected[pos].program.items.len() > before[pos] { injected.push(index) }
         }
@@ -14471,7 +14517,7 @@ priv registration_phase_rewrite_inputs: fn(inputs: ^^[shared3.RegistrationModule
         loop index in plan.unit_rows {
             mentions: threads_mod.compiler_threads_slot_taken(replace(^prepared_inputs[index].units_mentions, shared3.UnitSourceMentions?{None}))
             before: prepared_inputs[index].program.items.len()
-            shared3.units_inject(^ast_names, ^prepared_inputs[index], prelude_rows.UNITS_CATALOG, prelude_rows.UNITS_CATALOG_TABLES, shared3.UNITS_CATALOG_NAMES, mentions)
+            shared3.units_inject(ast_names, ^prepared_inputs[index], prelude_rows.UNITS_CATALOG, prelude_rows.UNITS_CATALOG_TABLES, shared3.UNITS_CATALOG_NAMES, mentions)
             if prepared_inputs[index].program.items.len() > before { injected.push(index) }
         }
     }
@@ -20039,8 +20085,8 @@ registration_push_graph_diagnostic: fn(graph: ^RegistrationGraph, module_index_v
 
 registration_import_local: fn(ast_names: names_mod.NameTable, item: foundation.ImportedItem) -> String {
     if item.alias != names_mod.name_empty() { return names_mod.ast_name_text(ast_names, item.alias) }
-    original: names_mod.name_index(item.original)
-    if ast_names.texts[original].cut_last(".") == .Val(parts) { parts.after } else { ast_names.texts[original].copy() }
+    orig: names_mod.ast_name_text(ast_names, item.original)
+    if orig.cut_last(".") == .Val(parts) { parts.after } else { orig }
 }
 
 registration_direct_symbol: fn(ast_names: names_mod.NameTable, module_row: RegistrationModule, name: String) -> RegistrationExport? {
