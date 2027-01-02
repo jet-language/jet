@@ -272,11 +272,16 @@ check_all: fn(args: [String]) -[Exec, Env, FS, IO, Time]> Int {
     if version.code != 0 || version.signal != None { return fail("cannot identify {jet}") }
     threads: process.env_nonempty("JET_THREADS") ?? "20"
     print("compiler {jet} {process.combined_output(version).trim()} threads={threads}")
-    root: process.env_nonempty("JET_SCRATCH_ROOT") ?? (process.env_nonempty("TMPDIR") ?? roots.value("JET_SCRATCH_ROOT"))
-    if root == "" { return fail("missing JET_SCRATCH_ROOT") }
-    scratch: "{root}/cold-ratchet-{process.current_pid()}"
+    ^root: process.env_nonempty("JET_SCRATCH_ROOT") ?? (process.env_nonempty("TMPDIR") ?? roots.value("JET_SCRATCH_ROOT"))
+    if root == "" { root = "/dev/shm/jet-1000" }
+    ^scratch: "{root}/cold-ratchet-{process.current_pid()}"
     if files.exists(scratch) { return fail("scratch already exists at {scratch}") }
-    files.create_dir_all(scratch) !! return fail("cannot create {scratch}")
+    if files.create_dir_all(scratch) == .Err(_) {
+        fallback: "/dev/shm/jet-1000/cold-ratchet-{process.current_pid()}"
+        files.create_dir_all(fallback) !! return fail("cannot create {scratch} or {fallback}")
+        root = "/dev/shm/jet-1000"
+        scratch = fallback
+    }
     #Defer { files.rmtree(scratch).drop("cold ratchet cleanup") }
     ^failures: 0
     if cli {
